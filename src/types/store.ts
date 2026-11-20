@@ -1,0 +1,130 @@
+export type StoreCategory =
+  | 'All Apps'
+  | 'Developer Tools'
+  | 'Desktop Apps'
+  | 'AI & Local ML'
+  | 'Creative & Media'
+  | 'CLI & Systems'
+  | 'Self-Hosted';
+
+export type PlatformId = 'all' | 'macos' | 'windows' | 'linux' | 'android' | 'web';
+
+export type SortOption = 'featured' | 'stars' | 'updated';
+
+export interface StoreApp {
+  id: string;
+  owner: string;
+  repo: string;
+  name: string;
+  tagline: string;
+  description: string;
+  category: Exclude<StoreCategory, 'All Apps'>;
+  platforms: Exclude<PlatformId, 'all'>[];
+  language: string;
+  license: string;
+  stars: number;
+  forks?: number;
+  latestVersion: string;
+  updatedAt: string;
+  defaultBranch: string;
+  homepage?: string;
+  installHint?: {
+    label: string;
+    command: string;
+  };
+  coverImage: string;
+  featured?: boolean;
+  avatarUrl?: string;
+}
+
+export interface GitHubRepoResponse {
+  id: number;
+  name: string;
+  full_name: string;
+  description: string | null;
+  html_url: string;
+  homepage: string | null;
+  stargazers_count: number;
+  forks_count: number;
+  open_issues_count: number;
+  watchers_count: number;
+  subscribers_count?: number;
+  language: string | null;
+  topics?: string[];
+  default_branch: string;
+  pushed_at: string;
+  updated_at: string;
+  created_at: string;
+  size: number;
+  archived?: boolean;
+  license: {
+    key: string;
+    name: string;
+    spdx_id: string | null;
+  } | null;
+  owner: {
+    login: string;
+    avatar_url: string;
+    html_url: string;
+    type: string;
+  };
+}
+
+export interface GitHubReleaseAsset {
+  id: number;
+  name: string;
+  label: string | null;
+  content_type: string;
+  size: number;
+  download_count: number;
+  browser_download_url: string;
+  updated_at: string;
+}
+
+export interface GitHubRelease {
+  id: number;
+  tag_name: string;
+  name: string | null;
+  body: string | null;
+  html_url: string;
+  tarball_url: string | null;
+  zipball_url: string | null;
+  draft: boolean;
+  prerelease: boolean;
+  published_at: string;
+  assets: GitHubReleaseAsset[];
+}
+
+export interface GitHubContentEntry {
+  name: string;
+  path: string;
+  type: 'file' | 'dir' | 'symlink' | 'submodule';
+  size: number;
+  html_url: string;
+  download_url: string | null;
+}
+
+export interface GitHubFilePreview {
+  name: string;
+  path: string;
+  size: number;
+  truncated?: boolean;
+  binary?: boolean;
+  content: string;
+  html_url: string;
+  download_url: string | null;
+}
+
+export interface LibraryItem {
+  fullName: string;
+  owner: string;
+  repo: string;
+  name: string;
+  description: string;
+  category: string;
+  language: string;
+  stars: number;
+  defaultBranch: string;
+  installCommand?: string;
+  savedAt: string;
+}

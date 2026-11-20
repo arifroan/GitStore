@@ -1,0 +1,357 @@
+import { CATEGORY_COVERS } from '../data/curatedApps';
+import type {
+  GitHubContentEntry,
+  GitHubFilePreview,
+  GitHubRelease,
+  GitHubReleaseAsset,
+  GitHubRepoResponse,
+  LibraryItem,
+  StoreApp,
+  StoreCategory,
+} from '../types/store';
+
+export interface ParsedRepoRef {
+  owner: string;
+  repo: string;
+}
+
+const SLUG_PART = /^[A-Za-z0-9_.-]{1,100}$/;
+
+/**
+ * Parses a GitHub URL or "owner/repo" string into a validated owner/repo pair.
+ */
+export function parseRepoInput(input: string): ParsedRepoRef | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+
+  // Try URL format first (https://github.com/owner/repo or github.com/owner/repo)
+  const normalizedUrl = /^https?:\/\//i.test(trimmed)
+    ? trimmed
+    : trimmed.toLowerCase().startsWith('github.com/')
+      ? `https://${trimmed}`
+      : null;
+
+  if (normalizedUrl) {
+    try {
+      const parsed = new URL(normalizedUrl);
+      if (parsed.hostname !== 'github.com' && parsed.hostname !== 'www.github.com') {
+        return null;
+      }
+      const parts = parsed.pathname.split('/').filter(Boolean);
+      if (parts.length >= 2) {
+        const owner = parts[0];
+        const repo = parts[1].replace(/\.git$/i, '');
+        if (SLUG_PART.test(owner) && SLUG_PART.test(repo) && !owner.includes('..') && !repo.includes('..')) {
+          return { owner, repo };
+        }
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  // Try "owner/repo" slug format
+  const slugParts = trimmed.replace(/^\/+|\/+$/g, '').split('/');
+  if (slugParts.length === 2) {
+    const owner = slugParts[0];
+    const repo = slugParts[1].replace(/\.git$/i, '');
+    if (SLUG_PART.test(owner) && SLUG_PART.test(repo) && !owner.includes('..') && !repo.includes('..')) {
+      return { owner, repo };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Validates that a URL uses an allowed http/https protocol before rendering in href or src.
+ */
+export function toSafeExternalUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  const trimmed = url.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function formatCompactNumber(num: number): string {
+  if (!Number.isFinite(num)) return '0';
+  if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(1)}M`;
+  if (num >= 10_000) return `${(num / 1_000).toFixed(1)}k`;
+  if (num >= 1_000) return `${(num / 1_000).toFixed(1)}k`;
+  return num.toLocaleString('en-US');
+}
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let idx = 0;
+  let value = bytes;
+  while (value >= 1024 && idx < units.length - 1) {
+    value /= 1024;
+    idx += 1;
+  }
+  return `${value >= 10 || idx === 0 ? value.toFixed(0) : value.toFixed(1)} ${units[idx]}`;
+}
+
+export function formatRelativeDate(iso: string | null | undefined): string {
+  if (!iso) return 'Unknown';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return 'Unknown';
+  const diffMs = Date.now() - date.getTime();
+  const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
+  if (diffDays <= 0) return 'Today';
+  if (diffDays === 1) return 'Yesterday';
+  if (diffDays < 30) return `${diffDays}d ago`;
+  const diffMonths = Math.floor(diffDays / 30);
+  if (diffMonths < 12) return `${diffMonths}mo ago`;
+  const diffYears = Math.floor(diffMonths / 12);
+  return `${diffYears}y ago`;
+}
+
+export type AssetPlatform = 'macOS' | 'Windows' | 'Linux' | 'Android' | 'Source & Other';
+
+export function detectAssetPlatform(filename: string): AssetPlatform {
+  const lower = filename.toLowerCase();
+  if (
+    lower.endsWith('.dmg') ||
+    lower.endsWith('.pkg') ||
+    lower.includes('darwin') ||
+    lower.includes('macos') ||
+    lower.includes('osx') ||
+    lower.includes('apple-darwin')
+  ) {
+    return 'macOS';
+  }
+  if (
+    lower.endsWith('.exe') ||
+    lower.endsWith('.msi') ||
+    lower.endsWith('.msix') ||
+    lower.includes('win64') ||
+    lower.includes('win32') ||
+    lower.includes('windows') ||
+    lower.includes('pc-windows')
+  ) {
+    return 'Windows';
+  }
+  if (
+    lower.endsWith('.appimage') ||
+    lower.endsWith('.deb') ||
+    lower.endsWith('.rpm') ||
+    lower.endsWith('.flatpak') ||
+    lower.endsWith('.snap') ||
+    lower.includes('linux') ||
+    lower.includes('ubuntu')
+  ) {
+    return 'Linux';
+  }
+  if (lower.endsWith('.apk') || lower.endsWith('.aab') || lower.includes('android')) {
+    return 'Android';
+  }
+  return 'Source & Other';
+}
+
+export function groupAssetsByPlatform(assets: GitHubReleaseAsset[]): Record<AssetPlatform, GitHubReleaseAsset[]> {
+  const groups: Record<AssetPlatform, GitHubReleaseAsset[]> = {
+    macOS: [],
+    Windows: [],
+    Linux: [],
+    Android: [],
+    'Source & Other': [],
+  };
+
+  for (const asset of assets) {
+    const lower = asset.name.toLowerCase();
+    // Keep checksums/signatures in Source & Other
+    if (lower.endsWith('.sha256') || lower.endsWith('.sig') || lower.endsWith('.asc') || lower.endsWith('.blockmap')) {
+      groups['Source & Other'].push(asset);
+      continue;
+    }
+    const platform = detectAssetPlatform(asset.name);
+    groups[platform].push(asset);
+  }
+  return groups;
+}
+
+export function inferCategoryFromRepo(repo: GitHubRepoResponse): Exclude<StoreCategory, 'All Apps'> {
+  const haystack = [
+    repo.name,
+    repo.description ?? '',
+    ...(repo.topics ?? []),
+    repo.language ?? '',
+  ]
+    .join(' ')
+    .toLowerCase();
+
+  if (/\b(llm|ai|ml|diffusion|whisper|ollama|neural|transformer|inference|pytorch)\b/.test(haystack)) {
+    return 'AI & Local ML';
+  }
+  if (/\b(video|audio|music|photo|3d|blender|editor|media|obs|ffmpeg|canvas|design)\b/.test(haystack)) {
+    return 'Creative & Media';
+  }
+  if (/\b(self-hosted|docker|homelab|server|backend|database|cms|cloud)\b/.test(haystack)) {
+    return 'Self-Hosted';
+  }
+  if (/\b(cli|terminal|shell|rust|zig|system|tui|command-line|package-manager)\b/.test(haystack)) {
+    return 'CLI & Systems';
+  }
+  if (/\b(desktop|electron|tauri|macos|windows|app|client|browser|notes)\b/.test(haystack)) {
+    return 'Desktop Apps';
+  }
+  return 'Developer Tools';
+}
+
+export function mapGitHubRepoToStoreApp(repo: GitHubRepoResponse): StoreApp {
+  const category = inferCategoryFromRepo(repo);
+  return {
+    id: repo.full_name,
+    owner: repo.owner.login,
+    repo: repo.name,
+    name: repo.name,
+    tagline: repo.description || 'Open-source repository on GitHub',
+    description: repo.description || 'Explore documentation, source files, and downloadable releases directly from GitHub.',
+    category,
+    platforms: ['macos', 'windows', 'linux'],
+    language: repo.language || 'Multi-language',
+    license: repo.license?.spdx_id && repo.license.spdx_id !== 'NOASSERTION' ? repo.license.spdx_id : 'Open Source',
+    stars: repo.stargazers_count,
+    forks: repo.forks_count,
+    latestVersion: repo.default_branch,
+    updatedAt: repo.pushed_at || repo.updated_at,
+    defaultBranch: repo.default_branch || 'main',
+    homepage: repo.homepage || undefined,
+    coverImage: CATEGORY_COVERS[category],
+    avatarUrl: repo.owner.avatar_url,
+  };
+}
+
+export function getSourceZipUrl(owner: string, repo: string, branch = 'main'): string {
+  return `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/archive/refs/heads/${encodeURIComponent(branch)}.zip`;
+}
+
+export function getSourceTarUrl(owner: string, repo: string, branch = 'main'): string {
+  return `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/archive/refs/heads/${encodeURIComponent(branch)}.tar.gz`;
+}
+
+export function buildBatchCloneScript(items: LibraryItem[]): string {
+  const lines = [
+    '#!/usr/bin/env bash',
+    'set -euo pipefail',
+    '',
+    '# GitShelf Batch Repository Installer',
+    `# Generated on ${new Date().toISOString().slice(0, 10)} (${items.length} repositories)`,
+    '',
+    'mkdir -p gitshelf-downloads',
+    'cd gitshelf-downloads',
+    '',
+  ];
+
+  for (const item of items) {
+    const safeOwner = item.owner.replace(/[^A-Za-z0-9_.-]/g, '');
+    const safeRepo = item.repo.replace(/[^A-Za-z0-9_.-]/g, '');
+    const safeSlug = `${safeOwner}/${safeRepo}`;
+    lines.push(`echo "Cloning ${safeSlug}..."`);
+    lines.push(`if [ ! -d "${safeRepo}" ]; then`);
+    lines.push(`  git clone --depth 1 "https://github.com/${safeSlug}.git"`);
+    lines.push('else');
+    lines.push(`  echo "  Already exists: ${safeRepo}"`);
+    lines.push('fi');
+    lines.push('');
+  }
+
+  lines.push('echo "All repositories downloaded into ./gitshelf-downloads"');
+  return lines.join('\n');
+}
+
+async function handleApiResponse<T>(res: Response): Promise<T> {
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const message =
+      (data as { error?: string; message?: string })?.error ||
+      (data as { message?: string })?.message ||
+      `GitHub API returned status ${res.status}`;
+    throw new Error(message);
+  }
+  return data as T;
+}
+
+export async function searchGitHubRepos(
+  query: string,
+  sort: 'stars' | 'updated' | 'best-match' = 'stars',
+  page = 1
+): Promise<{ total_count: number; items: GitHubRepoResponse[] }> {
+  const params = new URLSearchParams({
+    q: query,
+    sort,
+    page: String(page),
+    per_page: '12',
+  });
+  const res = await fetch(`/api/github/search?${params.toString()}`);
+  return handleApiResponse<{ total_count: number; items: GitHubRepoResponse[] }>(res);
+}
+
+export async function fetchGitHubRepo(owner: string, repo: string): Promise<GitHubRepoResponse> {
+  const res = await fetch(
+    `/api/github/repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`
+  );
+  return handleApiResponse<GitHubRepoResponse>(res);
+}
+
+export async function fetchGitHubReleases(owner: string, repo: string): Promise<GitHubRelease[]> {
+  const res = await fetch(
+    `/api/github/repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases`
+  );
+  return handleApiResponse<GitHubRelease[]>(res);
+}
+
+export async function fetchGitHubReadme(
+  owner: string,
+  repo: string
+): Promise<{ name: string; path: string; html_url: string; markdown: string }> {
+  const res = await fetch(
+    `/api/github/repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/readme`
+  );
+  return handleApiResponse<{ name: string; path: string; html_url: string; markdown: string }>(res);
+}
+
+export async function fetchGitHubLanguages(
+  owner: string,
+  repo: string
+): Promise<Record<string, number>> {
+  const res = await fetch(
+    `/api/github/repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/languages`
+  );
+  return handleApiResponse<Record<string, number>>(res);
+}
+
+export async function fetchGitHubContents(
+  owner: string,
+  repo: string,
+  dirPath = ''
+): Promise<GitHubContentEntry[]> {
+  const params = dirPath ? `?path=${encodeURIComponent(dirPath)}` : '';
+  const res = await fetch(
+    `/api/github/repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents${params}`
+  );
+  const data = await handleApiResponse<GitHubContentEntry[] | GitHubContentEntry>(res);
+  return Array.isArray(data) ? data : [data];
+}
+
+export async function fetchGitHubFilePreview(
+  owner: string,
+  repo: string,
+  filePath: string
+): Promise<GitHubFilePreview> {
+  const res = await fetch(
+    `/api/github/repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/file?path=${encodeURIComponent(filePath)}`
+  );
+  return handleApiResponse<GitHubFilePreview>(res);
+}

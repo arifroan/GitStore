@@ -1,0 +1,6 @@
+{
+  "name": "GitShelf — GitHub App Store",
+  "description": "Discover, inspect, and download open-source apps, desktop releases, CLI tools, and source repositories directly from GitHub.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
