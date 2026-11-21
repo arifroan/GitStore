@@ -4,6 +4,7 @@ import {
   Bookmark,
   Check,
   Download,
+  GitCompareArrows,
   LayoutGrid,
   List,
   Search,
@@ -21,8 +22,10 @@ import AppCard from './AppCard';
 
 interface TopRankingsSectionProps {
   savedSet: Set<string>;
+  comparedSet: Set<string>;
   onSelectApp: (app: StoreApp) => void;
   onToggleSave: (app: StoreApp) => void;
+  onToggleCompare: (app: StoreApp) => void;
   onOpenRepoModal: () => void;
 }
 
@@ -30,8 +33,10 @@ const PAGE_SIZE = 25;
 
 export default function TopRankingsSection({
   savedSet,
+  comparedSet,
   onSelectApp,
   onToggleSave,
+  onToggleCompare,
   onOpenRepoModal,
 }: TopRankingsSectionProps) {
   const [rankingType, setRankingType] = useState<RankingType>('starred');
@@ -125,7 +130,7 @@ export default function TopRankingsSection({
   }, [filteredList, safePage, showAll]);
 
   return (
-    <section id="rankings" className="border-t border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#0E121B]">
+    <section id="rankings" className="border-t border-slate-200/80 dark:border-slate-800/80 bg-[#F8F9FB] dark:bg-[#0B0E14]">
       <div className="max-w-[1280px] mx-auto px-6 py-14">
         {/* Heading + Inspect Any Repo CTA */}
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
@@ -353,8 +358,10 @@ export default function TopRankingsSection({
                   key={app.id}
                   app={app}
                   isSaved={savedSet.has(app.id)}
+                  isCompared={comparedSet.has(app.id)}
                   onSelect={onSelectApp}
                   onToggleSave={onToggleSave}
+                  onToggleCompare={onToggleCompare}
                 />
               ))}
             </div>
@@ -375,6 +382,7 @@ export default function TopRankingsSection({
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-sm bg-white dark:bg-[#121620]">
                   {visibleItems.map(({ rank, app }) => {
                     const isSaved = savedSet.has(app.id);
+                    const isCompared = comparedSet.has(app.id);
                     return (
                       <tr
                         key={app.id}
@@ -416,6 +424,24 @@ export default function TopRankingsSection({
                         </td>
                         <td className="py-3.5 pl-4 pr-5 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-3 text-xs font-medium">
+                            <button
+                              type="button"
+                              onClick={() => onToggleCompare(app)}
+                              aria-pressed={isCompared}
+                              aria-label={
+                                isCompared
+                                  ? `Remove ${app.name} from comparison`
+                                  : `Select ${app.name} to compare`
+                              }
+                              className={`inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                                isCompared
+                                  ? 'text-[#1D4ED8] dark:text-[#60A5FA]'
+                                  : 'text-slate-500 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100'
+                              }`}
+                            >
+                              <GitCompareArrows className="w-3.5 h-3.5" />
+                              <span>{isCompared ? 'Comparing' : 'Compare'}</span>
+                            </button>
                             <button
                               type="button"
                               onClick={() => onToggleSave(app)}

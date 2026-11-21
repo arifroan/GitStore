@@ -1,15 +1,33 @@
 import 'dotenv/config';
 import express from 'express';
 import type { Request, Response } from 'express';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
 const GITHUB_API_ORIGIN = 'https://api.github.com';
+const GITHUB_WEB_ORIGIN = 'https://github.com';
 const CACHE_TTL_MS = 10 * 60 * 1000;
+const AI_BRIEF_CACHE_TTL_MS = 30 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 300;
 const MAX_FILE_PREVIEW_BYTES = 200 * 1024;
+const TRENDING_LANGUAGE_REGEX = /^[A-Za-z0-9_+#.-]{1,32}$/;
+const ALLOWED_TRENDING_SINCE = new Set(['daily', 'weekly', 'monthly']);
+const ALLOWED_SEARCH_LICENSES = new Set([
+  'mit',
+  'apache-2.0',
+  'gpl-3.0',
+  'bsd-3-clause',
+  'bsd-2-clause',
+  'mpl-2.0',
+  'lgpl-3.0',
+  'agpl-3.0',
+  'unlicense',
+]);
+const ALLOWED_MIN_STARS = new Set([100, 500, 1000, 5000, 10000, 25000, 50000]);
 
 interface CacheEntry {
   status: number;
   data: unknown;
+  linkHeader?: string | null;
   expiresAt: number;
 }
 
@@ -47,7 +65,13 @@ function getCached(key: string): CacheEntry | null {
   return entry;
 }
 
-function setCached(key: string, status: number, data: unknown): void {
+function setCached(
+  key: string,
+  status: number,
+  data: unknown,
+  linkHeader: string | null = null,
+  ttlMs = CACHE_TTL_MS
+): void {
   if (cache.size >= MAX_CACHE_ENTRIES) {
     const oldestKey = cache.keys().next().value;
     if (oldestKey) cache.delete(oldestKey);
@@ -55,23 +79,47 @@ function setCached(key: string, status: number, data: unknown): void {
   cache.set(key, {
     status,
     data,
-    expiresAt: Date.now() + CACHE_TTL_MS,
+    linkHeader,
+    expiresAt: Date.now() + ttlMs,
   });
 }
 
-async function fetchGitHubJson(apiPath: string): Promise<{ status: number; data: unknown }> {
-  const cached = getCached(apiPath);
+function createGeminiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) return null;
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+async function fetchGitHubResponse(
+  apiPath: string,
+  acceptHeader = 'application/vnd.github+json'
+): Promise<{ status: number; data: unknown; linkHeader: string | null }> {
+  const cacheKey = acceptHeader === 'application/vnd.github+json'
+    ? apiPath
+    : `${acceptHeader}::${apiPath}`;
+  const cached = getCached(cacheKey);
   if (cached) {
-    return { status: cached.status, data: cached.data };
+    return {
+      status: cached.status,
+      data: cached.data,
+      linkHeader: cached.linkHeader ?? null,
+    };
   }
 
   const targetUrl = new URL(apiPath, GITHUB_API_ORIGIN);
   if (targetUrl.origin !== GITHUB_API_ORIGIN) {
-    return { status: 400, data: { error: 'Invalid upstream request path' } };
+    return { status: 400, data: { error: 'Invalid upstream request path' }, linkHeader: null };
   }
 
   const baseHeaders: Record<string, string> = {
-    Accept: 'application/vnd.github+json',
+    Accept: acceptHeader,
     'User-Agent': 'GitiStore-GitiHub/1.0',
     'X-GitHub-Api-Version': '2022-11-28',
   };
@@ -88,22 +136,54 @@ async function fetchGitHubJson(apiPath: string): Promise<{ status: number; data:
       response = await fetch(targetUrl.toString(), { headers: baseHeaders });
     }
 
+    const linkHeader = response.headers.get('link');
     const contentType = response.headers.get('content-type') || '';
     const data = contentType.includes('application/json')
       ? await response.json()
       : { message: await response.text() };
 
     if (response.ok) {
-      setCached(apiPath, response.status, data);
+      setCached(cacheKey, response.status, data, linkHeader);
     }
 
-    return { status: response.status, data };
+    return { status: response.status, data, linkHeader };
   } catch {
     return {
       status: 502,
       data: { error: 'Unable to reach GitHub right now. Please try again.' },
+      linkHeader: null,
     };
   }
+}
+
+async function fetchGitHubJson(apiPath: string): Promise<{ status: number; data: unknown }> {
+  const { status, data } = await fetchGitHubResponse(apiPath);
+  return { status, data };
+}
+
+function parseLastPageFromLink(linkHeader: string | null): number | null {
+  if (!linkHeader) return null;
+  const match = linkHeader.match(/[?&]page=(\d+)[^>]*>;\s*rel="last"/);
+  if (!match) return null;
+  const parsed = Number.parseInt(match[1], 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function formatUtcDayLabel(isoDate: string): string {
+  const [, m, d] = isoDate.split('-');
+  const monthIdx = Number.parseInt(m, 10) - 1;
+  const dayNum = Number.parseInt(d, 10);
+  if (monthIdx < 0 || monthIdx > 11 || !Number.isFinite(dayNum)) return isoDate;
+  return `${SHORT_MONTHS[monthIdx]} ${dayNum}`;
+}
+
+function formatUtcHourLabel(date: Date): string {
+  const month = SHORT_MONTHS[date.getUTCMonth()];
+  const day = date.getUTCDate();
+  const hour = String(date.getUTCHours()).padStart(2, '0');
+  return `${month} ${day}, ${hour}:00`;
 }
 
 export const apiRouter = express.Router();
@@ -114,8 +194,39 @@ apiRouter.get('/health', (_req: Request, res: Response) => {
 
 apiRouter.get('/github/search', async (req: Request, res: Response) => {
   const rawQ = typeof req.query.q === 'string' ? req.query.q.trim() : '';
-  if (!rawQ || rawQ.length > 200) {
-    res.status(400).json({ error: 'Search query must be between 1 and 200 characters.' });
+  const rawLang = typeof req.query.language === 'string' ? req.query.language.trim() : '';
+  const rawLicense = typeof req.query.license === 'string' ? req.query.license.trim().toLowerCase() : '';
+  const rawMinStars =
+    typeof req.query.min_stars === 'string' && req.query.min_stars.trim() !== ''
+      ? Number.parseInt(req.query.min_stars.trim(), 10)
+      : 0;
+
+  if (rawQ.length > 200) {
+    res.status(400).json({ error: 'Search query must be 200 characters or fewer.' });
+    return;
+  }
+
+  if (rawLang && !TRENDING_LANGUAGE_REGEX.test(rawLang)) {
+    res.status(400).json({ error: 'Invalid language filter.' });
+    return;
+  }
+
+  if (rawLicense && !ALLOWED_SEARCH_LICENSES.has(rawLicense)) {
+    res.status(400).json({ error: 'Invalid license filter.' });
+    return;
+  }
+
+  const minStars = ALLOWED_MIN_STARS.has(rawMinStars) ? rawMinStars : 0;
+
+  const queryParts: string[] = [];
+  if (rawQ) queryParts.push(rawQ);
+  if (rawLang) queryParts.push(`language:${rawLang}`);
+  if (rawLicense) queryParts.push(`license:${rawLicense}`);
+  if (minStars > 0) queryParts.push(`stars:>=${minStars}`);
+
+  const composedQuery = queryParts.join(' ').trim();
+  if (!composedQuery || composedQuery.length > 256) {
+    res.status(400).json({ error: 'Provide a search query or at least one filter.' });
     return;
   }
 
@@ -126,7 +237,7 @@ apiRouter.get('/github/search', async (req: Request, res: Response) => {
   const perPageNum = Math.min(Math.max(Number.parseInt(String(req.query.per_page ?? '12'), 10) || 12, 1), 24);
 
   const params = new URLSearchParams({
-    q: rawQ,
+    q: composedQuery,
     per_page: String(perPageNum),
     page: String(pageNum),
   });
@@ -166,6 +277,272 @@ apiRouter.get('/github/rankings', async (req: Request, res: Response) => {
 
   const result = await fetchGitHubJson(`/search/repositories?${params.toString()}`);
   res.status(result.status).json(result.data);
+});
+
+interface TrendingRepoPayloadItem {
+  rank: number;
+  owner: string;
+  repo: string;
+  fullName: string;
+  description: string;
+  language: string;
+  languageColor: string | null;
+  stars: number;
+  forks: number;
+  starsToday: number | null;
+  since: 'daily' | 'weekly' | 'monthly';
+  htmlUrl: string;
+  updatedAt: string;
+  defaultBranch: string;
+  license: string;
+  openIssues?: number;
+  avatarUrl?: string;
+}
+
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&apos;/g, "'")
+    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex: string) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&#(\d+);/g, (_m, dec: string) => {
+      const code = Number.parseInt(dec, 10);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : '';
+    });
+}
+
+function stripHtmlTags(input: string): string {
+  return decodeHtmlEntities(input.replace(/<[^>]*>/g, ' '))
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function parseFormattedInteger(raw: string | undefined): number {
+  if (!raw) return 0;
+  const cleaned = raw.replace(/[^0-9]/g, '');
+  if (!cleaned) return 0;
+  const parsed = Number.parseInt(cleaned, 10);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function parseGitHubTrendingHtml(
+  html: string,
+  since: 'daily' | 'weekly' | 'monthly'
+): TrendingRepoPayloadItem[] {
+  const articles = html.match(/<article\b[^>]*class="[^"]*Box-row[^"]*"[^>]*>[\s\S]*?<\/article>/gi);
+  if (!articles || articles.length === 0) return [];
+
+  const items: TrendingRepoPayloadItem[] = [];
+  const nowIso = new Date().toISOString();
+
+  for (const article of articles) {
+    if (items.length >= 25) break;
+
+    const h2Match = article.match(/<h2\b[^>]*>[\s\S]*?<a\b[^>]*href="\/([^"/?#]+)\/([^"/?#]+)"[^>]*>/i);
+    if (!h2Match) continue;
+
+    const owner = decodeURIComponent(h2Match[1]).trim();
+    const repo = decodeURIComponent(h2Match[2]).trim();
+    if (!isValidSegment(owner) || !isValidSegment(repo)) continue;
+
+    const descMatch = article.match(/<p\b[^>]*>([\s\S]*?)<\/p>/i);
+    const description = descMatch ? stripHtmlTags(descMatch[1]) : '';
+
+    const langMatch = article.match(
+      /<span\b[^>]*itemprop="programmingLanguage"[^>]*>([\s\S]*?)<\/span>/i
+    );
+    const language = langMatch ? stripHtmlTags(langMatch[1]) : 'Multi-language';
+
+    const colorMatch = article.match(
+      /class="[^"]*repo-language-color[^"]*"[^>]*style="[^"]*background-color:\s*(#[0-9a-fA-F]{3,8})/i
+    );
+    const languageColor = colorMatch ? colorMatch[1] : null;
+
+    const starsMatch = article.match(
+      /<a\b[^>]*href="\/[^"]+\/stargazers"[^>]*>([\s\S]*?)<\/a>/i
+    );
+    const stars = parseFormattedInteger(starsMatch ? stripHtmlTags(starsMatch[1]) : '');
+
+    const forksMatch = article.match(
+      /<a\b[^>]*href="\/[^"]+\/forks"[^>]*>([\s\S]*?)<\/a>/i
+    );
+    const forks = parseFormattedInteger(forksMatch ? stripHtmlTags(forksMatch[1]) : '');
+
+    const periodStarsMatch = article.match(
+      /([\d,]+)\s+stars?\s+(?:today|this week|this month)/i
+    );
+    const starsToday = periodStarsMatch
+      ? parseFormattedInteger(periodStarsMatch[1])
+      : null;
+
+    items.push({
+      rank: items.length + 1,
+      owner,
+      repo,
+      fullName: `${owner}/${repo}`,
+      description,
+      language: language || 'Multi-language',
+      languageColor,
+      stars,
+      forks,
+      starsToday,
+      since,
+      htmlUrl: `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`,
+      updatedAt: nowIso,
+      defaultBranch: 'main',
+      license: 'Open Source',
+    });
+  }
+
+  return items;
+}
+
+apiRouter.get('/github/trending', async (req: Request, res: Response) => {
+  const rawSince =
+    typeof req.query.since === 'string' ? req.query.since.trim().toLowerCase() : 'daily';
+  const since = (ALLOWED_TRENDING_SINCE.has(rawSince) ? rawSince : 'daily') as
+    | 'daily'
+    | 'weekly'
+    | 'monthly';
+
+  const rawLang = typeof req.query.language === 'string' ? req.query.language.trim() : '';
+  if (rawLang && !TRENDING_LANGUAGE_REGEX.test(rawLang)) {
+    res.status(400).json({ error: 'Invalid language filter.' });
+    return;
+  }
+
+  const normalizedLang = rawLang.toLowerCase();
+  const forceRefresh = req.query.refresh === '1';
+  const cacheKey = `trending::${since}::${normalizedLang || 'all'}`;
+
+  if (!forceRefresh) {
+    const cached = getCached(cacheKey);
+    if (cached) {
+      res.status(cached.status).json(cached.data);
+      return;
+    }
+  }
+
+  // Primary source: official GitHub Trending page (https://github.com/trending)
+  try {
+    const pathSegment = normalizedLang ? `/${encodeURIComponent(normalizedLang)}` : '';
+    const trendingUrl = new URL(
+      `/trending${pathSegment}?since=${encodeURIComponent(since)}`,
+      GITHUB_WEB_ORIGIN
+    );
+
+    if (trendingUrl.origin === GITHUB_WEB_ORIGIN) {
+      const response = await fetch(trendingUrl.toString(), {
+        headers: {
+          Accept: 'text/html,application/xhtml+xml',
+          'Accept-Language': 'en-US,en;q=0.9',
+          'User-Agent': 'GitiStore-GitiHub/1.0',
+        },
+      });
+
+      if (response.ok) {
+        const html = await response.text();
+        const parsedItems = parseGitHubTrendingHtml(html, since);
+        if (parsedItems.length > 0) {
+          const payload = {
+            since,
+            language: rawLang || null,
+            source: 'github-trending' as const,
+            fetchedAt: new Date().toISOString(),
+            items: parsedItems,
+          };
+          setCached(cacheKey, 200, payload);
+          res.json(payload);
+          return;
+        }
+      }
+    }
+  } catch {
+    // Fall through to GitHub Search API fallback below
+  }
+
+  // Fallback source: GitHub Search API for recently active rising repositories
+  const lookbackDays = since === 'daily' ? 7 : since === 'weekly' ? 14 : 30;
+  const cutoffDate = new Date(Date.now() - lookbackDays * 24 * 60 * 60 * 1000)
+    .toISOString()
+    .slice(0, 10);
+  const langQualifier = rawLang ? ` language:${rawLang}` : '';
+  const searchParams = new URLSearchParams({
+    q: `created:>=${cutoffDate}${langQualifier}`,
+    sort: 'stars',
+    order: 'desc',
+    per_page: '18',
+    page: '1',
+  });
+
+  const fallbackRes = await fetchGitHubJson(`/search/repositories?${searchParams.toString()}`);
+  if (
+    fallbackRes.status !== 200 ||
+    !fallbackRes.data ||
+    typeof fallbackRes.data !== 'object' ||
+    !Array.isArray((fallbackRes.data as { items?: unknown[] }).items)
+  ) {
+    res.status(fallbackRes.status).json(fallbackRes.data);
+    return;
+  }
+
+  const rawItems = (fallbackRes.data as { items: Array<Record<string, unknown>> }).items;
+  const mappedItems: TrendingRepoPayloadItem[] = [];
+
+  for (const repoObj of rawItems) {
+    const ownerObj = repoObj.owner as { login?: string; avatar_url?: string } | undefined;
+    const owner = typeof ownerObj?.login === 'string' ? ownerObj.login : '';
+    const repoName = typeof repoObj.name === 'string' ? repoObj.name : '';
+    if (!isValidSegment(owner) || !isValidSegment(repoName)) continue;
+
+    const licenseObj = repoObj.license as { spdx_id?: string | null } | null | undefined;
+    const spdx =
+      licenseObj?.spdx_id && licenseObj.spdx_id !== 'NOASSERTION'
+        ? licenseObj.spdx_id
+        : 'Open Source';
+
+    mappedItems.push({
+      rank: mappedItems.length + 1,
+      owner,
+      repo: repoName,
+      fullName: `${owner}/${repoName}`,
+      description: typeof repoObj.description === 'string' ? repoObj.description : '',
+      language: typeof repoObj.language === 'string' && repoObj.language ? repoObj.language : 'Multi-language',
+      languageColor: null,
+      stars: Number(repoObj.stargazers_count ?? 0),
+      forks: Number(repoObj.forks_count ?? 0),
+      starsToday: null,
+      since,
+      htmlUrl: `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}`,
+      updatedAt:
+        (typeof repoObj.pushed_at === 'string' && repoObj.pushed_at) ||
+        (typeof repoObj.updated_at === 'string' && repoObj.updated_at) ||
+        new Date().toISOString(),
+      defaultBranch:
+        typeof repoObj.default_branch === 'string' && repoObj.default_branch
+          ? repoObj.default_branch
+          : 'main',
+      license: spdx,
+      openIssues: typeof repoObj.open_issues_count === 'number' ? repoObj.open_issues_count : undefined,
+      avatarUrl: typeof ownerObj?.avatar_url === 'string' ? ownerObj.avatar_url : undefined,
+    });
+  }
+
+  const fallbackPayload = {
+    since,
+    language: rawLang || null,
+    source: 'github-search' as const,
+    fetchedAt: new Date().toISOString(),
+    items: mappedItems,
+  };
+  setCached(cacheKey, 200, fallbackPayload);
+  res.json(fallbackPayload);
 });
 
 apiRouter.get('/github/repo/:owner/:repo', async (req: Request, res: Response) => {
@@ -349,6 +726,336 @@ apiRouter.get('/github/repo/:owner/:repo/license', async (req: Request, res: Res
   });
 });
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+const STAR_GROWTH_WINDOW_DAYS = 30;
+const MAX_STARGAZER_API_PAGES = 400;
+
+interface RawStargazerEntry {
+  starred_at?: string;
+}
+
+interface RawGitHubEvent {
+  type?: string;
+  created_at?: string;
+}
+
+apiRouter.get('/github/repo/:owner/:repo/stargazers/growth', async (req: Request, res: Response) => {
+  const { owner, repo } = req.params;
+  if (!isValidSegment(owner) || !isValidSegment(repo)) {
+    res.status(400).json({ error: 'Invalid repository owner or name.' });
+    return;
+  }
+
+  const growthCacheKey = `star-growth::${owner.toLowerCase()}/${repo.toLowerCase()}`;
+  const cachedGrowth = getCached(growthCacheKey);
+  if (cachedGrowth) {
+    res.status(cachedGrowth.status).json(cachedGrowth.data);
+    return;
+  }
+
+  const encodedOwner = encodeURIComponent(owner);
+  const encodedRepo = encodeURIComponent(repo);
+
+  const repoResult = await fetchGitHubJson(`/repos/${encodedOwner}/${encodedRepo}`);
+  if (repoResult.status !== 200 || !repoResult.data || typeof repoResult.data !== 'object') {
+    res.status(repoResult.status).json(repoResult.data);
+    return;
+  }
+
+  const totalStars = Number(
+    (repoResult.data as { stargazers_count?: number }).stargazers_count ?? 0
+  );
+
+  const nowMs = Date.now();
+  const nowDate = new Date(nowMs);
+  const todayUtcMs = Date.UTC(
+    nowDate.getUTCFullYear(),
+    nowDate.getUTCMonth(),
+    nowDate.getUTCDate()
+  );
+  const windowStartMs = todayUtcMs - (STAR_GROWTH_WINDOW_DAYS - 1) * DAY_MS;
+
+  if (totalStars <= 0) {
+    const emptyPoints = Array.from({ length: STAR_GROWTH_WINDOW_DAYS }, (_, idx) => {
+      const iso = new Date(windowStartMs + idx * DAY_MS).toISOString().slice(0, 10);
+      return {
+        date: iso,
+        label: formatUtcDayLabel(iso),
+        stars: 0,
+        cumulative: 0,
+      };
+    });
+    const emptyPayload = {
+      owner,
+      repo,
+      totalStars: 0,
+      totalAdded: 0,
+      windowDays: STAR_GROWTH_WINDOW_DAYS,
+      observedDays: STAR_GROWTH_WINDOW_DAYS,
+      observedHours: STAR_GROWTH_WINDOW_DAYS * 24,
+      granularity: 'daily' as const,
+      source: 'stargazers' as const,
+      isPartialWindow: false,
+      peakBucket: null,
+      points: emptyPoints,
+    };
+    setCached(growthCacheKey, 200, emptyPayload);
+    res.json(emptyPayload);
+    return;
+  }
+
+  let source: 'stargazers' | 'events' = 'stargazers';
+  let starTimestamps: number[] = [];
+  let isPartialWindow = false;
+  let earliestBoundaryMs: number | null = null;
+  let upstreamError: { status: number; data: unknown } | null = null;
+
+  // Path 1: GitHub Activity Starring API (supports up to 40,000 stars / 400 pages)
+  let usedStargazersApi = false;
+  if (totalStars <= MAX_STARGAZER_API_PAGES * 100) {
+    let targetPage = Math.min(MAX_STARGAZER_API_PAGES, Math.max(1, Math.ceil(totalStars / 100)));
+    let firstRes = await fetchGitHubResponse(
+      `/repos/${encodedOwner}/${encodedRepo}/stargazers?per_page=100&page=${targetPage}`,
+      'application/vnd.github.star+json'
+    );
+
+    if (firstRes.status === 200 && Array.isArray(firstRes.data)) {
+      const linkLast = parseLastPageFromLink(firstRes.linkHeader);
+      if (linkLast && linkLast !== targetPage && linkLast <= MAX_STARGAZER_API_PAGES) {
+        targetPage = linkLast;
+        firstRes = await fetchGitHubResponse(
+          `/repos/${encodedOwner}/${encodedRepo}/stargazers?per_page=100&page=${targetPage}`,
+          'application/vnd.github.star+json'
+        );
+      } else if (firstRes.data.length === 0 && targetPage > 1) {
+        targetPage -= 1;
+        firstRes = await fetchGitHubResponse(
+          `/repos/${encodedOwner}/${encodedRepo}/stargazers?per_page=100&page=${targetPage}`,
+          'application/vnd.github.star+json'
+        );
+      }
+    }
+
+    if (firstRes.status === 200 && Array.isArray(firstRes.data)) {
+      usedStargazersApi = true;
+      source = 'stargazers';
+
+      const pagesToProcess: RawStargazerEntry[][] = [firstRes.data as RawStargazerEntry[]];
+      let currentPage = targetPage;
+      let pagesFetched = 1;
+      const MAX_PAGES_TO_WALK = 3;
+
+      const getOldestTimestampOnPage = (list: RawStargazerEntry[]): number | null => {
+        let oldest: number | null = null;
+        for (const item of list) {
+          if (!item?.starred_at) continue;
+          const ms = Date.parse(item.starred_at);
+          if (!Number.isNaN(ms) && (oldest === null || ms < oldest)) {
+            oldest = ms;
+          }
+        }
+        return oldest;
+      };
+
+      let oldestSeen = getOldestTimestampOnPage(pagesToProcess[0]);
+
+      while (
+        pagesFetched < MAX_PAGES_TO_WALK &&
+        currentPage > 1 &&
+        (oldestSeen === null || oldestSeen >= windowStartMs)
+      ) {
+        currentPage -= 1;
+        const prevRes = await fetchGitHubResponse(
+          `/repos/${encodedOwner}/${encodedRepo}/stargazers?per_page=100&page=${currentPage}`,
+          'application/vnd.github.star+json'
+        );
+        pagesFetched += 1;
+        if (prevRes.status !== 200 || !Array.isArray(prevRes.data)) {
+          break;
+        }
+        const entries = prevRes.data as RawStargazerEntry[];
+        pagesToProcess.push(entries);
+        const pageOldest = getOldestTimestampOnPage(entries);
+        if (pageOldest !== null && (oldestSeen === null || pageOldest < oldestSeen)) {
+          oldestSeen = pageOldest;
+        }
+      }
+
+      for (const pageEntries of pagesToProcess) {
+        for (const entry of pageEntries) {
+          if (!entry?.starred_at) continue;
+          const ms = Date.parse(entry.starred_at);
+          if (!Number.isNaN(ms)) {
+            starTimestamps.push(ms);
+          }
+        }
+      }
+
+      if (currentPage > 1 && oldestSeen !== null && oldestSeen > windowStartMs) {
+        isPartialWindow = true;
+        earliestBoundaryMs = oldestSeen;
+      }
+    } else if (firstRes.status !== 422) {
+      upstreamError = { status: firstRes.status, data: firstRes.data };
+    }
+  }
+
+  // Path 2: GitHub Repository Activity Events API (works for >40k star repos & fallback)
+  if (!usedStargazersApi) {
+    source = 'events';
+    starTimestamps = [];
+    let oldestEventMs: number | null = null;
+    let reachedEnd = false;
+    let eventsSuccess = false;
+
+    for (let page = 1; page <= 3; page += 1) {
+      const evRes = await fetchGitHubResponse(
+        `/repos/${encodedOwner}/${encodedRepo}/events?per_page=100&page=${page}`
+      );
+      if (evRes.status !== 200 || !Array.isArray(evRes.data)) {
+        if (!eventsSuccess) {
+          upstreamError = { status: evRes.status, data: evRes.data };
+        }
+        break;
+      }
+      eventsSuccess = true;
+      const events = evRes.data as RawGitHubEvent[];
+
+      for (const ev of events) {
+        if (!ev?.created_at) continue;
+        const ms = Date.parse(ev.created_at);
+        if (Number.isNaN(ms)) continue;
+        if (oldestEventMs === null || ms < oldestEventMs) {
+          oldestEventMs = ms;
+        }
+        if (ev.type === 'WatchEvent') {
+          starTimestamps.push(ms);
+        }
+      }
+
+      if (events.length < 100 || (oldestEventMs !== null && oldestEventMs < windowStartMs)) {
+        reachedEnd = true;
+        break;
+      }
+    }
+
+    if (!eventsSuccess && upstreamError) {
+      res.status(upstreamError.status).json(upstreamError.data);
+      return;
+    }
+
+    if (!reachedEnd && oldestEventMs !== null && oldestEventMs > windowStartMs) {
+      isPartialWindow = true;
+      earliestBoundaryMs = oldestEventMs;
+    }
+  }
+
+  // Filter timestamps to the active window
+  const observedStartMs =
+    isPartialWindow && earliestBoundaryMs !== null
+      ? Math.max(windowStartMs, earliestBoundaryMs)
+      : windowStartMs;
+
+  const validStars = starTimestamps.filter((ms) => ms >= observedStartMs && ms <= nowMs + 60_000);
+
+  const observedHours = Math.max(1, (nowMs - observedStartMs) / HOUR_MS);
+  const startDayDate = new Date(observedStartMs);
+  const startDayUtcMs = Date.UTC(
+    startDayDate.getUTCFullYear(),
+    startDayDate.getUTCMonth(),
+    startDayDate.getUTCDate()
+  );
+  const observedDays = Math.min(
+    STAR_GROWTH_WINDOW_DAYS,
+    Math.max(1, Math.floor((todayUtcMs - startDayUtcMs) / DAY_MS) + 1)
+  );
+
+  const points: { date: string; label: string; stars: number; cumulative: number }[] = [];
+  let granularity: 'daily' | 'hourly' = 'daily';
+
+  if (!isPartialWindow || observedDays >= 4) {
+    granularity = 'daily';
+    const bucketStart = !isPartialWindow ? windowStartMs : startDayUtcMs;
+    const bucketCount = Math.floor((todayUtcMs - bucketStart) / DAY_MS) + 1;
+    const countsByDay = new Map<string, number>();
+
+    for (const ms of validStars) {
+      const key = new Date(ms).toISOString().slice(0, 10);
+      countsByDay.set(key, (countsByDay.get(key) ?? 0) + 1);
+    }
+
+    let running = 0;
+    for (let i = 0; i < bucketCount; i += 1) {
+      const isoDate = new Date(bucketStart + i * DAY_MS).toISOString().slice(0, 10);
+      const added = countsByDay.get(isoDate) ?? 0;
+      running += added;
+      points.push({
+        date: isoDate,
+        label: formatUtcDayLabel(isoDate),
+        stars: added,
+        cumulative: running,
+      });
+    }
+  } else {
+    granularity = 'hourly';
+    const stepHours = observedHours <= 24 ? 1 : observedHours <= 54 ? 2 : 3;
+    const stepMs = stepHours * HOUR_MS;
+    const alignedStart = Math.floor(observedStartMs / stepMs) * stepMs;
+    const alignedEnd = Math.floor(nowMs / stepMs) * stepMs;
+    const bucketCount = Math.max(2, Math.floor((alignedEnd - alignedStart) / stepMs) + 1);
+    const countsByBucket = new Array<number>(bucketCount).fill(0);
+
+    for (const ms of validStars) {
+      const idx = Math.min(
+        bucketCount - 1,
+        Math.max(0, Math.floor((ms - alignedStart) / stepMs))
+      );
+      countsByBucket[idx] += 1;
+    }
+
+    let running = 0;
+    for (let i = 0; i < bucketCount; i += 1) {
+      const bucketDate = new Date(alignedStart + i * stepMs);
+      const added = countsByBucket[i];
+      running += added;
+      points.push({
+        date: bucketDate.toISOString(),
+        label: formatUtcHourLabel(bucketDate),
+        stars: added,
+        cumulative: running,
+      });
+    }
+  }
+
+  let peakBucket: { label: string; stars: number } | null = null;
+  for (const pt of points) {
+    if (!peakBucket || pt.stars > peakBucket.stars) {
+      peakBucket = { label: pt.label, stars: pt.stars };
+    }
+  }
+
+  const totalAdded = points.length > 0 ? points[points.length - 1].cumulative : 0;
+
+  const payload = {
+    owner,
+    repo,
+    totalStars,
+    totalAdded,
+    windowDays: STAR_GROWTH_WINDOW_DAYS,
+    observedDays,
+    observedHours: Math.round(observedHours * 10) / 10,
+    granularity,
+    source,
+    isPartialWindow,
+    peakBucket: peakBucket && peakBucket.stars > 0 ? peakBucket : null,
+    points,
+  };
+
+  setCached(growthCacheKey, 200, payload);
+  res.json(payload);
+});
+
 apiRouter.get('/github/repo/:owner/:repo/contents', async (req: Request, res: Response) => {
   const { owner, repo } = req.params;
   if (!isValidSegment(owner) || !isValidSegment(repo)) {
@@ -453,6 +1160,348 @@ apiRouter.get('/github/repo/:owner/:repo/file', async (req: Request, res: Respon
     html_url: fileData.html_url ?? '',
     download_url: fileData.download_url ?? null,
   });
+});
+
+interface AiBriefPayload {
+  summary: string;
+  idealFor: string;
+  maturitySignal: string;
+  strengths: string[];
+  tradeOffs: string[];
+  quickstartHint: string;
+  recommendations: {
+    fullName: string;
+    name: string;
+    reason: string;
+  }[];
+}
+
+const REPO_SLUG_REGEX = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
+
+apiRouter.post('/ai/repo-summary', async (req: Request, res: Response) => {
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+    owner?: unknown;
+    repo?: unknown;
+    force?: unknown;
+  };
+  const owner = typeof body.owner === 'string' ? body.owner.trim() : '';
+  const repo = typeof body.repo === 'string' ? body.repo.trim() : '';
+  const force = body.force === true;
+
+  if (!isValidSegment(owner) || !isValidSegment(repo)) {
+    res.status(400).json({ error: 'Invalid repository owner or name.' });
+    return;
+  }
+
+  const canonicalSlug = `${owner.toLowerCase()}/${repo.toLowerCase()}`;
+  const cacheKey = `ai-brief::${canonicalSlug}`;
+  if (!force) {
+    const cached = getCached(cacheKey);
+    if (cached && cached.status === 200 && cached.data && typeof cached.data === 'object') {
+      res.json({ ...(cached.data as Record<string, unknown>), cached: true });
+      return;
+    }
+  }
+
+  const ai = createGeminiClient();
+  if (!ai) {
+    res.status(503).json({
+      error:
+        'AI summaries are not configured yet. Please check that GEMINI_API_KEY is set in Settings > Secrets.',
+    });
+    return;
+  }
+
+  const encodedOwner = encodeURIComponent(owner);
+  const encodedRepo = encodeURIComponent(repo);
+
+  const [repoRes, readmeRes, langsRes] = await Promise.all([
+    fetchGitHubJson(`/repos/${encodedOwner}/${encodedRepo}`),
+    fetchGitHubJson(`/repos/${encodedOwner}/${encodedRepo}/readme`),
+    fetchGitHubJson(`/repos/${encodedOwner}/${encodedRepo}/languages`),
+  ]);
+
+  if (repoRes.status !== 200 || !repoRes.data || typeof repoRes.data !== 'object') {
+    res.status(repoRes.status === 404 ? 404 : 502).json({
+      error: 'Unable to fetch repository metadata from GitHub for analysis.',
+    });
+    return;
+  }
+
+  const repoInfo = repoRes.data as {
+    full_name?: string;
+    name?: string;
+    description?: string | null;
+    language?: string | null;
+    stargazers_count?: number;
+    forks_count?: number;
+    open_issues_count?: number;
+    pushed_at?: string;
+    created_at?: string;
+    archived?: boolean;
+    topics?: string[];
+    license?: { spdx_id?: string | null; name?: string | null } | null;
+  };
+
+  let readmeExcerpt = '';
+  if (readmeRes.status === 200 && readmeRes.data && typeof readmeRes.data === 'object') {
+    const readmeObj = readmeRes.data as { content?: string; encoding?: string };
+    if (readmeObj.content && readmeObj.encoding === 'base64') {
+      const decoded = Buffer.from(readmeObj.content.replace(/\n/g, ''), 'base64').toString('utf-8');
+      readmeExcerpt = decoded
+        .replace(/<!--[\s\S]*?-->/g, ' ')
+        .replace(/<img\b[^>]*>/gi, '')
+        .replace(/\n{3,}/g, '\n\n')
+        .slice(0, 6000)
+        .trim();
+    }
+  }
+
+  const topLanguages =
+    langsRes.status === 200 && langsRes.data && typeof langsRes.data === 'object'
+      ? Object.entries(langsRes.data as Record<string, number>)
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 5)
+          .map(([lang]) => lang)
+      : [];
+
+  const promptContext = [
+    `Repository: ${repoInfo.full_name || `${owner}/${repo}`}`,
+    `Description: ${repoInfo.description || 'None provided'}`,
+    `Primary Language: ${repoInfo.language || 'Unknown'}`,
+    `Top Languages: ${topLanguages.length > 0 ? topLanguages.join(', ') : 'Unknown'}`,
+    `License: ${repoInfo.license?.spdx_id || repoInfo.license?.name || 'Unspecified'}`,
+    `Stars: ${repoInfo.stargazers_count ?? 0} | Forks: ${repoInfo.forks_count ?? 0} | Open Issues: ${repoInfo.open_issues_count ?? 0}`,
+    `Created: ${repoInfo.created_at || 'Unknown'} | Last Push: ${repoInfo.pushed_at || 'Unknown'} | Archived: ${Boolean(repoInfo.archived)}`,
+    `Topics: ${Array.isArray(repoInfo.topics) && repoInfo.topics.length > 0 ? repoInfo.topics.join(', ') : 'None'}`,
+    '',
+    'README Excerpt:',
+    readmeExcerpt || '(No README available)',
+  ].join('\n');
+
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  try {
+    let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
+    let lastErr: unknown = null;
+    const maxAttempts = 3;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        response = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: `Analyze this open-source GitHub repository and return a concise, technical evaluation brief for software developers.\n\n${promptContext}`,
+          config: {
+            systemInstruction:
+              'You are a pragmatic principal software engineer writing crisp, objective open-source evaluations for GitiStore. Ground every claim strictly in the provided repository metadata and README excerpt. Avoid hype or marketing fluff. For recommendations, suggest 3 real, well-known, active public GitHub repositories in exact "owner/repo" format that serve as direct alternatives or complementary tools (never recommend the repository being analyzed). Keep each bullet under 18 words.',
+            responseMimeType: 'application/json',
+            thinkingConfig: {
+              thinkingLevel: ThinkingLevel.LOW,
+            },
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                summary: {
+                  type: Type.STRING,
+                  description: '2-3 concise sentences explaining what the project does and why developers adopt it.',
+                },
+                idealFor: {
+                  type: Type.STRING,
+                  description: 'Short phrase describing the ideal user or engineering team.',
+                },
+                maturitySignal: {
+                  type: Type.STRING,
+                  description: 'Short 2-3 word maturity verdict such as Production-ready, Mature Standard, Active & Growing, or Early Stage.',
+                },
+                strengths: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                  description: 'Exactly 3 concise, grounded strengths.',
+                },
+                tradeOffs: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                  description: '2-3 candid trade-offs, limitations, or maintenance considerations.',
+                },
+                quickstartHint: {
+                  type: Type.STRING,
+                  description: 'One practical sentence on how developers typically install or start using this project.',
+                },
+                recommendations: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      fullName: {
+                        type: Type.STRING,
+                        description: 'Exact public GitHub repository slug in owner/repo format.',
+                      },
+                      name: {
+                        type: Type.STRING,
+                        description: 'Short human-readable project name.',
+                      },
+                      reason: {
+                        type: Type.STRING,
+                        description: 'Concise 1-sentence rationale on why to compare or pair this project.',
+                      },
+                    },
+                    required: ['fullName', 'name', 'reason'],
+                  },
+                  description: '3 real related or alternative public GitHub repositories.',
+                },
+              },
+              required: [
+                'summary',
+                'idealFor',
+                'maturitySignal',
+                'strengths',
+                'tradeOffs',
+                'quickstartHint',
+                'recommendations',
+              ],
+            },
+          },
+        });
+        break;
+      } catch (err) {
+        lastErr = err;
+        const errStatus =
+          typeof (err as { status?: number })?.status === 'number'
+            ? (err as { status: number }).status
+            : 0;
+        const errMsg = err instanceof Error ? err.message : String(err);
+        const isTransient =
+          errStatus === 503 ||
+          errStatus === 500 ||
+          errStatus === 504 ||
+          /UNAVAILABLE|DEADLINE_EXCEEDED|fetch failed/i.test(errMsg);
+        if (!isTransient || attempt === maxAttempts) {
+          throw err;
+        }
+        const backoffMs = 900 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 250);
+        await sleep(backoffMs);
+      }
+    }
+
+    if (!response) {
+      throw lastErr ?? new Error('AI service returned no response.');
+    }
+
+    const rawText = (response.text ?? '').trim();
+    if (!rawText) {
+      res.status(502).json({ error: 'AI service returned an empty summary. Please try again.' });
+      return;
+    }
+
+    let parsed: Partial<AiBriefPayload>;
+    try {
+      parsed = JSON.parse(rawText) as Partial<AiBriefPayload>;
+    } catch {
+      res.status(502).json({ error: 'Unable to parse structured AI summary response.' });
+      return;
+    }
+
+    const cleanStrings = (arr: unknown, maxItems: number, maxLen: number): string[] => {
+      if (!Array.isArray(arr)) return [];
+      return arr
+        .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+        .map((v) => v.trim().slice(0, maxLen))
+        .slice(0, maxItems);
+    };
+
+    const rawRecs = Array.isArray(parsed.recommendations) ? parsed.recommendations : [];
+    const seenRecs = new Set<string>([canonicalSlug]);
+    const cleanRecs: AiBriefPayload['recommendations'] = [];
+    for (const rec of rawRecs) {
+      if (!rec || typeof rec !== 'object') continue;
+      const slug = typeof rec.fullName === 'string' ? rec.fullName.trim().replace(/^\/+|\/+$/g, '') : '';
+      if (!REPO_SLUG_REGEX.test(slug)) continue;
+      const lowerSlug = slug.toLowerCase();
+      if (seenRecs.has(lowerSlug)) continue;
+      seenRecs.add(lowerSlug);
+      const [, recRepo] = slug.split('/');
+      cleanRecs.push({
+        fullName: slug,
+        name:
+          typeof rec.name === 'string' && rec.name.trim()
+            ? rec.name.trim().slice(0, 60)
+            : recRepo,
+        reason:
+          typeof rec.reason === 'string' && rec.reason.trim()
+            ? rec.reason.trim().slice(0, 180)
+            : 'Related open-source project worth comparing.',
+      });
+      if (cleanRecs.length >= 3) break;
+    }
+
+    const brief: AiBriefPayload = {
+      summary:
+        typeof parsed.summary === 'string' && parsed.summary.trim()
+          ? parsed.summary.trim().slice(0, 600)
+          : `${repoInfo.name || repo} is an open-source ${repoInfo.language || 'software'} project hosted on GitHub.`,
+      idealFor:
+        typeof parsed.idealFor === 'string' && parsed.idealFor.trim()
+          ? parsed.idealFor.trim().slice(0, 160)
+          : 'Developers evaluating open-source tooling.',
+      maturitySignal:
+        typeof parsed.maturitySignal === 'string' && parsed.maturitySignal.trim()
+          ? parsed.maturitySignal.trim().slice(0, 40)
+          : 'Active Project',
+      strengths: cleanStrings(parsed.strengths, 4, 180),
+      tradeOffs: cleanStrings(parsed.tradeOffs, 3, 180),
+      quickstartHint:
+        typeof parsed.quickstartHint === 'string' && parsed.quickstartHint.trim()
+          ? parsed.quickstartHint.trim().slice(0, 220)
+          : 'Clone the repository or download the latest release archive from the sidebar.',
+      recommendations: cleanRecs,
+    };
+
+    const payload = {
+      owner,
+      repo,
+      brief,
+      cached: false,
+      generatedAt: new Date().toISOString(),
+    };
+
+    setCached(cacheKey, 200, payload, null, AI_BRIEF_CACHE_TTL_MS);
+    res.json(payload);
+  } catch (err) {
+    const status =
+      typeof (err as { status?: number })?.status === 'number'
+        ? (err as { status: number }).status
+        : 500;
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    console.error('[ai/repo-summary] Gemini API error:', { status, message: rawMsg.slice(0, 300) });
+
+    if (status === 403 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(rawMsg)) {
+      res.status(status === 403 ? 403 : 400).json({
+        error:
+          'Gemini API key is invalid or unauthorized. Please verify your API key in Settings > Secrets.',
+      });
+      return;
+    }
+
+    if (status === 429 || /RESOURCE_EXHAUSTED/i.test(rawMsg)) {
+      res.status(429).json({
+        error:
+          'AI summary rate limit reached right now. Please wait a moment and try again, or select a billing-enabled API key in Settings > Secrets.',
+      });
+      return;
+    }
+
+    if (status === 503 || /UNAVAILABLE/i.test(rawMsg)) {
+      res.status(503).json({
+        error:
+          'Gemini is experiencing temporary high demand right now. Please click retry in a few seconds.',
+      });
+      return;
+    }
+
+    res.status(502).json({
+      error: 'Unable to generate an AI brief right now. Please try again in a moment.',
+    });
+  }
 });
 
 const app = express();

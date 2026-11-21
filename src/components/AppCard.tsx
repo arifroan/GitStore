@@ -1,22 +1,70 @@
-import { useState } from 'react';
-import { ArrowUpRight, Bookmark, Check, Download, Package } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import {
+  ArrowUpRight,
+  Bookmark,
+  Check,
+  Download,
+  GitCompareArrows,
+  Package,
+} from 'lucide-react';
 import type { StoreApp } from '../types/store';
 import { formatCompactNumber, getSourceZipUrl } from '../lib/githubApi';
+import { computeRepoHealth, type HealthTone } from '../lib/repoHealth';
 
 interface AppCardProps {
   app: StoreApp;
   isSaved: boolean;
+  isCompared?: boolean;
   onSelect: (app: StoreApp) => void;
   onToggleSave: (app: StoreApp) => void;
+  onToggleCompare?: (app: StoreApp) => void;
 }
+
+const HEALTH_TONE_STYLES: Record<
+  HealthTone,
+  { stroke: string; text: string; bar: string }
+> = {
+  emerald: {
+    stroke: 'stroke-emerald-600 dark:stroke-emerald-400',
+    text: 'text-emerald-700 dark:text-emerald-400',
+    bar: 'bg-emerald-600 dark:bg-emerald-400',
+  },
+  blue: {
+    stroke: 'stroke-[#1D4ED8] dark:stroke-[#60A5FA]',
+    text: 'text-[#1D4ED8] dark:text-[#60A5FA]',
+    bar: 'bg-[#1D4ED8] dark:bg-[#60A5FA]',
+  },
+  amber: {
+    stroke: 'stroke-amber-600 dark:stroke-amber-400',
+    text: 'text-amber-700 dark:text-amber-400',
+    bar: 'bg-amber-600 dark:bg-amber-400',
+  },
+  red: {
+    stroke: 'stroke-red-600 dark:stroke-red-400',
+    text: 'text-red-700 dark:text-red-400',
+    bar: 'bg-red-600 dark:bg-red-400',
+  },
+};
+
+const RING_SIZE = 36;
+const RING_STROKE = 3;
+const RING_RADIUS = (RING_SIZE - RING_STROKE) / 2;
+const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
 export default function AppCard({
   app,
   isSaved,
+  isCompared = false,
   onSelect,
   onToggleSave,
+  onToggleCompare,
 }: AppCardProps) {
   const [imgError, setImgError] = useState(false);
+
+  const health = useMemo(() => computeRepoHealth(app), [app]);
+  const toneStyle = HEALTH_TONE_STYLES[health.tone];
+  const strokeOffset =
+    RING_CIRCUMFERENCE - (health.score / 100) * RING_CIRCUMFERENCE;
 
   return (
     <article className="group flex flex-col bg-white dark:bg-[#121620] border border-slate-200/90 dark:border-slate-800 rounded-xl overflow-hidden transition-transform duration-150 ease-out hover:-translate-y-0.5 hover:border-slate-300 dark:hover:border-slate-700">
@@ -75,13 +123,127 @@ export default function AppCard({
           {app.tagline}
         </p>
 
+        {/* Repository Health Radial Gauge + Hover/Focus Factor Breakdown */}
+        <div
+          tabIndex={0}
+          role="group"
+          aria-label={`Repository health score ${health.score} out of 100 (${health.tier}). Last update ${health.lastUpdatedLabel}, ${health.cadenceLabel}, ${health.issuesLabel}.`}
+          className="group/health relative mt-4 pt-3.5 border-t border-slate-100 dark:border-slate-800/80 flex items-center gap-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8] dark:focus-visible:ring-[#60A5FA] rounded-md"
+        >
+          {/* Small SVG radial progress ring */}
+          <div className="relative w-9 h-9 shrink-0" aria-hidden="true">
+            <svg
+              width={RING_SIZE}
+              height={RING_SIZE}
+              viewBox={`0 0 ${RING_SIZE} ${RING_SIZE}`}
+              className="-rotate-90"
+            >
+              <circle
+                cx={RING_SIZE / 2}
+                cy={RING_SIZE / 2}
+                r={RING_RADIUS}
+                fill="none"
+                strokeWidth={RING_STROKE}
+                className="stroke-slate-200/90 dark:stroke-slate-800"
+              />
+              <circle
+                cx={RING_SIZE / 2}
+                cy={RING_SIZE / 2}
+                r={RING_RADIUS}
+                fill="none"
+                strokeWidth={RING_STROKE}
+                strokeLinecap="round"
+                strokeDasharray={RING_CIRCUMFERENCE}
+                strokeDashoffset={strokeOffset}
+                className={toneStyle.stroke}
+              />
+            </svg>
+            <span className="absolute inset-0 flex items-center justify-center font-mono text-[11px] font-semibold text-[#111318] dark:text-slate-100 tabular-nums">
+              {health.score}
+            </span>
+          </div>
+
+          {/* Unboxed health label + compact factor metadata */}
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-1.5 min-w-0 truncate">
+                <span className="font-medium text-[#111318] dark:text-slate-100">Health</span>
+                <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                <span className={`font-medium ${toneStyle.text}`}>{health.tier}</span>
+              </div>
+              <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+                {health.lastUpdatedLabel}
+              </span>
+            </div>
+            <div className="mt-0.5 flex items-center gap-1.5 text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums truncate">
+              <span className="truncate">{health.cadenceLabel}</span>
+              <span aria-hidden="true">·</span>
+              <span className="truncate">{health.issuesLabel}</span>
+            </div>
+          </div>
+
+          {/* Hover/focus breakdown popover showing 3 factor progress bars */}
+          <div
+            role="tooltip"
+            className="pointer-events-none opacity-0 translate-y-1 group-hover/health:opacity-100 group-hover/health:translate-y-0 group-focus-within/health:opacity-100 group-focus-within/health:translate-y-0 transition-all duration-150 absolute bottom-full inset-x-0 mb-2 z-20 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161B27] p-3 shadow-lg"
+          >
+            <div className="flex items-center justify-between text-[11px] mb-2">
+              <span className="font-medium text-[#111318] dark:text-slate-100">
+                Health Breakdown
+              </span>
+              <span className={`font-mono font-semibold tabular-nums ${toneStyle.text}`}>
+                {health.score}/100 · {health.tier}
+              </span>
+            </div>
+            <div className="space-y-2">
+              {health.factors.map((factor) => (
+                <div key={factor.id}>
+                  <div className="flex items-center justify-between gap-2 text-[11px] mb-1">
+                    <span className="text-slate-600 dark:text-slate-300">{factor.label}</span>
+                    <span className="font-mono text-slate-500 dark:text-slate-400 tabular-nums truncate">
+                      {factor.detail}
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className={`h-full rounded-full ${toneStyle.bar}`}
+                      style={{ width: `${Math.max(factor.pct, 4)}%` }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+
         {/* Bottom baseline metrics + working actions */}
-        <div className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-3">
+        <div className="mt-4 pt-3.5 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-3">
           <div className="font-mono text-xs text-slate-600 dark:text-slate-400 tabular-nums whitespace-nowrap">
             {formatCompactNumber(app.stars)} stars
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {onToggleCompare && (
+              <button
+                type="button"
+                onClick={() => onToggleCompare(app)}
+                aria-pressed={isCompared}
+                aria-label={
+                  isCompared
+                    ? `Remove ${app.name} from comparison`
+                    : `Select ${app.name} to compare`
+                }
+                title={isCompared ? 'Selected for comparison' : 'Compare repository'}
+                className={`inline-flex items-center justify-center w-9 h-9 rounded-lg border transition-colors cursor-pointer ${
+                  isCompared
+                    ? 'border-[#1D4ED8]/30 bg-[#1D4ED8]/8 text-[#1D4ED8] dark:border-[#60A5FA]/40 dark:bg-[#3B82F6]/15 dark:text-[#60A5FA]'
+                    : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-700'
+                }`}
+              >
+                <GitCompareArrows className="w-4 h-4" />
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => onToggleSave(app)}

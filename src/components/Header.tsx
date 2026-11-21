@@ -43,13 +43,10 @@ export default function Header({
         >
           <button
             type="button"
-            onClick={() => {
-              if (activeView !== 'store') onGoHome();
-              else window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
+            onClick={() => onJumpToSection('trending')}
             className="hover:text-[#111318] dark:hover:text-slate-100 hover:underline underline-offset-4 decoration-slate-300 dark:decoration-slate-600 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            Discover
+            Trending
           </button>
           <button
             type="button"

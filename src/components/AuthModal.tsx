@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Check, Copy, Loader2, X } from 'lucide-react';
+import { Check, ChevronDown, Copy, ExternalLink, Loader2, X } from 'lucide-react';
 import { useFirebaseAuth } from '../contexts/FirebaseAuthContext';
 import { FIREBASE_AUTH_CALLBACK_URL, FIREBASE_PROJECT_ID } from '../lib/firebase';
 
@@ -21,9 +21,15 @@ export default function AuthModal({
     signInWithGitHub,
     signInWithGoogle,
   } = useFirebaseAuth();
-  const [copiedCallback, setCopiedCallback] = useState(false);
+  const [copiedField, setCopiedField] = useState<'callback' | 'homepage' | null>(null);
+  const [setupOpen, setSetupOpen] = useState(false);
 
   if (!open) return null;
+
+  const appHomepageUrl =
+    typeof window !== 'undefined' && window.location.origin
+      ? window.location.origin
+      : 'https://key-forklift-rtpfc.firebaseapp.com';
 
   const handleClose = () => {
     clearAuthError();
@@ -40,17 +46,23 @@ export default function AuthModal({
     if (ok) onClose();
   };
 
-  const handleCopyCallback = async () => {
+  const handleCopy = async (value: string, field: 'callback' | 'homepage') => {
     try {
-      await navigator.clipboard.writeText(FIREBASE_AUTH_CALLBACK_URL);
-      setCopiedCallback(true);
-      setTimeout(() => setCopiedCallback(false), 1800);
+      await navigator.clipboard.writeText(value);
+      setCopiedField(field);
+      setTimeout(() => setCopiedField(null), 1800);
     } catch {
       // Clipboard blocked
     }
   };
 
-  const showGitHubSetupHint = authError?.includes('not yet enabled');
+  const showGitHubSetupHint = Boolean(
+    authError &&
+      (authError.includes('not yet enabled') ||
+        authError.includes('OAuth configuration mismatch') ||
+        authError.includes('not authorized'))
+  );
+  const isSetupVisible = setupOpen || showGitHubSetupHint;
 
   return (
     <div
@@ -61,7 +73,7 @@ export default function AuthModal({
       onClick={handleClose}
     >
       <div
-        className="w-full max-w-md bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 p-6"
+        className="w-full max-w-md bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 p-6 max-h-[90vh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-4">
@@ -148,53 +160,95 @@ export default function AuthModal({
             className="mt-4 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/40 p-3.5 text-xs text-red-700 dark:text-red-300 leading-relaxed"
           >
             <p>{authError}</p>
-            {showGitHubSetupHint && (
-              <div className="mt-2.5 pt-2.5 border-t border-red-200/70 dark:border-red-900/60 space-y-2.5">
-                <div>
-                  <p className="text-[11px] font-medium text-red-800 dark:text-red-200 mb-1">
-                    GitHub OAuth Callback URL:
-                  </p>
-                  <div className="flex items-center gap-2 bg-white dark:bg-[#0B0E14] rounded border border-red-200 dark:border-red-900/60 px-2.5 py-1.5">
-                    <code className="flex-1 font-mono text-[11px] text-[#111318] dark:text-slate-100 truncate">
-                      {FIREBASE_AUTH_CALLBACK_URL}
-                    </code>
-                    <button
-                      type="button"
-                      onClick={handleCopyCallback}
-                      className="text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100 shrink-0 cursor-pointer"
-                      aria-label="Copy callback URL"
-                    >
-                      {copiedCallback ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
-                    </button>
-                  </div>
-                </div>
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-medium">
-                  <a
-                    href="https://github.com/settings/developers"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-red-800 dark:text-red-200 underline underline-offset-2 hover:text-red-950 dark:hover:text-white"
-                  >
-                    1. Create GitHub OAuth App
-                  </a>
-                  <span aria-hidden="true">·</span>
-                  <a
-                    href={`https://console.firebase.google.com/project/${encodeURIComponent(FIREBASE_PROJECT_ID)}/authentication/providers`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-red-800 dark:text-red-200 underline underline-offset-2 hover:text-red-950 dark:hover:text-white"
-                  >
-                    2. Enable in Firebase Console
-                  </a>
-                </div>
-              </div>
-            )}
           </div>
         )}
+
+        {/* GitHub OAuth Callback & Configuration Reference */}
+        <div className="mt-4 pt-4 border-t border-slate-100 dark:border-slate-800/80">
+          <button
+            type="button"
+            onClick={() => setSetupOpen((prev) => !prev)}
+            aria-expanded={isSetupVisible}
+            className="w-full flex items-center justify-between gap-2 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100 transition-colors cursor-pointer"
+          >
+            <span>GitHub OAuth callback configuration</span>
+            <ChevronDown
+              className={`w-3.5 h-3.5 transition-transform ${isSetupVisible ? 'rotate-180' : ''}`}
+            />
+          </button>
+
+          {isSetupVisible && (
+            <div className="mt-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-[#F8F9FB] dark:bg-[#0E121B] p-3.5 space-y-3 text-xs">
+              <div>
+                <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Authorization callback URL
+                </div>
+                <div className="flex items-center gap-2 bg-white dark:bg-[#0B0E14] rounded border border-slate-200 dark:border-slate-700 px-2.5 py-1.5">
+                  <code className="flex-1 font-mono text-[11px] text-[#111318] dark:text-slate-100 truncate">
+                    {FIREBASE_AUTH_CALLBACK_URL}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => handleCopy(FIREBASE_AUTH_CALLBACK_URL, 'callback')}
+                    className="text-slate-500 dark:text-slate-400 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] shrink-0 cursor-pointer"
+                    aria-label="Copy authorization callback URL"
+                  >
+                    {copiedField === 'callback' ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Homepage URL
+                </div>
+                <div className="flex items-center gap-2 bg-white dark:bg-[#0B0E14] rounded border border-slate-200 dark:border-slate-700 px-2.5 py-1.5">
+                  <code className="flex-1 font-mono text-[11px] text-[#111318] dark:text-slate-100 truncate">
+                    {appHomepageUrl}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => handleCopy(appHomepageUrl, 'homepage')}
+                    className="text-slate-500 dark:text-slate-400 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] shrink-0 cursor-pointer"
+                    aria-label="Copy homepage URL"
+                  >
+                    {copiedField === 'homepage' ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 pt-1 text-[11px] font-medium">
+                <a
+                  href="https://github.com/settings/applications/new"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-[#1D4ED8] dark:text-[#60A5FA] hover:underline underline-offset-2"
+                >
+                  <span>1. GitHub OAuth App</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+                <span aria-hidden="true" className="text-slate-400">·</span>
+                <a
+                  href={`https://console.firebase.google.com/project/${encodeURIComponent(FIREBASE_PROJECT_ID)}/authentication/providers`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-[#1D4ED8] dark:text-[#60A5FA] hover:underline underline-offset-2"
+                >
+                  <span>2. Enable in Firebase Console</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

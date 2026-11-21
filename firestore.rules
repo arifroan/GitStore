@@ -31,6 +31,25 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidCollectionId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidTag(tag) {
+      return tag is string && tag.size() >= 1 && tag.size() <= 24;
+    }
+
+    // Pillar 5: Total Array Guarding for bounded tags list (max 5 items)
+    function isValidTagList(tags) {
+      return tags is list
+        && tags.size() <= 5
+        && (tags.size() < 1 || isValidTag(tags[0]))
+        && (tags.size() < 2 || isValidTag(tags[1]))
+        && (tags.size() < 3 || isValidTag(tags[2]))
+        && (tags.size() < 4 || isValidTag(tags[3]))
+        && (tags.size() < 5 || isValidTag(tags[4]));
+    }
+
     // --- Validation Blueprint: UserProfile ---
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll(['uid', 'displayName', 'provider', 'createdAt', 'updatedAt'])
@@ -53,6 +72,27 @@ service cloud.firestore {
         && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500))
         && data.provider is string
         && data.provider in ['github.com', 'google.com', 'other']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Validation Blueprint: LibraryCollection ---
+    function isValidLibraryCollection(data, userId, collectionId) {
+      return data.keys().hasAll(['id', 'ownerUid', 'name', 'color', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'name', 'color', 'createdAt', 'updatedAt'])
+        && isValidCollectionId(data.id)
+        && data.id == collectionId
+        && data.ownerUid is string
+        && data.ownerUid.size() >= 1
+        && data.ownerUid.size() <= 128
+        && data.ownerUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerUid == userId
+        && data.ownerUid == request.auth.uid
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 40
+        && data.color is string
+        && data.color in ['blue', 'emerald', 'amber', 'violet', 'rose', 'slate']
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -85,6 +125,9 @@ service cloud.firestore {
           'stars',
           'defaultBranch',
           'installCommand',
+          'collectionId',
+          'note',
+          'tags',
           'createdAt',
           'updatedAt'
         ])
@@ -124,6 +167,9 @@ service cloud.firestore {
         && data.defaultBranch.size() >= 1
         && data.defaultBranch.size() <= 100
         && (!('installCommand' in data) || (data.installCommand is string && data.installCommand.size() <= 240))
+        && (!('collectionId' in data) || data.collectionId == null || isValidCollectionId(data.collectionId))
+        && (!('note' in data) || (data.note is string && data.note.size() <= 500))
+        && (!('tags' in data) || isValidTagList(data.tags))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -150,6 +196,46 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'githubUsername', 'photoUrl', 'provider', 'updatedAt']);
 
       allow delete: if false;
+
+      // --- Subcollection: /users/{userId}/collections/{collectionId} ---
+      match /collections/{collectionId} {
+        allow get: if isOwner(userId)
+          && isValidId(userId)
+          && isValidCollectionId(collectionId)
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        // Pillar 8: Secure List Query — validates resource.data without get()/exists()
+        allow list: if isOwner(userId)
+          && isValidId(userId)
+          && resource.data.ownerUid == request.auth.uid;
+
+        allow create: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidCollectionId(collectionId)
+          && isValidLibraryCollection(incoming(), userId, collectionId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidCollectionId(collectionId)
+          && isValidLibraryCollection(incoming(), userId, collectionId)
+          && incoming().id == existing().id
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'color', 'updatedAt'])
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow delete: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidCollectionId(collectionId)
+          && exists(/databases/$(database)/documents/users/$(userId));
+      }
 
       // --- Subcollection: /users/{userId}/library/{itemId} ---
       match /library/{itemId} {
@@ -183,16 +269,29 @@ service cloud.firestore {
           && incoming().repo == existing().repo
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly([
-            'name',
-            'description',
-            'category',
-            'language',
-            'stars',
-            'defaultBranch',
-            'installCommand',
-            'updatedAt'
-          ])
+          && (
+            // Action 1: Refresh repository metadata
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name',
+              'description',
+              'category',
+              'language',
+              'stars',
+              'defaultBranch',
+              'installCommand',
+              'collectionId',
+              'note',
+              'tags',
+              'updatedAt'
+            ])
+            // Action 2: Update personal curation fields only (collection, note, tags)
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'collectionId',
+              'note',
+              'tags',
+              'updatedAt'
+            ])
+          )
           && exists(/databases/$(database)/documents/users/$(userId));
 
         allow delete: if isVerifiedUser()

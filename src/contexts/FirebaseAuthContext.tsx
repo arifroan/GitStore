@@ -75,7 +75,11 @@ function mapFirebaseAuthError(error: unknown): string {
     return 'Sign-in popup was blocked by your browser. Please allow popups for this site and try again.';
   }
   if (code === 'auth/unauthorized-domain') {
-    return 'This domain is not authorized in Firebase Authentication. Add this domain under Authentication -> Settings -> Authorized domains in Firebase Console.';
+    const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+    return `Domain "${host}" is not authorized in Firebase Authentication. Add it under Authentication -> Settings -> Authorized domains in Firebase project "${FIREBASE_PROJECT_ID}".`;
+  }
+  if (code === 'auth/invalid-credential' || code === 'auth/internal-error') {
+    return 'GitHub OAuth configuration mismatch. Verify your GitHub OAuth App Client ID, Client Secret, and Authorization Callback URL in Firebase Console.';
   }
   return error instanceof Error ? error.message : 'Unable to complete sign-in. Please try again.';
 }

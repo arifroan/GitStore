@@ -1,0 +1,58 @@
+import type { TopicHub } from '../types/store';
+
+export const TOPIC_HUBS: TopicHub[] = [
+  {
+    id: 'ai-agents',
+    title: 'AI Agents & MCP',
+    subtitle: 'Autonomous workflows, tool-calling frameworks, and agent runtimes.',
+    meta: 'topic:ai-agents · 1k+ stars',
+    icon: 'bot',
+    query: 'ai agent mcp framework',
+    filters: { minStars: 1000 },
+  },
+  {
+    id: 'rust-cli',
+    title: 'Rust & Modern CLI',
+    subtitle: 'Blazing-fast terminal tools, shells, fuzzy finders, and system utilities.',
+    meta: 'Rust · CLI · 1k+ stars',
+    icon: 'terminal',
+    query: 'cli terminal tool',
+    filters: { language: 'rust', minStars: 1000 },
+  },
+  {
+    id: 'self-hosted',
+    title: 'Self-Hosted Apps',
+    subtitle: 'Privacy-first web apps, homelab services, and Docker-ready suites.',
+    meta: 'self-hosted · 5k+ stars',
+    icon: 'server',
+    query: 'self-hosted',
+    filters: { minStars: 5000 },
+  },
+  {
+    id: 'local-llms',
+    title: 'Local LLMs & Inference',
+    subtitle: 'Run open-weight language, vision, and speech models offline on consumer hardware.',
+    meta: 'local llm · 1k+ stars',
+    icon: 'cpu',
+    query: 'local llm inference',
+    filters: { minStars: 1000 },
+  },
+  {
+    id: 'web-frameworks',
+    title: 'TypeScript & Web UI',
+    subtitle: 'Full-stack frameworks, component systems, and reactive frontend engines.',
+    meta: 'TypeScript · MIT · 5k+ stars',
+    icon: 'layers',
+    query: 'framework ui',
+    filters: { language: 'typescript', license: 'mit', minStars: 5000 },
+  },
+  {
+    id: 'devops-infra',
+    title: 'DevOps & Containers',
+    subtitle: 'Observability stacks, container runtimes, and infrastructure automation.',
+    meta: 'Go · DevOps · 5k+ stars',
+    icon: 'container',
+    query: 'kubernetes docker observability',
+    filters: { language: 'go', minStars: 5000 },
+  },
+];

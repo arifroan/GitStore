@@ -177,4 +177,32 @@ export const DIRTY_DOZEN_TESTS: DirtyDozenCase[] = [
     },
     expected: 'PERMISSION_DENIED',
   },
+  {
+    id: 13,
+    name: 'Value poisoning with oversized personal note (>500 chars) or >5 tags',
+    operation: 'update',
+    path: '/users/alice_uid/library/ollama__ollama',
+    actorUid: 'alice_uid',
+    emailVerified: true,
+    payload: {
+      note: 'n'.repeat(600),
+      tags: ['a', 'b', 'c', 'd', 'e', 'f'],
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 14,
+    name: 'Invalid color token or spoofed ownerUid on LibraryCollection creation',
+    operation: 'create',
+    path: '/users/alice_uid/collections/backend_picks',
+    actorUid: 'alice_uid',
+    emailVerified: true,
+    payload: {
+      id: 'backend_picks',
+      ownerUid: 'bob_uid',
+      name: 'Backend Picks',
+      color: 'neon-pink',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
 ];

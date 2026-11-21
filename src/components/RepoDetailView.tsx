@@ -11,6 +11,7 @@ import {
   FileCode2,
   Folder,
   GitCommitHorizontal,
+  GitCompareArrows,
   Globe,
   Loader2,
   Package,
@@ -25,6 +26,9 @@ import type {
   GitHubRelease,
   GitHubReleaseAsset,
   GitHubRepoResponse,
+  GitHubStarGrowthResponse,
+  LibraryCollection,
+  LibraryItem,
   StoreApp,
 } from '../types/store';
 import {
@@ -37,6 +41,7 @@ import {
   fetchGitHubReadme,
   fetchGitHubReleases,
   fetchGitHubRepo,
+  fetchGitHubStarGrowth,
   formatBytes,
   formatCompactNumber,
   formatFullDateTime,
@@ -49,14 +54,27 @@ import {
   type AssetPlatform,
 } from '../lib/githubApi';
 import SafeMarkdown from './SafeMarkdown';
+import StarGrowthSparkline from './StarGrowthSparkline';
+import AiRepoBriefPanel from './AiRepoBriefPanel';
 
 interface RepoDetailViewProps {
   owner: string;
   repo: string;
   initialApp?: StoreApp | null;
   isSaved: boolean;
+  savedItem?: LibraryItem | null;
+  collections?: LibraryCollection[];
+  isCompared?: boolean;
+  comparedSet?: Set<string>;
   onBack: () => void;
+  onSelectRepo?: (owner: string, repo: string, initialApp?: StoreApp | null) => void;
   onToggleSave: (app: StoreApp) => void;
+  onUpdateItemCuration?: (
+    fullName: string,
+    patch: { collectionId?: string | null; note?: string; tags?: string[] }
+  ) => void;
+  onToggleCompare?: (app: StoreApp) => void;
+  onOpenCompare?: () => void;
 }
 
 type DetailTab = 'overview' | 'releases' | 'files' | 'details';
@@ -103,8 +121,16 @@ export default function RepoDetailView({
   repo,
   initialApp,
   isSaved,
+  savedItem,
+  collections = [],
+  isCompared = false,
+  comparedSet,
   onBack,
+  onSelectRepo,
   onToggleSave,
+  onUpdateItemCuration,
+  onToggleCompare,
+  onOpenCompare,
 }: RepoDetailViewProps) {
   const [activeTab, setActiveTab] = useState<DetailTab>('overview');
   const [repoData, setRepoData] = useState<GitHubRepoResponse | null>(null);
@@ -113,6 +139,9 @@ export default function RepoDetailView({
   const [languages, setLanguages] = useState<Record<string, number>>({});
   const [latestCommit, setLatestCommit] = useState<GitHubLatestCommit | null>(null);
   const [licenseDetails, setLicenseDetails] = useState<GitHubLicenseDetails | null>(null);
+  const [starGrowth, setStarGrowth] = useState<GitHubStarGrowthResponse | null>(null);
+  const [starGrowthLoading, setStarGrowthLoading] = useState(true);
+  const [starGrowthError, setStarGrowthError] = useState<string | null>(null);
   const [showLicenseText, setShowLicenseText] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -145,6 +174,9 @@ export default function RepoDetailView({
     setSelectedFile(null);
     setLatestCommit(null);
     setLicenseDetails(null);
+    setStarGrowth(null);
+    setStarGrowthLoading(true);
+    setStarGrowthError(null);
     setShowLicenseText(false);
     setInstallMethod(initialApp?.installHint ? 'hint' : 'git');
 
@@ -203,7 +235,27 @@ export default function RepoDetailView({
       }
     }
 
+    async function loadStarGrowth() {
+      try {
+        const growth = await fetchGitHubStarGrowth(owner, repo);
+        if (!cancelled) {
+          setStarGrowth(growth);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setStarGrowthError(
+            err instanceof Error ? err.message : 'Unable to load stargazing activity.'
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setStarGrowthLoading(false);
+        }
+      }
+    }
+
     loadAll();
+    loadStarGrowth();
     return () => {
       cancelled = true;
     };
@@ -428,13 +480,17 @@ export default function RepoDetailView({
     license,
     stars,
     forks,
+    openIssues: repoData?.open_issues_count ?? initialApp?.openIssues,
+    weeklyCommits: initialApp?.weeklyCommits,
     latestVersion: latestRelease?.tag_name || initialApp?.latestVersion || defaultBranch,
     updatedAt: updatedAt || new Date().toISOString(),
+    createdAt: repoData?.created_at || initialApp?.createdAt,
+    archived: repoData?.archived ?? initialApp?.archived,
     defaultBranch,
     homepage: safeHomepage || undefined,
     installHint: initialApp?.installHint,
     coverImage: initialApp?.coverImage || '',
-    avatarUrl: repoData?.owner?.avatar_url,
+    avatarUrl: repoData?.owner?.avatar_url || initialApp?.avatarUrl,
   };
 
   // Compute full language percentages with Other bucket when >7 languages exist
@@ -637,31 +693,46 @@ export default function RepoDetailView({
             {/* Tab Panel Content */}
             <div className="mt-6">
               {activeTab === 'overview' && (
-                <div className="bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 p-6 sm:p-8">
-                  {loading ? (
-                    <div className="space-y-4 animate-pulse">
-                      <div className="h-6 bg-slate-100 dark:bg-slate-800 rounded w-1/3" />
-                      <div className="h-4 bg-slate-100 dark:bg-slate-800 rounded w-full" />
-                      <div className="h-4 bg-slate-100 dark:bg-slate-800 rounded w-5/6" />
-                      <div className="h-32 bg-slate-100 dark:bg-slate-800 rounded w-full mt-4" />
-                    </div>
-                  ) : readme ? (
-                    <SafeMarkdown
-                      content={readme}
-                      owner={owner}
-                      repo={repo}
-                      branch={defaultBranch}
-                    />
-                  ) : (
-                    <div className="py-10 text-center">
-                      <p className="font-display text-base font-semibold text-[#111318] dark:text-slate-100">
-                        No README preview available
-                      </p>
-                      <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400">
-                        You can still download releases, clone the repository, or inspect the source tree directly.
-                      </p>
-                    </div>
-                  )}
+                <div>
+                  <AiRepoBriefPanel
+                    owner={owner}
+                    repo={repo}
+                    displayName={displayName}
+                    comparedSet={comparedSet}
+                    onOpenRepo={(recOwner, recRepo, recApp) => {
+                      if (onSelectRepo) {
+                        onSelectRepo(recOwner, recRepo, recApp);
+                      }
+                    }}
+                    onToggleCompare={onToggleCompare}
+                  />
+
+                  <div className="bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 p-6 sm:p-8">
+                    {loading ? (
+                      <div className="space-y-4 animate-pulse">
+                        <div className="h-6 bg-slate-100 dark:bg-slate-800 rounded w-1/3" />
+                        <div className="h-4 bg-slate-100 dark:bg-slate-800 rounded w-full" />
+                        <div className="h-4 bg-slate-100 dark:bg-slate-800 rounded w-5/6" />
+                        <div className="h-32 bg-slate-100 dark:bg-slate-800 rounded w-full mt-4" />
+                      </div>
+                    ) : readme ? (
+                      <SafeMarkdown
+                        content={readme}
+                        owner={owner}
+                        repo={repo}
+                        branch={defaultBranch}
+                      />
+                    ) : (
+                      <div className="py-10 text-center">
+                        <p className="font-display text-base font-semibold text-[#111318] dark:text-slate-100">
+                          No README preview available
+                        </p>
+                        <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400">
+                          You can still download releases, clone the repository, or inspect the source tree directly.
+                        </p>
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -966,8 +1037,16 @@ export default function RepoDetailView({
 
               {activeTab === 'details' && (
                 <div className="bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 p-6 sm:p-8 space-y-8">
+                  {/* 30-Day Stargazing Growth Chart */}
+                  <StarGrowthSparkline
+                    data={starGrowth}
+                    loading={starGrowthLoading}
+                    error={starGrowthError}
+                    variant="expanded"
+                  />
+
                   {/* Latest Commit Activity */}
-                  <div>
+                  <div className="pt-6 border-t border-slate-100 dark:border-slate-800/80">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <h2 className="font-display text-lg font-semibold text-[#111318] dark:text-slate-100">
                         Latest Commit
@@ -1338,6 +1417,73 @@ export default function RepoDetailView({
                 </button>
               </div>
 
+              {/* Quick collection assignment when saved */}
+              {isSaved && savedItem && collections.length > 0 && onUpdateItemCuration && (
+                <div className="mt-2.5 flex items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-[#F8F9FB] dark:bg-[#0E121B] px-3 py-2">
+                  <label
+                    htmlFor="detail-collection-select"
+                    className="text-xs font-medium text-slate-600 dark:text-slate-400 whitespace-nowrap"
+                  >
+                    Collection
+                  </label>
+                  <select
+                    id="detail-collection-select"
+                    value={
+                      savedItem.collectionId &&
+                      collections.some((c) => c.id === savedItem.collectionId)
+                        ? savedItem.collectionId
+                        : ''
+                    }
+                    onChange={(e) =>
+                      onUpdateItemCuration(savedItem.fullName, {
+                        collectionId: e.target.value || null,
+                      })
+                    }
+                    className="text-xs font-medium bg-transparent text-[#111318] dark:text-slate-100 focus:outline-none cursor-pointer truncate max-w-[170px]"
+                  >
+                    <option value="" className="bg-white dark:bg-[#121620]">
+                      Uncategorized
+                    </option>
+                    {collections.map((col) => (
+                      <option
+                        key={col.id}
+                        value={col.id}
+                        className="bg-white dark:bg-[#121620]"
+                      >
+                        {col.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {onToggleCompare && (
+                <div className="mt-2.5 flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onToggleCompare(currentStoreApp)}
+                    aria-pressed={isCompared}
+                    className={`flex-1 py-2.5 px-4 rounded-lg border text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
+                      isCompared
+                        ? 'border-[#1D4ED8]/30 bg-[#1D4ED8]/8 text-[#1D4ED8] dark:border-[#60A5FA]/40 dark:bg-[#3B82F6]/15 dark:text-[#60A5FA]'
+                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] text-[#111318] dark:text-slate-100 hover:border-slate-300 dark:hover:border-slate-600'
+                    }`}
+                  >
+                    <GitCompareArrows className="w-4 h-4 shrink-0" />
+                    <span>{isCompared ? 'Selected for Compare' : 'Compare Repository'}</span>
+                  </button>
+                  {isCompared && onOpenCompare && (
+                    <button
+                      type="button"
+                      onClick={onOpenCompare}
+                      className="py-2.5 px-3.5 rounded-lg bg-[#111318] dark:bg-slate-100 text-white dark:text-[#0B0E14] hover:bg-[#1D4ED8] dark:hover:bg-[#3B82F6] dark:hover:text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Open
+                    </button>
+                  )}
+                </div>
+              )}
+
               {/* Quick CLI Install / Clone Block */}
               <div className="mt-6 pt-6 border-t border-slate-100 dark:border-slate-800/80">
                 <div className="flex items-center justify-between gap-2 mb-2.5">
@@ -1427,7 +1573,7 @@ export default function RepoDetailView({
               </div>
             </div>
 
-            {/* Repository Metadata Summary Card (License, Last Commit Timestamp, Language Breakdown) */}
+            {/* Repository Metadata Summary Card (30-Day Star Growth, License, Last Commit Timestamp, Language Breakdown) */}
             <div className="bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 p-6 space-y-5">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="font-display text-sm font-semibold text-[#111318] dark:text-slate-100">
@@ -1440,6 +1586,16 @@ export default function RepoDetailView({
                 >
                   Full details
                 </button>
+              </div>
+
+              {/* 30-Day Stargazing Growth Sparkline */}
+              <div className="pt-4 border-t border-slate-100 dark:border-slate-800/80">
+                <StarGrowthSparkline
+                  data={starGrowth}
+                  loading={starGrowthLoading}
+                  error={starGrowthError}
+                  variant="compact"
+                />
               </div>
 
               {/* Last Commit Timestamp & Summary */}

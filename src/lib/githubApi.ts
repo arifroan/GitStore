@@ -1,5 +1,6 @@
 import { CATEGORY_COVERS } from '../data/curatedApps';
 import type {
+  AiRepoBriefResponse,
   GitHubContentEntry,
   GitHubFilePreview,
   GitHubLatestCommit,
@@ -7,9 +8,14 @@ import type {
   GitHubRelease,
   GitHubReleaseAsset,
   GitHubRepoResponse,
+  GitHubStarGrowthResponse,
+  GitHubTrendingResponse,
   LibraryItem,
+  SearchFilterOptions,
   StoreApp,
   StoreCategory,
+  TrendingRepoItem,
+  TrendingSince,
 } from '../types/store';
 
 export interface ParsedRepoRef {
@@ -256,8 +262,11 @@ export function mapGitHubRepoToStoreApp(repo: GitHubRepoResponse): StoreApp {
     license: repo.license?.spdx_id && repo.license.spdx_id !== 'NOASSERTION' ? repo.license.spdx_id : 'Open Source',
     stars: repo.stargazers_count,
     forks: repo.forks_count,
+    openIssues: repo.open_issues_count,
     latestVersion: repo.default_branch,
     updatedAt: repo.pushed_at || repo.updated_at,
+    createdAt: repo.created_at,
+    archived: Boolean(repo.archived),
     defaultBranch: repo.default_branch || 'main',
     homepage: repo.homepage || undefined,
     coverImage: CATEGORY_COVERS[category],
@@ -318,14 +327,26 @@ async function handleApiResponse<T>(res: Response): Promise<T> {
 export async function searchGitHubRepos(
   query: string,
   sort: 'stars' | 'updated' | 'best-match' = 'stars',
-  page = 1
+  page = 1,
+  filters?: Partial<SearchFilterOptions>
 ): Promise<{ total_count: number; items: GitHubRepoResponse[] }> {
   const params = new URLSearchParams({
-    q: query,
     sort,
     page: String(page),
     per_page: '12',
   });
+  if (query.trim()) {
+    params.set('q', query.trim());
+  }
+  if (filters?.language) {
+    params.set('language', filters.language);
+  }
+  if (filters?.license) {
+    params.set('license', filters.license);
+  }
+  if (filters?.minStars && filters.minStars > 0) {
+    params.set('min_stars', String(filters.minStars));
+  }
   const res = await fetch(`/api/github/search?${params.toString()}`);
   return handleApiResponse<{ total_count: number; items: GitHubRepoResponse[] }>(res);
 }
@@ -377,6 +398,64 @@ export async function fetchGitHubRankings(type: RankingType): Promise<StoreApp[]
     rankingsClientCache[type] = mapped;
   }
   return mapped;
+}
+
+const trendingClientCache = new Map<string, GitHubTrendingResponse>();
+
+export function mapTrendingItemToStoreApp(item: TrendingRepoItem): StoreApp {
+  return {
+    id: item.fullName,
+    owner: item.owner,
+    repo: item.repo,
+    name: item.repo,
+    tagline: item.description || 'Daily trending open-source repository on GitHub.',
+    description:
+      item.description ||
+      'Explore documentation, releases, and source files directly from GitHub.',
+    category: 'Developer Tools',
+    platforms: ['macos', 'windows', 'linux'],
+    language: item.language || 'Multi-language',
+    license: item.license || 'Open Source',
+    stars: item.stars,
+    forks: item.forks,
+    openIssues: item.openIssues,
+    latestVersion: item.defaultBranch || 'main',
+    updatedAt: item.updatedAt,
+    defaultBranch: item.defaultBranch || 'main',
+    coverImage: CATEGORY_COVERS['Developer Tools'],
+    avatarUrl: item.avatarUrl,
+  };
+}
+
+export async function fetchGitHubTrending(
+  since: TrendingSince = 'daily',
+  language = '',
+  force = false
+): Promise<GitHubTrendingResponse> {
+  const normalizedLang = language.trim().toLowerCase();
+  const cacheKey = `${since}::${normalizedLang || 'all'}`;
+
+  if (!force) {
+    const cached = trendingClientCache.get(cacheKey);
+    if (cached && cached.items.length > 0) {
+      return cached;
+    }
+  }
+
+  const params = new URLSearchParams({ since });
+  if (normalizedLang) {
+    params.set('language', normalizedLang);
+  }
+  if (force) {
+    params.set('refresh', '1');
+  }
+
+  const res = await fetch(`/api/github/trending?${params.toString()}`);
+  const data = await handleApiResponse<GitHubTrendingResponse>(res);
+  if (data.items && data.items.length > 0) {
+    trendingClientCache.set(cacheKey, data);
+  }
+  return data;
 }
 
 export async function fetchGitHubRepo(owner: string, repo: string): Promise<GitHubRepoResponse> {
@@ -462,4 +541,62 @@ export async function fetchGitHubLicense(
     return null;
   }
   return handleApiResponse<GitHubLicenseDetails>(res);
+}
+
+const starGrowthClientCache = new Map<string, GitHubStarGrowthResponse>();
+
+export async function fetchGitHubStarGrowth(
+  owner: string,
+  repo: string
+): Promise<GitHubStarGrowthResponse> {
+  const cacheKey = `${owner.toLowerCase()}/${repo.toLowerCase()}`;
+  const cached = starGrowthClientCache.get(cacheKey);
+  if (cached) {
+    return cached;
+  }
+
+  const res = await fetch(
+    `/api/github/repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/stargazers/growth`
+  );
+  const data = await handleApiResponse<GitHubStarGrowthResponse>(res);
+  if (starGrowthClientCache.size >= 40) {
+    const oldest = starGrowthClientCache.keys().next().value;
+    if (oldest) starGrowthClientCache.delete(oldest);
+  }
+  starGrowthClientCache.set(cacheKey, data);
+  return data;
+}
+
+const aiBriefClientCache = new Map<string, AiRepoBriefResponse>();
+
+export function getCachedAiRepoBrief(
+  owner: string,
+  repo: string
+): AiRepoBriefResponse | null {
+  return aiBriefClientCache.get(`${owner.toLowerCase()}/${repo.toLowerCase()}`) ?? null;
+}
+
+export async function fetchAiRepoBrief(
+  owner: string,
+  repo: string,
+  force = false
+): Promise<AiRepoBriefResponse> {
+  const cacheKey = `${owner.toLowerCase()}/${repo.toLowerCase()}`;
+  if (!force) {
+    const cached = aiBriefClientCache.get(cacheKey);
+    if (cached) return cached;
+  }
+
+  const res = await fetch('/api/ai/repo-summary', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ owner, repo, force }),
+  });
+  const data = await handleApiResponse<AiRepoBriefResponse>(res);
+  if (aiBriefClientCache.size >= 40) {
+    const oldest = aiBriefClientCache.keys().next().value;
+    if (oldest) aiBriefClientCache.delete(oldest);
+  }
+  aiBriefClientCache.set(cacheKey, data);
+  return data;
 }

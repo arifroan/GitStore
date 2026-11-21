@@ -24,8 +24,12 @@ export interface StoreApp {
   license: string;
   stars: number;
   forks?: number;
+  openIssues?: number;
+  weeklyCommits?: number;
   latestVersion: string;
   updatedAt: string;
+  createdAt?: string;
+  archived?: boolean;
   defaultBranch: string;
   homepage?: string;
   installHint?: {
@@ -138,6 +142,41 @@ export interface GitHubLicenseDetails {
   truncated: boolean;
 }
 
+export interface StarGrowthPoint {
+  date: string;
+  label: string;
+  stars: number;
+  cumulative: number;
+}
+
+export interface GitHubStarGrowthResponse {
+  owner: string;
+  repo: string;
+  totalStars: number;
+  totalAdded: number;
+  windowDays: number;
+  observedDays: number;
+  observedHours: number;
+  granularity: 'daily' | 'hourly';
+  source: 'stargazers' | 'events';
+  isPartialWindow: boolean;
+  peakBucket: {
+    label: string;
+    stars: number;
+  } | null;
+  points: StarGrowthPoint[];
+}
+
+export type CollectionColor = 'blue' | 'emerald' | 'amber' | 'violet' | 'rose' | 'slate';
+
+export interface LibraryCollection {
+  id: string;
+  name: string;
+  color: CollectionColor;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface LibraryItem {
   fullName: string;
   owner: string;
@@ -149,5 +188,78 @@ export interface LibraryItem {
   stars: number;
   defaultBranch: string;
   installCommand?: string;
+  collectionId?: string | null;
+  note?: string;
+  tags?: string[];
   savedAt: string;
+}
+
+export interface SearchFilterOptions {
+  language: string;
+  license: string;
+  minStars: number;
+}
+
+export interface TopicHub {
+  id: string;
+  title: string;
+  subtitle: string;
+  meta: string;
+  icon: 'bot' | 'terminal' | 'server' | 'cpu' | 'layers' | 'container';
+  query: string;
+  filters?: Partial<SearchFilterOptions>;
+}
+
+export interface AiRepoRecommendation {
+  fullName: string;
+  name: string;
+  reason: string;
+}
+
+export interface AiRepoBrief {
+  summary: string;
+  idealFor: string;
+  maturitySignal: string;
+  strengths: string[];
+  tradeOffs: string[];
+  quickstartHint: string;
+  recommendations: AiRepoRecommendation[];
+}
+
+export interface AiRepoBriefResponse {
+  owner: string;
+  repo: string;
+  brief: AiRepoBrief;
+  cached: boolean;
+  generatedAt: string;
+}
+
+export type TrendingSince = 'daily' | 'weekly' | 'monthly';
+
+export interface TrendingRepoItem {
+  rank: number;
+  owner: string;
+  repo: string;
+  fullName: string;
+  description: string;
+  language: string;
+  languageColor: string | null;
+  stars: number;
+  forks: number;
+  starsToday: number | null;
+  since: TrendingSince;
+  htmlUrl: string;
+  updatedAt: string;
+  defaultBranch: string;
+  license: string;
+  openIssues?: number;
+  avatarUrl?: string;
+}
+
+export interface GitHubTrendingResponse {
+  since: TrendingSince;
+  language: string | null;
+  source: 'github-trending' | 'github-search';
+  fetchedAt: string;
+  items: TrendingRepoItem[];
 }

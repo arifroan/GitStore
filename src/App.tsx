@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpRight,
   Download,
+  GitCompareArrows,
+  SlidersHorizontal,
 } from 'lucide-react';
 import {
   CURATED_APPS,
@@ -16,11 +18,15 @@ import {
   searchGitHubRepos,
 } from './lib/githubApi';
 import type {
+  CollectionColor,
+  LibraryCollection,
   LibraryItem,
   PlatformId,
+  SearchFilterOptions,
   SortOption,
   StoreApp,
   StoreCategory,
+  TopicHub,
 } from './types/store';
 import Header from './components/Header';
 import AppCard from './components/AppCard';
@@ -29,23 +35,52 @@ import LibraryDrawer from './components/LibraryDrawer';
 import OpenRepoModal from './components/OpenRepoModal';
 import AuthModal from './components/AuthModal';
 import TopRankingsSection from './components/TopRankingsSection';
+import TrendingReposSection from './components/TrendingReposSection';
+import TopicHubsStrip from './components/TopicHubsStrip';
+import AdvancedSearchFilters, {
+  countActiveSearchFilters,
+  EMPTY_SEARCH_FILTERS,
+} from './components/AdvancedSearchFilters';
 import SearchAutocomplete from './components/SearchAutocomplete';
+import CompareBar from './components/CompareBar';
+import RepoCompareModal from './components/RepoCompareModal';
 import { useFirebaseAuth } from './contexts/FirebaseAuthContext';
 import {
   clearSavedRepositories,
+  deleteLibraryCollection,
   deleteSavedRepository,
   ensureUserProfile,
+  generateCollectionId,
+  sanitizeCollectionColor,
+  sanitizeCollectionId,
+  sanitizePersonalNote,
+  sanitizePersonalTags,
+  subscribeUserCollections,
   subscribeUserLibrary,
+  updateSavedRepositoryCuration,
+  upsertLibraryCollection,
   upsertSavedRepository,
 } from './lib/firebase';
 
 const LIBRARY_STORAGE_KEY = 'gitshelf_library_v1';
+const COLLECTIONS_STORAGE_KEY = 'gitshelf_collections_v1';
 const SEARCH_HISTORY_STORAGE_KEY = 'gitistore_search_history_v1';
 const MAX_SEARCH_HISTORY = 12;
 
 function loadLibrary(): LibraryItem[] {
   try {
     const raw = localStorage.getItem(LIBRARY_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function loadCollections(): LibraryCollection[] {
+  try {
+    const raw = localStorage.getItem(COLLECTIONS_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
@@ -81,10 +116,14 @@ export default function App() {
   const [platform, setPlatform] = useState<PlatformId>('all');
   const [sortBy, setSortBy] = useState<SortOption>('featured');
 
-  // Live GitHub Search State & Persistent Search History
+  // Live GitHub Search, Advanced Filters & Topic Hubs State
   const [searchInput, setSearchInput] = useState('');
   const [searchHistory, setSearchHistory] = useState<string[]>(loadSearchHistory);
   const [activeSearchQuery, setActiveSearchQuery] = useState('');
+  const [searchFilters, setSearchFilters] = useState<SearchFilterOptions>(EMPTY_SEARCH_FILTERS);
+  const [heroFiltersOpen, setHeroFiltersOpen] = useState(false);
+  const [activeHub, setActiveHub] = useState<TopicHub | null>(null);
+  const [searchModeActive, setSearchModeActive] = useState(false);
   const [searchSort, setSearchSort] = useState<'stars' | 'updated' | 'best-match'>('stars');
   const [searchResults, setSearchResults] = useState<StoreApp[]>([]);
   const [searchTotalCount, setSearchTotalCount] = useState(0);
@@ -105,8 +144,9 @@ export default function App() {
     refreshAuthUser,
   } = useFirebaseAuth();
 
-  // Saved Library & Modals
+  // Saved Library, Custom Collections & Modals
   const [library, setLibrary] = useState<LibraryItem[]>(loadLibrary);
+  const [collections, setCollections] = useState<LibraryCollection[]>(loadCollections);
   const [syncStatus, setSyncStatus] = useState<
     'local' | 'syncing' | 'synced' | 'unverified' | 'error'
   >('local');
@@ -115,9 +155,13 @@ export default function App() {
   const [openRepoModalOpen, setOpenRepoModalOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
 
+  // Side-by-Side Repository Comparison State (max 2 repositories)
+  const [compareList, setCompareList] = useState<StoreApp[]>([]);
+  const [compareModalOpen, setCompareModalOpen] = useState(false);
+
   const canSyncCloud = Boolean(authReady && user && user.emailVerified);
 
-  // Persist guest library to localStorage when signed out
+  // Persist guest library & collections to localStorage when signed out
   useEffect(() => {
     if (!canSyncCloud) {
       try {
@@ -127,6 +171,16 @@ export default function App() {
       }
     }
   }, [library, canSyncCloud]);
+
+  useEffect(() => {
+    if (!canSyncCloud) {
+      try {
+        localStorage.setItem(COLLECTIONS_STORAGE_KEY, JSON.stringify(collections));
+      } catch {
+        // Storage quota or restricted iframe
+      }
+    }
+  }, [collections, canSyncCloud]);
 
   // Persist search history to localStorage
   useEffect(() => {
@@ -159,7 +213,7 @@ export default function App() {
     setSearchHistory([]);
   };
 
-  // Synchronize saved library with Firestore when signed in
+  // Synchronize saved library & custom collections with Firestore when signed in
   useEffect(() => {
     if (!authReady) return;
 
@@ -167,6 +221,7 @@ export default function App() {
       setSyncStatus('local');
       setSyncError(null);
       setLibrary(loadLibrary());
+      setCollections(loadCollections());
       return;
     }
 
@@ -177,7 +232,8 @@ export default function App() {
     }
 
     let cancelled = false;
-    let unsubscribe: (() => void) | null = null;
+    let unsubscribeLibrary: (() => void) | null = null;
+    let unsubscribeCollections: (() => void) | null = null;
 
     setSyncStatus('syncing');
     setSyncError(null);
@@ -185,14 +241,34 @@ export default function App() {
     async function initCloudSync() {
       if (!user) return;
       try {
-        // Ensure Master Gate parent /users/{uid} exists before reading/writing subcollection
+        // Ensure Master Gate parent /users/{uid} exists before reading/writing subcollections
         const profile = await ensureUserProfile(user, githubUsername);
         if (cancelled) return;
         if (profile.githubUsername && profile.githubUsername !== githubUsername) {
           setSyncedGitHubUsername(profile.githubUsername);
         }
 
-        // Merge any locally saved repositories into Firestore once on sign-in
+        // Merge any locally created collections into Firestore once on sign-in
+        const localCols = loadCollections();
+        if (localCols.length > 0) {
+          await Promise.all(
+            localCols.map((col) =>
+              upsertLibraryCollection(user, {
+                id: col.id,
+                name: col.name,
+                color: col.color,
+              })
+            )
+          );
+          try {
+            localStorage.removeItem(COLLECTIONS_STORAGE_KEY);
+          } catch {
+            // Ignore storage clear errors
+          }
+        }
+        if (cancelled) return;
+
+        // Merge any locally saved repositories (including collections, notes & tags) into Firestore
         const localItems = loadLibrary();
         if (localItems.length > 0) {
           await Promise.all(
@@ -206,7 +282,22 @@ export default function App() {
         }
         if (cancelled) return;
 
-        unsubscribe = subscribeUserLibrary(
+        unsubscribeCollections = subscribeUserCollections(
+          user,
+          (remoteCols) => {
+            if (!cancelled) {
+              setCollections(remoteCols);
+            }
+          },
+          (err) => {
+            if (!cancelled) {
+              setSyncStatus('error');
+              setSyncError(err.message);
+            }
+          }
+        );
+
+        unsubscribeLibrary = subscribeUserLibrary(
           user,
           (remoteItems) => {
             if (!cancelled) {
@@ -236,11 +327,53 @@ export default function App() {
 
     return () => {
       cancelled = true;
-      if (unsubscribe) unsubscribe();
+      if (unsubscribeLibrary) unsubscribeLibrary();
+      if (unsubscribeCollections) unsubscribeCollections();
     };
   }, [authReady, user]);
 
   const savedSet = useMemo(() => new Set(library.map((item) => item.fullName)), [library]);
+  const comparedSet = useMemo(() => new Set(compareList.map((item) => item.id)), [compareList]);
+
+  const handleToggleCompare = (app: StoreApp) => {
+    setCompareList((prev) => {
+      const exists = prev.some((item) => item.id.toLowerCase() === app.id.toLowerCase());
+      if (exists) {
+        return prev.filter((item) => item.id.toLowerCase() !== app.id.toLowerCase());
+      }
+      if (prev.length < 2) {
+        return [...prev, app];
+      }
+      // Replace second slot smoothly when 2 repositories are already selected
+      return [prev[0], app];
+    });
+  };
+
+  const handleReplaceCompareSlot = (index: 0 | 1, app: StoreApp) => {
+    setCompareList((prev) => {
+      const next = [...prev];
+      if (index === 0) {
+        next[0] = app;
+      } else if (next.length === 0) {
+        next.push(app);
+      } else {
+        next[1] = app;
+      }
+      return next.slice(0, 2);
+    });
+  };
+
+  const handleRemoveCompareSlot = (index: 0 | 1) => {
+    setCompareList((prev) => prev.filter((_, i) => i !== index));
+  };
+
+  const handleSwapCompare = () => {
+    setCompareList((prev) => (prev.length === 2 ? [prev[1], prev[0]] : prev));
+  };
+
+  const handleClearCompare = () => {
+    setCompareList([]);
+  };
 
   const handleToggleSave = (app: StoreApp) => {
     const fullName = `${app.owner}/${app.repo}`;
@@ -304,6 +437,99 @@ export default function App() {
     }
   };
 
+  const handleCreateCollection = (name: string, color: CollectionColor) => {
+    const cleanName = name.trim().slice(0, 40);
+    if (!cleanName) return;
+    const safeColor = sanitizeCollectionColor(color);
+    const nowIso = new Date().toISOString();
+    const newCol: LibraryCollection = {
+      id: generateCollectionId(cleanName),
+      name: cleanName,
+      color: safeColor,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    setCollections((prev) => [...prev, newCol]);
+    if (canSyncCloud && user) {
+      void ensureUserProfile(user, githubUsername)
+        .then(() =>
+          upsertLibraryCollection(user, {
+            id: newCol.id,
+            name: newCol.name,
+            color: newCol.color,
+          })
+        )
+        .catch((err) => {
+          setSyncStatus('error');
+          setSyncError(err instanceof Error ? err.message : 'Failed to create collection in cloud.');
+        });
+    }
+  };
+
+  const handleUpdateCollection = (id: string, name: string, color: CollectionColor) => {
+    const cleanName = name.trim().slice(0, 40);
+    if (!cleanName) return;
+    const safeColor = sanitizeCollectionColor(color);
+    const nowIso = new Date().toISOString();
+
+    setCollections((prev) =>
+      prev.map((col) =>
+        col.id === id ? { ...col, name: cleanName, color: safeColor, updatedAt: nowIso } : col
+      )
+    );
+    if (canSyncCloud && user) {
+      void upsertLibraryCollection(user, { id, name: cleanName, color: safeColor }).catch((err) => {
+        setSyncStatus('error');
+        setSyncError(err instanceof Error ? err.message : 'Failed to update collection in cloud.');
+      });
+    }
+  };
+
+  const handleDeleteCollection = (id: string) => {
+    const affected = library.filter((item) => item.collectionId === id);
+    setCollections((prev) => prev.filter((col) => col.id !== id));
+    setLibrary((prev) =>
+      prev.map((item) => (item.collectionId === id ? { ...item, collectionId: null } : item))
+    );
+    if (canSyncCloud && user) {
+      void deleteLibraryCollection(user, id, affected).catch((err) => {
+        setSyncStatus('error');
+        setSyncError(err instanceof Error ? err.message : 'Failed to delete collection in cloud.');
+      });
+    }
+  };
+
+  const handleUpdateItemCuration = (
+    fullName: string,
+    patch: { collectionId?: string | null; note?: string; tags?: string[] }
+  ) => {
+    const target = library.find((item) => item.fullName === fullName);
+    if (!target) return;
+
+    const sanitizedPatch: Partial<LibraryItem> = {};
+    if ('collectionId' in patch) {
+      sanitizedPatch.collectionId = sanitizeCollectionId(patch.collectionId);
+    }
+    if ('note' in patch) {
+      sanitizedPatch.note = sanitizePersonalNote(patch.note);
+    }
+    if ('tags' in patch) {
+      sanitizedPatch.tags = sanitizePersonalTags(patch.tags);
+    }
+
+    setLibrary((prev) =>
+      prev.map((item) => (item.fullName === fullName ? { ...item, ...sanitizedPatch } : item))
+    );
+
+    if (canSyncCloud && user) {
+      void updateSavedRepositoryCuration(user, target.owner, target.repo, patch).catch((err) => {
+        setSyncStatus('error');
+        setSyncError(err instanceof Error ? err.message : 'Failed to save note or collection change.');
+      });
+    }
+  };
+
   const openRepository = (owner: string, repo: string, initialApp?: StoreApp | null) => {
     const matched =
       initialApp ??
@@ -317,39 +543,52 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  // Run live GitHub search
+  // Run live GitHub search with optional structured filters
   const runGitHubSearch = async (
     query: string,
     sort: 'stars' | 'updated' | 'best-match' = searchSort,
     page = 1,
-    saveToHistory = true
+    saveToHistory = true,
+    filtersOverride?: SearchFilterOptions,
+    hubOverride?: TopicHub | null
   ) => {
     const trimmed = query.trim();
-    if (!trimmed) {
+    const effectiveFilters = filtersOverride ?? searchFilters;
+    const hasFilters = countActiveSearchFilters(effectiveFilters) > 0;
+
+    if (!trimmed && !hasFilters) {
+      setSearchModeActive(false);
       setActiveSearchQuery('');
+      setActiveHub(null);
       setSearchResults([]);
       setSearchError(null);
       return;
     }
 
-    if (saveToHistory) {
+    if (trimmed && saveToHistory) {
       recordSearchHistory(trimmed);
     }
 
-    // If the user pasted a direct GitHub URL or owner/repo slug, open it right away
-    const directRepo = parseRepoInput(trimmed);
-    if (directRepo) {
-      openRepository(directRepo.owner, directRepo.repo);
-      return;
+    // If the user pasted a direct GitHub URL or owner/repo slug (and no filters), open it right away
+    if (trimmed && !hasFilters && !hubOverride) {
+      const directRepo = parseRepoInput(trimmed);
+      if (directRepo) {
+        openRepository(directRepo.owner, directRepo.repo);
+        return;
+      }
     }
 
+    setSearchModeActive(true);
     setActiveSearchQuery(trimmed);
+    if (hubOverride !== undefined) {
+      setActiveHub(hubOverride);
+    }
     setSearchPage(page);
     setSearchLoading(true);
     setSearchError(null);
 
     try {
-      const response = await searchGitHubRepos(trimmed, sort, page);
+      const response = await searchGitHubRepos(trimmed, sort, page, effectiveFilters);
       const mapped = (response.items || []).map(mapGitHubRepoToStoreApp);
       setSearchResults(mapped);
       setSearchTotalCount(response.total_count || mapped.length);
@@ -367,11 +606,57 @@ export default function App() {
 
   const handleExecuteSearch = (rawQuery: string) => {
     setSearchInput(rawQuery);
-    runGitHubSearch(rawQuery, searchSort, 1, true);
+    setActiveHub(null);
+    void runGitHubSearch(rawQuery, searchSort, 1, true, searchFilters, null);
     const catalogEl = document.getElementById('catalog');
-    if (catalogEl && rawQuery.trim() && !parseRepoInput(rawQuery)) {
+    if (
+      catalogEl &&
+      (rawQuery.trim() || countActiveSearchFilters(searchFilters) > 0) &&
+      !parseRepoInput(rawQuery)
+    ) {
       catalogEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
+  };
+
+  const handleApplyFilters = (nextFilters: SearchFilterOptions) => {
+    setSearchFilters(nextFilters);
+    const queryToUse = searchModeActive ? activeSearchQuery : searchInput;
+    const hasFilters = countActiveSearchFilters(nextFilters) > 0;
+    if (queryToUse.trim() || hasFilters) {
+      void runGitHubSearch(queryToUse, searchSort, 1, false, nextFilters, activeHub);
+      const catalogEl = document.getElementById('catalog');
+      if (catalogEl && !searchModeActive) {
+        catalogEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    } else if (searchModeActive) {
+      clearSearch();
+    }
+  };
+
+  const handleResetFilters = () => {
+    setSearchFilters(EMPTY_SEARCH_FILTERS);
+    setActiveHub(null);
+    if (activeSearchQuery.trim()) {
+      void runGitHubSearch(activeSearchQuery, searchSort, 1, false, EMPTY_SEARCH_FILTERS, null);
+    } else if (searchModeActive) {
+      clearSearch();
+    }
+  };
+
+  const handleSelectTopicHub = (hub: TopicHub) => {
+    const nextFilters: SearchFilterOptions = {
+      language: hub.filters?.language ?? '',
+      license: hub.filters?.license ?? '',
+      minStars: hub.filters?.minStars ?? 0,
+    };
+    setSearchInput(hub.query);
+    setSearchFilters(nextFilters);
+    setActiveHub(hub);
+    setSearchSort('stars');
+    void runGitHubSearch(hub.query, 'stars', 1, false, nextFilters, hub);
+    setTimeout(() => {
+      document.getElementById('catalog')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 50);
   };
 
   const handleSelectSuggestedRepo = (
@@ -386,13 +671,26 @@ export default function App() {
   const clearSearch = () => {
     setSearchInput('');
     setActiveSearchQuery('');
+    setSearchFilters(EMPTY_SEARCH_FILTERS);
+    setActiveHub(null);
+    setSearchModeActive(false);
     setSearchResults([]);
     setSearchError(null);
   };
 
   const handleJumpToSection = (sectionId: string) => {
-    if (selectedRepo) {
+    const needsStoreReturn = Boolean(selectedRepo);
+    const needsSearchClear =
+      (sectionId === 'trending' || sectionId === 'hubs') && searchModeActive;
+
+    if (needsStoreReturn) {
       setSelectedRepo(null);
+    }
+    if (needsSearchClear) {
+      clearSearch();
+    }
+
+    if (needsStoreReturn || needsSearchClear) {
       setTimeout(() => {
         document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth' });
       }, 60);
@@ -447,8 +745,20 @@ export default function App() {
             repo={selectedRepo.repo}
             initialApp={selectedRepo.initialApp}
             isSaved={savedSet.has(`${selectedRepo.owner}/${selectedRepo.repo}`)}
+            savedItem={
+              library.find(
+                (i) => i.fullName === `${selectedRepo.owner}/${selectedRepo.repo}`
+              ) ?? null
+            }
+            collections={collections}
+            isCompared={comparedSet.has(`${selectedRepo.owner}/${selectedRepo.repo}`)}
+            comparedSet={comparedSet}
             onBack={() => setSelectedRepo(null)}
+            onSelectRepo={openRepository}
             onToggleSave={handleToggleSave}
+            onUpdateItemCuration={handleUpdateItemCuration}
+            onToggleCompare={handleToggleCompare}
+            onOpenCompare={() => setCompareModalOpen(true)}
           />
         ) : (
           <>
@@ -466,7 +776,7 @@ export default function App() {
                         Open-source software, ready to install.
                       </h1>
                       <p className="mt-4 text-base text-slate-600 dark:text-slate-400 leading-relaxed max-w-xl">
-                        Search every public repository on GitHub, inspect documentation and source trees, and download official macOS, Windows, Linux, or archive builds in one place.
+                        Search every public repository on GitHub, inspect AI briefs, documentation, and source trees, and organize installs across custom collections.
                       </p>
 
                       {/* Unified Live Search with History & Google/YouTube-style Word Suggestions */}
@@ -482,30 +792,62 @@ export default function App() {
                         curatedApps={CURATED_APPS}
                       />
 
-                      {/* Quiet quick-search text links (no pill spam) */}
-                      <div className="mt-3.5 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-slate-500 dark:text-slate-400">
-                        <span>Popular searches:</span>
-                        {['markdown editor', 'local llm', 'terminal emulator', 'video editor'].map(
-                          (term, idx) => (
-                            <span key={term} className="inline-flex items-center gap-3">
-                              {idx > 0 && <span aria-hidden="true">·</span>}
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setSearchInput(term);
-                                  runGitHubSearch(term, 'stars', 1);
-                                  document
-                                    .getElementById('catalog')
-                                    ?.scrollIntoView({ behavior: 'smooth' });
-                                }}
-                                className="text-slate-700 dark:text-slate-300 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] hover:underline underline-offset-2 transition-colors cursor-pointer"
-                              >
-                                {term}
-                              </button>
-                            </span>
-                          )
-                        )}
+                      {/* Quick-search links + Advanced Filters drawer toggle */}
+                      <div className="mt-3.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-xs text-slate-500 dark:text-slate-400">
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                          <span>Popular:</span>
+                          {['markdown editor', 'local llm', 'terminal emulator', 'video editor'].map(
+                            (term, idx) => (
+                              <span key={term} className="inline-flex items-center gap-3">
+                                {idx > 0 && <span aria-hidden="true">·</span>}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSearchInput(term);
+                                    setActiveHub(null);
+                                    void runGitHubSearch(term, 'stars', 1, true, searchFilters, null);
+                                    document
+                                      .getElementById('catalog')
+                                      ?.scrollIntoView({ behavior: 'smooth' });
+                                  }}
+                                  className="text-slate-700 dark:text-slate-300 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] hover:underline underline-offset-2 transition-colors cursor-pointer"
+                                >
+                                  {term}
+                                </button>
+                              </span>
+                            )
+                          )}
+                        </div>
+
+                        <button
+                          type="button"
+                          aria-expanded={heroFiltersOpen}
+                          onClick={() => setHeroFiltersOpen((prev) => !prev)}
+                          className={`inline-flex items-center gap-1.5 font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                            heroFiltersOpen || countActiveSearchFilters(searchFilters) > 0
+                              ? 'text-[#1D4ED8] dark:text-[#60A5FA]'
+                              : 'text-slate-600 dark:text-slate-300 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA]'
+                          }`}
+                        >
+                          <SlidersHorizontal className="w-3.5 h-3.5" />
+                          <span>
+                            Advanced Filters
+                            {countActiveSearchFilters(searchFilters) > 0
+                              ? ` (${countActiveSearchFilters(searchFilters)})`
+                              : ''}
+                          </span>
+                        </button>
                       </div>
+
+                      {heroFiltersOpen && (
+                        <AdvancedSearchFilters
+                          variant="hero"
+                          filters={searchFilters}
+                          onChange={setSearchFilters}
+                          onApply={handleApplyFilters}
+                          onReset={handleResetFilters}
+                        />
+                      )}
                     </div>
 
                     {/* Clean quantitative proof strip below copy */}
@@ -589,19 +931,55 @@ export default function App() {
               </div>
             </section>
 
-            {/* Section 2: Curated Collection OR Live GitHub Search Results */}
-            <section id="catalog" className="max-w-[1280px] mx-auto px-6 py-14">
-              {activeSearchQuery ? (
+            {/* Section 2: Curated Tech Stack & Topic Hubs */}
+            {!searchModeActive && (
+              <TopicHubsStrip
+                activeHubId={activeHub?.id ?? null}
+                onSelectHub={handleSelectTopicHub}
+              />
+            )}
+
+            {/* Section 3: Daily / Weekly / Monthly Trending Repositories on GitHub */}
+            {!searchModeActive && (
+              <TrendingReposSection
+                savedSet={savedSet}
+                comparedSet={comparedSet}
+                onSelectRepo={(selected) =>
+                  openRepository(selected.owner, selected.repo, selected)
+                }
+                onToggleSave={handleToggleSave}
+                onToggleCompare={handleToggleCompare}
+              />
+            )}
+
+            {/* Section 4: Curated Collection OR Live GitHub Search / Topic Hub Results */}
+            <section
+              id="catalog"
+              className="bg-white dark:bg-[#0E121B]"
+            >
+              <div className="max-w-[1280px] mx-auto px-6 py-14">
+              {searchModeActive ? (
                 <>
-                  {/* Live Search Header & Controls */}
+                  {/* Live Search / Topic Hub Header & Controls */}
                   <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-6 border-b border-slate-200 dark:border-slate-800">
                     <div>
-                      <div className="text-xs text-slate-500 dark:text-slate-400">Live GitHub Search</div>
+                      <div className="text-xs font-medium text-[#1D4ED8] dark:text-[#60A5FA]">
+                        {activeHub ? 'Curated Stack Hub' : 'Live GitHub Search'}
+                      </div>
                       <h2 className="mt-1 font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#111318] dark:text-slate-100">
-                        Results for “{activeSearchQuery}”
+                        {activeHub
+                          ? activeHub.title
+                          : activeSearchQuery
+                            ? `Results for “${activeSearchQuery}”`
+                            : 'Filtered GitHub Repositories'}
                       </h2>
+                      {activeHub && (
+                        <p className="mt-1 text-sm text-slate-600 dark:text-slate-400 max-w-2xl">
+                          {activeHub.subtitle}
+                        </p>
+                      )}
                       {!searchLoading && !searchError && (
-                        <p className="mt-1 text-sm text-slate-500 dark:text-slate-400 tabular-nums">
+                        <p className="mt-1 text-xs sm:text-sm text-slate-500 dark:text-slate-400 tabular-nums">
                           {searchTotalCount.toLocaleString('en-US')} matching repositories on GitHub
                         </p>
                       )}
@@ -621,7 +999,14 @@ export default function App() {
                             type="button"
                             onClick={() => {
                               setSearchSort(opt.id);
-                              runGitHubSearch(activeSearchQuery, opt.id, 1);
+                              void runGitHubSearch(
+                                activeSearchQuery,
+                                opt.id,
+                                1,
+                                false,
+                                searchFilters,
+                                activeHub
+                              );
                             }}
                             className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                               searchSort === opt.id
@@ -639,10 +1024,19 @@ export default function App() {
                         onClick={clearSearch}
                         className="px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700 transition-colors whitespace-nowrap cursor-pointer"
                       >
-                        Back to Curated
+                        Back to Storefront
                       </button>
                     </div>
                   </div>
+
+                  {/* Persistent inline Advanced Filters tray on search results */}
+                  <AdvancedSearchFilters
+                    variant="results"
+                    filters={searchFilters}
+                    onChange={setSearchFilters}
+                    onApply={handleApplyFilters}
+                    onReset={handleResetFilters}
+                  />
 
                   {searchLoading ? (
                     <div className="mt-8 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -709,10 +1103,12 @@ export default function App() {
                             key={app.id}
                             app={app}
                             isSaved={savedSet.has(app.id)}
+                            isCompared={comparedSet.has(app.id)}
                             onSelect={(selected) =>
                               openRepository(selected.owner, selected.repo, selected)
                             }
                             onToggleSave={handleToggleSave}
+                            onToggleCompare={handleToggleCompare}
                           />
                         ))}
                       </div>
@@ -723,7 +1119,14 @@ export default function App() {
                           type="button"
                           disabled={searchPage <= 1 || searchLoading}
                           onClick={() =>
-                            runGitHubSearch(activeSearchQuery, searchSort, searchPage - 1)
+                            void runGitHubSearch(
+                              activeSearchQuery,
+                              searchSort,
+                              searchPage - 1,
+                              false,
+                              searchFilters,
+                              activeHub
+                            )
                           }
                           className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                         >
@@ -736,7 +1139,14 @@ export default function App() {
                           type="button"
                           disabled={searchResults.length < 12 || searchLoading}
                           onClick={() =>
-                            runGitHubSearch(activeSearchQuery, searchSort, searchPage + 1)
+                            void runGitHubSearch(
+                              activeSearchQuery,
+                              searchSort,
+                              searchPage + 1,
+                              false,
+                              searchFilters,
+                              activeHub
+                            )
                           }
                           className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                         >
@@ -784,6 +1194,23 @@ export default function App() {
                         <option value="stars">Sort: Most Stars</option>
                         <option value="updated">Sort: Recently Updated</option>
                       </select>
+
+                      <button
+                        type="button"
+                        onClick={() => setCompareModalOpen(true)}
+                        className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
+                          compareList.length > 0
+                            ? 'border-[#1D4ED8]/35 bg-[#1D4ED8]/8 text-[#1D4ED8] dark:border-[#60A5FA]/40 dark:bg-[#3B82F6]/15 dark:text-[#60A5FA]'
+                            : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] text-slate-700 dark:text-slate-200 hover:border-[#1D4ED8] dark:hover:border-[#60A5FA] hover:text-[#1D4ED8] dark:hover:text-[#60A5FA]'
+                        }`}
+                      >
+                        <GitCompareArrows className="w-3.5 h-3.5" />
+                        <span>
+                          {compareList.length > 0
+                            ? `Compare (${compareList.length}/2)`
+                            : 'Compare Repos'}
+                        </span>
+                      </button>
                     </div>
                   </div>
 
@@ -835,25 +1262,30 @@ export default function App() {
                           key={app.id}
                           app={app}
                           isSaved={savedSet.has(app.id)}
+                          isCompared={comparedSet.has(app.id)}
                           onSelect={(selected) =>
                             openRepository(selected.owner, selected.repo, selected)
                           }
                           onToggleSave={handleToggleSave}
+                          onToggleCompare={handleToggleCompare}
                         />
                       ))}
                     </div>
                   )}
                 </>
               )}
+              </div>
             </section>
 
-            {/* Section 3: Live Top 100 Most Starred & Top 100 Most Popular Repositories */}
+            {/* Section 4: Live Top 100 Most Starred & Top 100 Most Popular Repositories */}
             <TopRankingsSection
               savedSet={savedSet}
+              comparedSet={comparedSet}
               onSelectApp={(selected) =>
                 openRepository(selected.owner, selected.repo, selected)
               }
               onToggleSave={handleToggleSave}
+              onToggleCompare={handleToggleCompare}
               onOpenRepoModal={() => setOpenRepoModalOpen(true)}
             />
           </>
@@ -879,6 +1311,13 @@ export default function App() {
                   ? `@${githubUsername}`
                   : `Account (${user.displayName || 'Synced'})`
                 : 'Sign in with GitHub'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setCompareModalOpen(true)}
+              className="hover:text-[#111318] dark:hover:text-slate-100 transition-colors cursor-pointer"
+            >
+              Compare Repos
             </button>
             <button
               type="button"
@@ -910,6 +1349,7 @@ export default function App() {
       <LibraryDrawer
         open={libraryOpen}
         items={library}
+        collections={collections}
         user={user}
         githubUsername={githubUsername}
         syncStatus={syncStatus}
@@ -927,6 +1367,10 @@ export default function App() {
         onRemove={handleRemoveLibraryItem}
         onClearAll={handleClearLibrary}
         onInspect={(owner, repo) => openRepository(owner, repo)}
+        onCreateCollection={handleCreateCollection}
+        onUpdateCollection={handleUpdateCollection}
+        onDeleteCollection={handleDeleteCollection}
+        onUpdateItemCuration={handleUpdateItemCuration}
       />
 
       {/* Open Any Repo Modal */}
@@ -941,6 +1385,28 @@ export default function App() {
         open={authModalOpen}
         localItemCount={user ? 0 : library.length}
         onClose={() => setAuthModalOpen(false)}
+      />
+
+      {/* Floating Comparison Selection Tray */}
+      {!compareModalOpen && (
+        <CompareBar
+          repos={compareList}
+          onRemove={handleRemoveCompareSlot}
+          onClear={handleClearCompare}
+          onOpenCompare={() => setCompareModalOpen(true)}
+        />
+      )}
+
+      {/* Side-by-Side Repository Comparison Modal */}
+      <RepoCompareModal
+        open={compareModalOpen}
+        repos={compareList}
+        curatedApps={CURATED_APPS}
+        onClose={() => setCompareModalOpen(false)}
+        onReplaceSlot={handleReplaceCompareSlot}
+        onRemoveSlot={handleRemoveCompareSlot}
+        onSwap={handleSwapCompare}
+        onInspect={(owner, repo, initialApp) => openRepository(owner, repo, initialApp)}
       />
     </div>
   );

@@ -1,4 +1,4 @@
-import { initializeApp } from 'firebase/app';
+import { getApp, getApps, initializeApp, type FirebaseApp } from 'firebase/app';
 import {
   getAuth,
   GithubAuthProvider,
@@ -12,6 +12,7 @@ import {
   getDoc,
   getDocFromServer,
   getFirestore,
+  initializeFirestore,
   onSnapshot,
   query,
   serverTimestamp,
@@ -20,26 +21,56 @@ import {
   updateDoc,
   where,
   writeBatch,
+  type Firestore,
   type Unsubscribe,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
-import type { LibraryItem } from '../types/store';
+import type { CollectionColor, LibraryCollection, LibraryItem } from '../types/store';
 
-const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+const app: FirebaseApp =
+  getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+
+function createFirestoreInstance(
+  firebaseApp: FirebaseApp,
+  databaseId: string
+): Firestore {
+  try {
+    return initializeFirestore(
+      firebaseApp,
+      {
+        experimentalForceLongPolling: true,
+        experimentalLongPollingOptions: {
+          timeoutSeconds: 20,
+        },
+      },
+      databaseId
+    );
+  } catch {
+    return getFirestore(firebaseApp, databaseId);
+  }
+}
+
+export const db = createFirestoreInstance(
+  app,
+  firebaseConfig.firestoreDatabaseId
+);
 export const auth = getAuth(app);
 
 export const githubProvider = new GithubAuthProvider();
 githubProvider.addScope('read:user');
 githubProvider.addScope('user:email');
+githubProvider.setCustomParameters({ allow_signup: 'true' });
 
 export const googleProvider = new GoogleAuthProvider();
 
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
-export const FIREBASE_AUTH_CALLBACK_URL = `https://${firebaseConfig.authDomain}/__/auth/handler`;
+export const FIREBASE_AUTH_CALLBACK_URL = `https://${firebaseConfig.authDomain || 'key-forklift-rtpfc.firebaseapp.com'}/__/auth/handler`;
 
 // Startup connection check per Firebase integration guidelines
 async function testConnection() {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return;
+  }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
@@ -104,13 +135,70 @@ export function handleFirestoreError(
 
 // --- Blueprint-Synchronized Sanitization Helpers ---
 const VALID_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
+const VALID_COLLECTION_ID_REGEX = /^[a-zA-Z0-9_-]{1,64}$/;
 const SLUG_SEGMENT_REGEX = /^[A-Za-z0-9_.-]+$/;
 const GITHUB_USERNAME_REGEX = /^[A-Za-z0-9-]+$/;
+const ALLOWED_COLLECTION_COLORS: ReadonlySet<CollectionColor> = new Set([
+  'blue',
+  'emerald',
+  'amber',
+  'violet',
+  'rose',
+  'slate',
+]);
 
 function clampString(value: string | null | undefined, maxLength: number, fallback = ''): string {
   const trimmed = (value ?? '').trim();
   const safe = trimmed.length > 0 ? trimmed : fallback;
   return safe.slice(0, maxLength);
+}
+
+export function sanitizeCollectionId(value: string | null | undefined): string | null {
+  const cleaned = (value ?? '').trim().slice(0, 64);
+  if (!cleaned || !VALID_COLLECTION_ID_REGEX.test(cleaned)) {
+    return null;
+  }
+  return cleaned;
+}
+
+export function sanitizeCollectionColor(value: string | null | undefined): CollectionColor {
+  if (value && ALLOWED_COLLECTION_COLORS.has(value as CollectionColor)) {
+    return value as CollectionColor;
+  }
+  return 'blue';
+}
+
+export function sanitizePersonalNote(value: string | null | undefined): string {
+  return (value ?? '').trim().slice(0, 500);
+}
+
+export function sanitizePersonalTags(tags: string[] | null | undefined): string[] {
+  if (!Array.isArray(tags)) return [];
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const raw of tags) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim().replace(/\s+/g, ' ').slice(0, 24);
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    cleaned.push(trimmed);
+    if (cleaned.length >= 5) break;
+  }
+  return cleaned;
+}
+
+export function generateCollectionId(name: string): string {
+  const slug = name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 36);
+  const suffix = Math.random().toString(36).slice(2, 8);
+  const id = `col_${slug || 'list'}_${suffix}`.slice(0, 64);
+  return VALID_COLLECTION_ID_REGEX.test(id) ? id : `col_${suffix}`;
 }
 
 export function sanitizeGitHubUsername(value: string | null | undefined): string | null {
@@ -224,6 +312,9 @@ export async function upsertSavedRepository(user: User, item: LibraryItem): Prom
     ? Math.min(Math.max(Math.round(item.stars), 0), 10_000_000)
     : 0;
   const safeInstallCommand = clampString(item.installCommand, 240, '');
+  const safeCollectionId = sanitizeCollectionId(item.collectionId);
+  const safeNote = sanitizePersonalNote(item.note);
+  const safeTags = sanitizePersonalTags(item.tags);
 
   const mutableFields: Record<string, unknown> = {
     name: clampString(item.name, 120, repo),
@@ -236,6 +327,15 @@ export async function upsertSavedRepository(user: User, item: LibraryItem): Prom
   };
   if (safeInstallCommand) {
     mutableFields.installCommand = safeInstallCommand;
+  }
+  if (item.collectionId !== undefined) {
+    mutableFields.collectionId = safeCollectionId;
+  }
+  if (item.note !== undefined) {
+    mutableFields.note = safeNote;
+  }
+  if (item.tags !== undefined) {
+    mutableFields.tags = safeTags;
   }
 
   try {
@@ -256,6 +356,157 @@ export async function upsertSavedRepository(user: User, item: LibraryItem): Prom
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, itemPath);
   }
+}
+
+/**
+ * Updates only personal curation fields (collectionId, note, tags) on an existing saved repository.
+ */
+export async function updateSavedRepositoryCuration(
+  user: User,
+  owner: string,
+  repo: string,
+  patch: {
+    collectionId?: string | null;
+    note?: string;
+    tags?: string[];
+  }
+): Promise<void> {
+  const itemId = toLibraryDocId(owner, repo);
+  const itemPath = `users/${user.uid}/library/${itemId}`;
+  const itemRef = doc(db, 'users', user.uid, 'library', itemId);
+
+  const updatePayload: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+  if ('collectionId' in patch) {
+    updatePayload.collectionId = sanitizeCollectionId(patch.collectionId);
+  }
+  if ('note' in patch) {
+    updatePayload.note = sanitizePersonalNote(patch.note);
+  }
+  if ('tags' in patch) {
+    updatePayload.tags = sanitizePersonalTags(patch.tags);
+  }
+
+  try {
+    await updateDoc(itemRef, updatePayload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, itemPath);
+  }
+}
+
+/**
+ * Creates or updates a user collection inside /users/{user.uid}/collections/{collectionId}.
+ */
+export async function upsertLibraryCollection(
+  user: User,
+  col: { id: string; name: string; color: CollectionColor }
+): Promise<void> {
+  const safeId = sanitizeCollectionId(col.id);
+  const safeName = clampString(col.name, 40);
+  if (!safeId || !safeName) {
+    throw new Error('Collection name must be between 1 and 40 characters.');
+  }
+  const safeColor = sanitizeCollectionColor(col.color);
+  const colPath = `users/${user.uid}/collections/${safeId}`;
+  const colRef = doc(db, 'users', user.uid, 'collections', safeId);
+
+  try {
+    const existingSnap = await getDoc(colRef);
+    if (!existingSnap.exists()) {
+      await setDoc(colRef, {
+        id: safeId,
+        ownerUid: user.uid,
+        name: safeName,
+        color: safeColor,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(colRef, {
+        name: safeName,
+        color: safeColor,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, colPath);
+  }
+}
+
+/**
+ * Deletes a collection and unassigns any library repositories currently referencing it.
+ */
+export async function deleteLibraryCollection(
+  user: User,
+  collectionId: string,
+  affectedItems: LibraryItem[]
+): Promise<void> {
+  const safeId = sanitizeCollectionId(collectionId);
+  if (!safeId) return;
+  const colPath = `users/${user.uid}/collections/${safeId}`;
+
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'users', user.uid, 'collections', safeId));
+    for (const item of affectedItems) {
+      if (item.collectionId === safeId) {
+        const itemId = toLibraryDocId(item.owner, item.repo);
+        batch.update(doc(db, 'users', user.uid, 'library', itemId), {
+          collectionId: null,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, colPath);
+  }
+}
+
+/**
+ * Real-time subscription to /users/{user.uid}/collections constrained by ownerUid == user.uid.
+ */
+export function subscribeUserCollections(
+  user: User,
+  onCollections: (collections: LibraryCollection[]) => void,
+  onSyncError?: (err: Error) => void
+): Unsubscribe {
+  const collectionPath = `users/${user.uid}/collections`;
+  const collectionsQuery = query(
+    collection(db, 'users', user.uid, 'collections'),
+    where('ownerUid', '==', user.uid)
+  );
+
+  return onSnapshot(
+    collectionsQuery,
+    (snapshot) => {
+      const list: LibraryCollection[] = snapshot.docs.map((docSnap) => {
+        const data = docSnap.data();
+        const createdTs = data.createdAt instanceof Timestamp ? data.createdAt.toDate() : null;
+        const updatedTs = data.updatedAt instanceof Timestamp ? data.updatedAt.toDate() : null;
+        return {
+          id: String(data.id ?? docSnap.id),
+          name: String(data.name ?? 'Collection'),
+          color: sanitizeCollectionColor(typeof data.color === 'string' ? data.color : 'blue'),
+          createdAt: createdTs ? createdTs.toISOString() : new Date().toISOString(),
+          updatedAt: updatedTs ? updatedTs.toISOString() : new Date().toISOString(),
+        };
+      });
+
+      list.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+      onCollections(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, collectionPath);
+      } catch (wrapped) {
+        if (onSyncError && wrapped instanceof Error) {
+          onSyncError(wrapped);
+        }
+      }
+    }
+  );
 }
 
 /**
@@ -323,6 +574,14 @@ export function subscribeUserLibrary(
             typeof data.installCommand === 'string' && data.installCommand
               ? data.installCommand
               : undefined,
+          collectionId:
+            typeof data.collectionId === 'string' && data.collectionId
+              ? data.collectionId
+              : null,
+          note: typeof data.note === 'string' ? data.note : '',
+          tags: Array.isArray(data.tags)
+            ? data.tags.filter((t): t is string => typeof t === 'string')
+            : [],
           savedAt: createdTs ? createdTs.toISOString() : new Date().toISOString(),
         };
       });

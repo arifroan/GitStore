@@ -48,9 +48,52 @@
       },
       "required": ["uid", "displayName", "provider", "createdAt", "updatedAt"]
     },
+    "LibraryCollection": {
+      "title": "LibraryCollection",
+      "description": "A user-defined collection folder used to organize saved GitHub repositories.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Collection identifier matching the document ID."
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID matching the parent user document."
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 40,
+          "minLength": 1,
+          "description": "Human-readable name of the collection."
+        },
+        "color": {
+          "type": "string",
+          "enum": ["blue", "emerald", "amber", "violet", "rose", "slate"],
+          "description": "Accent color token for visual grouping."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the collection was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the collection was last updated."
+        }
+      },
+      "required": ["id", "ownerUid", "name", "color", "createdAt", "updatedAt"]
+    },
     "SavedRepository": {
       "title": "SavedRepository",
-      "description": "A GitHub repository saved in a user's cross-device download library.",
+      "description": "A GitHub repository saved in a user's cross-device download library with optional collection assignment, tags, and personal notes.",
       "type": "object",
       "properties": {
         "ownerUid": {
@@ -119,6 +162,22 @@
           "maxLength": 240,
           "description": "Optional CLI installation command."
         },
+        "collectionId": {
+          "type": "string",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Optional reference to a user LibraryCollection ID (or null when uncategorized)."
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional plain-text personal note explaining why the repository was saved."
+        },
+        "tags": {
+          "type": "array",
+          "description": "Optional bounded list of up to 5 short personal tags (each 1-24 characters)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -151,9 +210,13 @@
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Private user profile root document for authenticated GitShelf users."
     },
+    "/users/{userId}/collections/{collectionId}": {
+      "schema": { "$ref": "#/entities/LibraryCollection" },
+      "description": "Per-user custom collections for grouping saved GitHub repositories."
+    },
     "/users/{userId}/library/{itemId}": {
       "schema": { "$ref": "#/entities/SavedRepository" },
-      "description": "Per-user synchronized collection of saved GitHub repositories."
+      "description": "Per-user synchronized collection of saved GitHub repositories with optional collection assignment, notes, and tags."
     }
   }
 }
