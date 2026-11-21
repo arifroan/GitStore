@@ -1,5 +1,17 @@
 import { useState } from 'react';
-import { Check, Copy, Download, ExternalLink, Trash2, X } from 'lucide-react';
+import {
+  Check,
+  Cloud,
+  Copy,
+  Download,
+  ExternalLink,
+  LogOut,
+  RefreshCw,
+  Trash2,
+  User as UserIcon,
+  X,
+} from 'lucide-react';
+import type { User } from 'firebase/auth';
 import type { LibraryItem } from '../types/store';
 import {
   buildBatchCloneScript,
@@ -10,7 +22,16 @@ import {
 interface LibraryDrawerProps {
   open: boolean;
   items: LibraryItem[];
+  user: User | null;
+  syncStatus: 'local' | 'syncing' | 'synced' | 'unverified' | 'error';
+  syncError: string | null;
+  verificationSent: boolean;
+  authLoading: boolean;
   onClose: () => void;
+  onOpenAuth: () => void;
+  onSignOut: () => void;
+  onSendVerification: () => void;
+  onRefreshAuth: () => void;
   onRemove: (fullName: string) => void;
   onClearAll: () => void;
   onInspect: (owner: string, repo: string) => void;
@@ -19,7 +40,16 @@ interface LibraryDrawerProps {
 export default function LibraryDrawer({
   open,
   items,
+  user,
+  syncStatus,
+  syncError,
+  verificationSent,
+  authLoading,
   onClose,
+  onOpenAuth,
+  onSignOut,
+  onSendVerification,
+  onRefreshAuth,
   onRemove,
   onClearAll,
   onInspect,
@@ -85,6 +115,101 @@ export default function LibraryDrawer({
           >
             <X className="w-4 h-4" />
           </button>
+        </div>
+
+        {/* Account & Cross-Device Cloud Sync Bar */}
+        <div className="px-6 py-4 bg-[#F8F9FB] border-b border-slate-200">
+          {user ? (
+            <div>
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  {user.photoURL ? (
+                    <img
+                      src={user.photoURL}
+                      alt={user.displayName || 'Account avatar'}
+                      referrerPolicy="no-referrer"
+                      className="w-9 h-9 rounded-lg border border-slate-200 object-cover shrink-0"
+                    />
+                  ) : (
+                    <div className="w-9 h-9 rounded-lg border border-slate-200 bg-white flex items-center justify-center text-slate-500 shrink-0">
+                      <UserIcon className="w-4 h-4" />
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-[#111318] truncate">
+                      {user.displayName || user.email || 'Signed-in account'}
+                    </p>
+                    <p className="text-xs text-slate-500 truncate">
+                      {syncStatus === 'synced'
+                        ? 'Synced across devices'
+                        : syncStatus === 'syncing'
+                          ? 'Syncing with cloud...'
+                          : syncStatus === 'unverified'
+                            ? 'Verify email to enable cloud sync'
+                            : 'Cloud sync error'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={authLoading}
+                  onClick={onSignOut}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-[#111318] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Sign out</span>
+                </button>
+              </div>
+
+              {syncStatus === 'unverified' && (
+                <div className="mt-3 pt-3 border-t border-slate-200/80 flex flex-wrap items-center gap-3 text-xs">
+                  <button
+                    type="button"
+                    disabled={authLoading || verificationSent}
+                    onClick={onSendVerification}
+                    className="font-medium text-[#1D4ED8] hover:underline underline-offset-2 disabled:opacity-60 cursor-pointer"
+                  >
+                    {verificationSent ? 'Verification email sent' : 'Send verification email'}
+                  </button>
+                  <span className="text-slate-300" aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    disabled={authLoading}
+                    onClick={onRefreshAuth}
+                    className="inline-flex items-center gap-1 font-medium text-slate-600 hover:text-[#111318] cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>Refresh status</span>
+                  </button>
+                </div>
+              )}
+
+              {syncError && (
+                <p role="alert" className="mt-2.5 text-xs text-red-600 leading-relaxed">
+                  {syncError}
+                </p>
+              )}
+            </div>
+          ) : (
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-[#111318]">
+                  <Cloud className="w-3.5 h-3.5 text-[#1D4ED8] shrink-0" />
+                  <span>Cross-device sync</span>
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Sign in with GitHub to sync your saved repos.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenAuth}
+                className="px-3.5 py-2 rounded-lg bg-[#111318] hover:bg-[#1D4ED8] text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Sign in
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Saved list */}

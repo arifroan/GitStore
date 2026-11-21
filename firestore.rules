@@ -1,0 +1,200 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Hardened Global Primitives ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // --- Validation Blueprint: UserProfile ---
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'provider', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'photoUrl', 'provider', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && data.uid.size() >= 1
+        && data.uid.size() <= 128
+        && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 120
+        && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500))
+        && data.provider is string
+        && data.provider in ['github.com', 'google.com', 'other']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Validation Blueprint: SavedRepository ---
+    function isValidSavedRepository(data, userId) {
+      return data.keys().hasAll([
+          'ownerUid',
+          'fullName',
+          'owner',
+          'repo',
+          'name',
+          'description',
+          'category',
+          'language',
+          'stars',
+          'defaultBranch',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid',
+          'fullName',
+          'owner',
+          'repo',
+          'name',
+          'description',
+          'category',
+          'language',
+          'stars',
+          'defaultBranch',
+          'installCommand',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerUid is string
+        && data.ownerUid.size() >= 1
+        && data.ownerUid.size() <= 128
+        && data.ownerUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerUid == userId
+        && data.ownerUid == request.auth.uid
+        && data.fullName is string
+        && data.fullName.size() >= 3
+        && data.fullName.size() <= 205
+        && data.fullName.matches('^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')
+        && data.owner is string
+        && data.owner.size() >= 1
+        && data.owner.size() <= 100
+        && data.owner.matches('^[A-Za-z0-9_.-]+$')
+        && data.repo is string
+        && data.repo.size() >= 1
+        && data.repo.size() <= 100
+        && data.repo.matches('^[A-Za-z0-9_.-]+$')
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 120
+        && data.description is string
+        && data.description.size() <= 500
+        && data.category is string
+        && data.category.size() >= 1
+        && data.category.size() <= 60
+        && data.language is string
+        && data.language.size() >= 1
+        && data.language.size() <= 60
+        && data.stars is number
+        && data.stars >= 0
+        && data.stars <= 10000000
+        && data.defaultBranch is string
+        && data.defaultBranch.size() >= 1
+        && data.defaultBranch.size() <= 100
+        && (!('installCommand' in data) || (data.installCommand is string && data.installCommand.size() <= 240))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection: /users/{userId} ---
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'provider', 'updatedAt']);
+
+      allow delete: if false;
+
+      // --- Subcollection: /users/{userId}/library/{itemId} ---
+      match /library/{itemId} {
+        allow get: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(itemId)
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        // Pillar 8: Secure List Query — validates resource.data without get()/exists()
+        allow list: if isOwner(userId)
+          && isValidId(userId)
+          && resource.data.ownerUid == request.auth.uid;
+
+        allow create: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidId(itemId)
+          && isValidSavedRepository(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidId(itemId)
+          && isValidSavedRepository(incoming(), userId)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().fullName == existing().fullName
+          && incoming().owner == existing().owner
+          && incoming().repo == existing().repo
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name',
+            'description',
+            'category',
+            'language',
+            'stars',
+            'defaultBranch',
+            'installCommand',
+            'updatedAt'
+          ])
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow delete: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidId(itemId)
+          && exists(/databases/$(database)/documents/users/$(userId));
+      }
+    }
+  }
+}

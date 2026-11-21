@@ -1,18 +1,22 @@
 interface HeaderProps {
   libraryCount: number;
+  isSignedIn: boolean;
   activeView: 'store' | 'detail';
   onGoHome: () => void;
   onJumpToSection: (sectionId: string) => void;
   onOpenRepoModal: () => void;
+  onOpenAuth: () => void;
   onOpenLibrary: () => void;
 }
 
 export default function Header({
   libraryCount,
+  isSignedIn,
   activeView,
   onGoHome,
   onJumpToSection,
   onOpenRepoModal,
+  onOpenAuth,
   onOpenLibrary,
 }: HeaderProps) {
   return (
@@ -27,7 +31,7 @@ export default function Header({
           GitShelf
         </button>
 
-        {/* Zone 2: 4 clean single-line text navigation links */}
+        {/* Zone 2: 5 clean single-line text navigation links */}
         <nav
           aria-label="Primary"
           className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-600"
@@ -62,6 +66,13 @@ export default function Header({
             className="hover:text-[#111318] hover:underline underline-offset-4 decoration-slate-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             Open Repo
+          </button>
+          <button
+            type="button"
+            onClick={onOpenAuth}
+            className="hover:text-[#111318] hover:underline underline-offset-4 decoration-slate-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            {isSignedIn ? 'Account' : 'Sign In'}
           </button>
         </nav>
 

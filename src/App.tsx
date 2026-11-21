@@ -30,6 +30,15 @@ import AppCard from './components/AppCard';
 import RepoDetailView from './components/RepoDetailView';
 import LibraryDrawer from './components/LibraryDrawer';
 import OpenRepoModal from './components/OpenRepoModal';
+import AuthModal from './components/AuthModal';
+import { useFirebaseAuth } from './contexts/FirebaseAuthContext';
+import {
+  clearSavedRepositories,
+  deleteSavedRepository,
+  ensureUserProfile,
+  subscribeUserLibrary,
+  upsertSavedRepository,
+} from './lib/firebase';
 
 const LIBRARY_STORAGE_KEY = 'gitshelf_library_v1';
 
@@ -67,51 +76,180 @@ export default function App() {
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
 
+  // Firebase Auth & Sync State
+  const {
+    user,
+    authReady,
+    authLoading,
+    verificationSent,
+    signOutUser,
+    sendVerification,
+    refreshAuthUser,
+  } = useFirebaseAuth();
+
   // Saved Library & Modals
   const [library, setLibrary] = useState<LibraryItem[]>(loadLibrary);
+  const [syncStatus, setSyncStatus] = useState<
+    'local' | 'syncing' | 'synced' | 'unverified' | 'error'
+  >('local');
+  const [syncError, setSyncError] = useState<string | null>(null);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [openRepoModalOpen, setOpenRepoModalOpen] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
 
-  // Persist Library to localStorage
+  const canSyncCloud = Boolean(authReady && user && user.emailVerified);
+
+  // Persist guest library to localStorage when signed out
   useEffect(() => {
-    try {
-      localStorage.setItem(LIBRARY_STORAGE_KEY, JSON.stringify(library));
-    } catch {
-      // Storage quota or restricted iframe
+    if (!canSyncCloud) {
+      try {
+        localStorage.setItem(LIBRARY_STORAGE_KEY, JSON.stringify(library));
+      } catch {
+        // Storage quota or restricted iframe
+      }
     }
-  }, [library]);
+  }, [library, canSyncCloud]);
+
+  // Synchronize saved library with Firestore when signed in
+  useEffect(() => {
+    if (!authReady) return;
+
+    if (!user) {
+      setSyncStatus('local');
+      setSyncError(null);
+      setLibrary(loadLibrary());
+      return;
+    }
+
+    if (!user.emailVerified) {
+      setSyncStatus('unverified');
+      setSyncError(null);
+      return;
+    }
+
+    let cancelled = false;
+    let unsubscribe: (() => void) | null = null;
+
+    setSyncStatus('syncing');
+    setSyncError(null);
+
+    async function initCloudSync() {
+      if (!user) return;
+      try {
+        // Ensure Master Gate parent /users/{uid} exists before reading/writing subcollection
+        await ensureUserProfile(user);
+        if (cancelled) return;
+
+        // Merge any locally saved repositories into Firestore once on sign-in
+        const localItems = loadLibrary();
+        if (localItems.length > 0) {
+          await Promise.all(
+            localItems.map((item) => upsertSavedRepository(user, item))
+          );
+          try {
+            localStorage.removeItem(LIBRARY_STORAGE_KEY);
+          } catch {
+            // Ignore storage clear errors
+          }
+        }
+        if (cancelled) return;
+
+        unsubscribe = subscribeUserLibrary(
+          user,
+          (remoteItems) => {
+            if (!cancelled) {
+              setLibrary(remoteItems);
+              setSyncStatus('synced');
+              setSyncError(null);
+            }
+          },
+          (err) => {
+            if (!cancelled) {
+              setSyncStatus('error');
+              setSyncError(err.message);
+            }
+          }
+        );
+      } catch (err) {
+        if (!cancelled) {
+          setSyncStatus('error');
+          setSyncError(
+            err instanceof Error ? err.message : 'Unable to sync library with cloud.'
+          );
+        }
+      }
+    }
+
+    void initCloudSync();
+
+    return () => {
+      cancelled = true;
+      if (unsubscribe) unsubscribe();
+    };
+  }, [authReady, user]);
 
   const savedSet = useMemo(() => new Set(library.map((item) => item.fullName)), [library]);
 
   const handleToggleSave = (app: StoreApp) => {
     const fullName = `${app.owner}/${app.repo}`;
-    setLibrary((prev) => {
-      if (prev.some((i) => i.fullName === fullName)) {
-        return prev.filter((i) => i.fullName !== fullName);
+    const alreadySaved = library.some((i) => i.fullName === fullName);
+
+    if (alreadySaved) {
+      setLibrary((prev) => prev.filter((i) => i.fullName !== fullName));
+      if (canSyncCloud && user) {
+        void deleteSavedRepository(user, app.owner, app.repo).catch((err) => {
+          setSyncStatus('error');
+          setSyncError(err instanceof Error ? err.message : 'Failed to remove item from cloud.');
+        });
       }
-      const next: LibraryItem = {
-        fullName,
-        owner: app.owner,
-        repo: app.repo,
-        name: app.name,
-        description: app.description,
-        category: app.category,
-        language: app.language,
-        stars: app.stars,
-        defaultBranch: app.defaultBranch,
-        installCommand: app.installHint?.command,
-        savedAt: new Date().toISOString(),
-      };
-      return [next, ...prev];
-    });
+      return;
+    }
+
+    const next: LibraryItem = {
+      fullName,
+      owner: app.owner,
+      repo: app.repo,
+      name: app.name,
+      description: app.description,
+      category: app.category,
+      language: app.language,
+      stars: app.stars,
+      defaultBranch: app.defaultBranch,
+      installCommand: app.installHint?.command,
+      savedAt: new Date().toISOString(),
+    };
+
+    setLibrary((prev) => [next, ...prev]);
+    if (canSyncCloud && user) {
+      void ensureUserProfile(user)
+        .then(() => upsertSavedRepository(user, next))
+        .catch((err) => {
+          setSyncStatus('error');
+          setSyncError(err instanceof Error ? err.message : 'Failed to save item to cloud.');
+        });
+    }
   };
 
   const handleRemoveLibraryItem = (fullName: string) => {
+    const target = library.find((item) => item.fullName === fullName);
     setLibrary((prev) => prev.filter((item) => item.fullName !== fullName));
+    if (canSyncCloud && user && target) {
+      void deleteSavedRepository(user, target.owner, target.repo).catch((err) => {
+        setSyncStatus('error');
+        setSyncError(err instanceof Error ? err.message : 'Failed to remove item from cloud.');
+      });
+    }
   };
 
   const handleClearLibrary = () => {
+    const snapshot = [...library];
     setLibrary([]);
+    if (canSyncCloud && user && snapshot.length > 0) {
+      void clearSavedRepositories(user, snapshot).catch((err) => {
+        setSyncStatus('error');
+        setSyncError(err instanceof Error ? err.message : 'Failed to clear cloud library.');
+      });
+    }
   };
 
   const openRepository = (owner: string, repo: string, initialApp?: StoreApp | null) => {
@@ -224,6 +362,7 @@ export default function App() {
     <div className="min-h-screen flex flex-col bg-[#F8F9FB] text-[#111318]">
       <Header
         libraryCount={library.length}
+        isSignedIn={Boolean(user)}
         activeView={selectedRepo ? 'detail' : 'store'}
         onGoHome={() => {
           setSelectedRepo(null);
@@ -231,6 +370,7 @@ export default function App() {
         }}
         onJumpToSection={handleJumpToSection}
         onOpenRepoModal={() => setOpenRepoModalOpen(true)}
+        onOpenAuth={() => (user ? setLibraryOpen(true) : setAuthModalOpen(true))}
         onOpenLibrary={() => setLibraryOpen(true)}
       />
 
@@ -775,6 +915,13 @@ export default function App() {
           <div className="flex items-center gap-5">
             <button
               type="button"
+              onClick={() => (user ? setLibraryOpen(true) : setAuthModalOpen(true))}
+              className="hover:text-[#111318] transition-colors cursor-pointer"
+            >
+              {user ? `Account (${user.displayName || 'Synced'})` : 'Sign in to Sync'}
+            </button>
+            <button
+              type="button"
               onClick={() => setOpenRepoModalOpen(true)}
               className="hover:text-[#111318] transition-colors cursor-pointer"
             >
@@ -803,7 +950,19 @@ export default function App() {
       <LibraryDrawer
         open={libraryOpen}
         items={library}
+        user={user}
+        syncStatus={syncStatus}
+        syncError={syncError}
+        verificationSent={verificationSent}
+        authLoading={authLoading}
         onClose={() => setLibraryOpen(false)}
+        onOpenAuth={() => {
+          setLibraryOpen(false);
+          setAuthModalOpen(true);
+        }}
+        onSignOut={() => void signOutUser()}
+        onSendVerification={() => void sendVerification()}
+        onRefreshAuth={() => void refreshAuthUser()}
         onRemove={handleRemoveLibraryItem}
         onClearAll={handleClearLibrary}
         onInspect={(owner, repo) => openRepository(owner, repo)}
@@ -814,6 +973,13 @@ export default function App() {
         open={openRepoModalOpen}
         onClose={() => setOpenRepoModalOpen(false)}
         onOpenRepo={(owner, repo) => openRepository(owner, repo)}
+      />
+
+      {/* Firebase Authentication Modal (GitHub & Google) */}
+      <AuthModal
+        open={authModalOpen}
+        localItemCount={user ? 0 : library.length}
+        onClose={() => setAuthModalOpen(false)}
       />
     </div>
   );
