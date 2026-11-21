@@ -569,6 +569,116 @@ apiRouter.get('/github/repo/:owner/:repo/releases', async (req: Request, res: Re
   res.status(result.status).json(result.data);
 });
 
+interface LatestReleaseSummaryPayload {
+  tagName: string;
+  name: string;
+  publishedAt: string;
+  htmlUrl: string;
+  prerelease: boolean;
+}
+
+function normalizeLatestRelease(raw: unknown): LatestReleaseSummaryPayload | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const rel = raw as {
+    tag_name?: unknown;
+    name?: unknown;
+    published_at?: unknown;
+    created_at?: unknown;
+    html_url?: unknown;
+    draft?: unknown;
+    prerelease?: unknown;
+  };
+  if (rel.draft === true) return null;
+  const tagName = typeof rel.tag_name === 'string' ? rel.tag_name.trim() : '';
+  const publishedAt =
+    typeof rel.published_at === 'string' && rel.published_at.trim()
+      ? rel.published_at.trim()
+      : typeof rel.created_at === 'string' && rel.created_at.trim()
+        ? rel.created_at.trim()
+        : '';
+  if (!tagName || !publishedAt) return null;
+  return {
+    tagName: tagName.slice(0, 80),
+    name:
+      typeof rel.name === 'string' && rel.name.trim()
+        ? rel.name.trim().slice(0, 140)
+        : tagName.slice(0, 80),
+    publishedAt,
+    htmlUrl: typeof rel.html_url === 'string' ? rel.html_url.trim() : '',
+    prerelease: Boolean(rel.prerelease),
+  };
+}
+
+apiRouter.post('/github/releases/latest-batch', async (req: Request, res: Response) => {
+  const body = (req.body ?? {}) as { repos?: unknown };
+  if (!Array.isArray(body.repos)) {
+    res.status(400).json({ error: 'Expected a "repos" array of owner/repo slugs.' });
+    return;
+  }
+
+  const normalizedRepos: Array<{ key: string; owner: string; repo: string }> = [];
+  const seen = new Set<string>();
+
+  for (const entry of body.repos) {
+    if (typeof entry !== 'string') continue;
+    const parts = entry.trim().split('/');
+    if (parts.length !== 2) continue;
+    const [owner, repo] = parts;
+    if (!isValidSegment(owner) || !isValidSegment(repo)) continue;
+    const key = `${owner.toLowerCase()}/${repo.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    normalizedRepos.push({ key, owner, repo });
+    if (normalizedRepos.length >= 12) break;
+  }
+
+  const releases: Record<string, LatestReleaseSummaryPayload | null> = {};
+
+  await Promise.all(
+    normalizedRepos.map(async ({ key, owner, repo }) => {
+      const cacheKey = `latest-release:${key}`;
+      const cached = getCached(cacheKey);
+      if (cached && cached.status === 200) {
+        releases[key] = (cached.data as LatestReleaseSummaryPayload | null) ?? null;
+        return;
+      }
+
+      const encodedOwner = encodeURIComponent(owner);
+      const encodedRepo = encodeURIComponent(repo);
+
+      const latestRes = await fetchGitHubJson(`/repos/${encodedOwner}/${encodedRepo}/releases/latest`);
+      if (latestRes.status === 200) {
+        const summary = normalizeLatestRelease(latestRes.data);
+        setCached(cacheKey, 200, summary, null, CACHE_TTL_MS);
+        releases[key] = summary;
+        return;
+      }
+
+      if (latestRes.status === 404) {
+        // Fallback for repositories that only publish prereleases
+        const listRes = await fetchGitHubJson(
+          `/repos/${encodedOwner}/${encodedRepo}/releases?per_page=3`
+        );
+        if (listRes.status === 200 && Array.isArray(listRes.data)) {
+          const firstPublished = listRes.data
+            .map(normalizeLatestRelease)
+            .find((item): item is LatestReleaseSummaryPayload => item !== null) ?? null;
+          setCached(cacheKey, 200, firstPublished, null, CACHE_TTL_MS);
+          releases[key] = firstPublished;
+          return;
+        }
+        if (listRes.status === 404) {
+          setCached(cacheKey, 200, null, null, CACHE_TTL_MS);
+        }
+      }
+
+      releases[key] = null;
+    })
+  );
+
+  res.json({ releases });
+});
+
 apiRouter.get('/github/repo/:owner/:repo/readme', async (req: Request, res: Response) => {
   const { owner, repo } = req.params;
   if (!isValidSegment(owner) || !isValidSegment(repo)) {
@@ -1053,6 +1163,386 @@ apiRouter.get('/github/repo/:owner/:repo/stargazers/growth', async (req: Request
   };
 
   setCached(growthCacheKey, 200, payload);
+  res.json(payload);
+});
+
+const STAR_HISTORY_CACHE_TTL_MS = 30 * 60 * 1000;
+
+interface OssInsightStarRow {
+  event_month?: string;
+  total?: number | string;
+}
+
+function formatHistoryDateLabel(isoDate: string): string {
+  const date = new Date(isoDate);
+  if (Number.isNaN(date.getTime())) return isoDate;
+  return date.toLocaleDateString('en-US', {
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+}
+
+async function fetchOssInsightStarHistory(repoId: number): Promise<OssInsightStarRow[] | null> {
+  if (!Number.isFinite(repoId) || repoId <= 0) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const response = await fetch(
+      `https://api.ossinsight.io/q/analyze-stars-history?repoId=${encodeURIComponent(String(repoId))}`,
+      {
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': 'GitiStore-App',
+        },
+        signal: controller.signal,
+      }
+    );
+    if (!response.ok) return null;
+    const json = (await response.json()) as { data?: unknown };
+    if (!Array.isArray(json.data) || json.data.length === 0) return null;
+    return json.data as OssInsightStarRow[];
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+apiRouter.get('/github/repo/:owner/:repo/stargazers/history', async (req: Request, res: Response) => {
+  const { owner, repo } = req.params;
+  if (!isValidSegment(owner) || !isValidSegment(repo)) {
+    res.status(400).json({ error: 'Invalid repository owner or name.' });
+    return;
+  }
+
+  const historyCacheKey = `star-history::${owner.toLowerCase()}/${repo.toLowerCase()}`;
+  const cached = getCached(historyCacheKey);
+  if (cached) {
+    res.status(cached.status).json(cached.data);
+    return;
+  }
+
+  const encodedOwner = encodeURIComponent(owner);
+  const encodedRepo = encodeURIComponent(repo);
+
+  const repoResult = await fetchGitHubJson(`/repos/${encodedOwner}/${encodedRepo}`);
+  if (repoResult.status !== 200 || !repoResult.data || typeof repoResult.data !== 'object') {
+    res.status(repoResult.status).json(repoResult.data);
+    return;
+  }
+
+  const repoObj = repoResult.data as {
+    id?: number;
+    stargazers_count?: number;
+    created_at?: string;
+  };
+  const repoId = Number(repoObj.id ?? 0);
+  const totalStars = Math.max(0, Number(repoObj.stargazers_count ?? 0));
+  const createdAtIso =
+    typeof repoObj.created_at === 'string' && !Number.isNaN(Date.parse(repoObj.created_at))
+      ? repoObj.created_at
+      : new Date().toISOString();
+  const createdMs = Date.parse(createdAtIso);
+  const nowIso = new Date().toISOString();
+  const nowMs = Date.now();
+
+  if (totalStars === 0) {
+    const emptyPayload = {
+      owner,
+      repo,
+      createdAt: createdAtIso,
+      totalStars: 0,
+      sampledPages: 0,
+      cappedAt40k: false,
+      source: 'github-stargazers' as const,
+      avgStarsPerMonth: 0,
+      peakInterval: null,
+      points: [
+        {
+          date: createdAtIso,
+          timestamp: createdMs,
+          label: formatHistoryDateLabel(createdAtIso),
+          stars: 0,
+          delta: 0,
+        },
+        {
+          date: nowIso,
+          timestamp: nowMs,
+          label: formatHistoryDateLabel(nowIso),
+          stars: 0,
+          delta: 0,
+          isLiveTotal: true,
+        },
+      ],
+    };
+    setCached(historyCacheKey, 200, emptyPayload, null, STAR_HISTORY_CACHE_TTL_MS);
+    res.json(emptyPayload);
+    return;
+  }
+
+  interface RawPoint {
+    timestamp: number;
+    date: string;
+    stars: number;
+    isLiveTotal?: boolean;
+  }
+
+  let rawPoints: RawPoint[] | null = null;
+  let sampledPages = 0;
+  let cappedAt40k = false;
+  let source: 'ossinsight' | 'github-stargazers' = 'ossinsight';
+
+  // Primary Path: Complete monthly lifetime star history via GitHub Archive / OSSInsight
+  // Works for all public repos (including >40k stars) with no GitHub token requirement.
+  const ossRows = await fetchOssInsightStarHistory(repoId);
+  if (ossRows && ossRows.length > 0) {
+    const parsedRows = ossRows
+      .map((row) => {
+        const rawMonth = typeof row.event_month === 'string' ? row.event_month.trim() : '';
+        const iso = rawMonth.length === 10 ? `${rawMonth}T00:00:00.000Z` : rawMonth;
+        const ms = Date.parse(iso);
+        const total = Number(row.total ?? Number.NaN);
+        return { iso, ms, total };
+      })
+      .filter((r) => !Number.isNaN(r.ms) && Number.isFinite(r.total) && r.total >= 0)
+      .sort((a, b) => a.ms - b.ms);
+
+    if (parsedRows.length > 0) {
+      const maxOssTotal = parsedRows[parsedRows.length - 1].total;
+      const scaleFactor =
+        maxOssTotal > 0 && totalStars > 0 ? totalStars / maxOssTotal : 1;
+
+      const ossPoints: RawPoint[] = [];
+      if (createdMs < parsedRows[0].ms) {
+        ossPoints.push({
+          timestamp: createdMs,
+          date: createdAtIso,
+          stars: 0,
+        });
+      }
+
+      for (const row of parsedRows) {
+        if (row.ms > nowMs) continue;
+        ossPoints.push({
+          timestamp: row.ms,
+          date: row.iso,
+          stars: Math.min(totalStars, Math.round(row.total * scaleFactor)),
+        });
+      }
+
+      rawPoints = ossPoints;
+      sampledPages = parsedRows.length;
+      cappedAt40k = false;
+      source = 'ossinsight';
+    }
+  }
+
+  // Secondary Path: Direct GitHub Stargazers API sampling (used when GITHUB_TOKEN is configured
+  // or for brand-new repos not yet indexed in GitHub Archive)
+  if (!rawPoints || rawPoints.length === 0) {
+    source = 'github-stargazers';
+    const perPage = 100;
+    const maxPossiblePages = Math.max(1, Math.ceil(totalStars / perPage));
+    const maxQueryablePage = Math.min(MAX_STARGAZER_API_PAGES, maxPossiblePages);
+    cappedAt40k = totalStars > MAX_STARGAZER_API_PAGES * perPage;
+
+    const TARGET_SAMPLES = 9;
+    const samplePageSet = new Set<number>([1, maxQueryablePage]);
+    if (maxQueryablePage > 2) {
+      const steps = Math.min(TARGET_SAMPLES - 1, maxQueryablePage - 1);
+      for (let i = 1; i < steps; i += 1) {
+        const p = Math.round(1 + ((maxQueryablePage - 1) * i) / steps);
+        if (p >= 1 && p <= maxQueryablePage) {
+          samplePageSet.add(p);
+        }
+      }
+    }
+    const samplePages = Array.from(samplePageSet).sort((a, b) => a - b);
+
+    const firstPageRes = await fetchGitHubResponse(
+      `/repos/${encodedOwner}/${encodedRepo}/stargazers?per_page=${perPage}&page=1`,
+      'application/vnd.github.star+json'
+    );
+
+    if (firstPageRes.status !== 200 || !Array.isArray(firstPageRes.data)) {
+      const errorStatus = firstPageRes.status === 401 ? 503 : firstPageRes.status === 200 ? 502 : firstPageRes.status;
+      res.status(errorStatus).json({
+        error:
+          firstPageRes.status === 401
+            ? 'Historical star timeline is not yet indexed for this repository.'
+            : (firstPageRes.data as { message?: string } | null)?.message ||
+              'Unable to load stargazer history right now.',
+      });
+      return;
+    }
+
+    const linkLastPage = parseLastPageFromLink(firstPageRes.linkHeader);
+    const refinedPages = samplePages
+      .map((p) => (linkLastPage && p > linkLastPage ? linkLastPage : p))
+      .filter((p, idx, arr) => p >= 1 && arr.indexOf(p) === idx)
+      .sort((a, b) => a - b);
+
+    const remainingPages = refinedPages.filter((p) => p !== 1);
+    const remainingResponses = await Promise.all(
+      remainingPages.map((p) =>
+        fetchGitHubResponse(
+          `/repos/${encodedOwner}/${encodedRepo}/stargazers?per_page=${perPage}&page=${p}`,
+          'application/vnd.github.star+json'
+        ).then((response) => ({ page: p, response }))
+      )
+    );
+
+    const pageEntries = new Map<number, RawStargazerEntry[]>();
+    pageEntries.set(1, firstPageRes.data as RawStargazerEntry[]);
+    sampledPages = 1;
+
+    for (const { page: p, response } of remainingResponses) {
+      if (response.status === 200 && Array.isArray(response.data)) {
+        pageEntries.set(p, response.data as RawStargazerEntry[]);
+        sampledPages += 1;
+      }
+    }
+
+    rawPoints = [
+      {
+        timestamp: createdMs,
+        date: createdAtIso,
+        stars: 0,
+      },
+    ];
+
+    if (refinedPages.length === 1) {
+      const entries = pageEntries.get(1) ?? [];
+      const valid = entries
+        .map((item, idx) => ({
+          ms: item?.starred_at ? Date.parse(item.starred_at) : Number.NaN,
+          iso: item?.starred_at ?? '',
+          count: idx + 1,
+        }))
+        .filter((item) => !Number.isNaN(item.ms));
+
+      const stride = Math.max(1, Math.floor(valid.length / 10));
+      for (let i = 0; i < valid.length; i += stride) {
+        rawPoints.push({
+          timestamp: valid[i].ms,
+          date: valid[i].iso,
+          stars: valid[i].count,
+        });
+      }
+      const last = valid[valid.length - 1];
+      if (last && rawPoints[rawPoints.length - 1]?.stars !== last.count) {
+        rawPoints.push({
+          timestamp: last.ms,
+          date: last.iso,
+          stars: last.count,
+        });
+      }
+    } else {
+      for (const p of refinedPages) {
+        const entries = pageEntries.get(p);
+        if (!entries || entries.length === 0) continue;
+
+        const firstEntry = entries.find((e) => e?.starred_at && !Number.isNaN(Date.parse(e.starred_at)));
+        if (firstEntry?.starred_at) {
+          const ms = Date.parse(firstEntry.starred_at);
+          rawPoints.push({
+            timestamp: ms,
+            date: firstEntry.starred_at,
+            stars: Math.min(totalStars, (p - 1) * perPage + 1),
+          });
+        }
+
+        if (p === refinedPages[refinedPages.length - 1] && entries.length > 1) {
+          const lastEntry = [...entries]
+            .reverse()
+            .find((e) => e?.starred_at && !Number.isNaN(Date.parse(e.starred_at)));
+          if (lastEntry?.starred_at) {
+            const ms = Date.parse(lastEntry.starred_at);
+            rawPoints.push({
+              timestamp: ms,
+              date: lastEntry.starred_at,
+              stars: Math.min(totalStars, (p - 1) * perPage + entries.length),
+            });
+          }
+        }
+      }
+    }
+  }
+
+  // Always end with today's live total star count
+  rawPoints.push({
+    timestamp: nowMs,
+    date: nowIso,
+    stars: totalStars,
+    isLiveTotal: true,
+  });
+
+  // Sort chronologically, enforce monotonic cumulative star count, and deduplicate identical timestamps
+  rawPoints.sort((a, b) => a.timestamp - b.timestamp || a.stars - b.stars);
+
+  const deduped: RawPoint[] = [];
+  for (const pt of rawPoints) {
+    if (deduped.length === 0) {
+      deduped.push(pt);
+      continue;
+    }
+    const prev = deduped[deduped.length - 1];
+    if (pt.timestamp <= prev.timestamp) {
+      if (pt.stars >= prev.stars) {
+        deduped[deduped.length - 1] = {
+          ...pt,
+          timestamp: prev.timestamp,
+          isLiveTotal: pt.isLiveTotal || prev.isLiveTotal,
+        };
+      }
+      continue;
+    }
+    deduped.push({
+      ...pt,
+      stars: Math.max(prev.stars, pt.stars),
+    });
+  }
+
+  const points = deduped.map((pt, idx) => ({
+    date: pt.date,
+    timestamp: pt.timestamp,
+    label: formatHistoryDateLabel(pt.date),
+    stars: pt.stars,
+    delta: idx === 0 ? 0 : Math.max(0, pt.stars - deduped[idx - 1].stars),
+    ...(pt.isLiveTotal ? { isLiveTotal: true } : {}),
+  }));
+
+  let peakInterval: { fromLabel: string; toLabel: string; delta: number } | null = null;
+  for (let i = 1; i < points.length; i += 1) {
+    if (points[i].isLiveTotal && points.length >= 3) continue;
+    const d = points[i].delta;
+    if (!peakInterval || d > peakInterval.delta) {
+      peakInterval = {
+        fromLabel: points[i - 1].label,
+        toLabel: points[i].label,
+        delta: d,
+      };
+    }
+  }
+
+  const ageMonths = Math.max(1, (nowMs - createdMs) / (30.4375 * DAY_MS));
+  const avgStarsPerMonth = Math.round(totalStars / ageMonths);
+
+  const payload = {
+    owner,
+    repo,
+    createdAt: createdAtIso,
+    totalStars,
+    sampledPages,
+    cappedAt40k,
+    source,
+    avgStarsPerMonth,
+    peakInterval: peakInterval && peakInterval.delta > 0 ? peakInterval : null,
+    points,
+  };
+
+  setCached(historyCacheKey, 200, payload, null, STAR_HISTORY_CACHE_TTL_MS);
   res.json(payload);
 });
 

@@ -10,10 +10,12 @@ import {
   TrendingUp,
   X,
 } from 'lucide-react';
-import type { StoreApp } from '../types/store';
+import type { LatestReleaseSummary, RepoVisitRecord, StoreApp } from '../types/store';
 import {
   fetchSearchSuggestions,
   formatCompactNumber,
+  formatRelativeDate,
+  hasNewReleaseSinceVisit,
   parseRepoInput,
 } from '../lib/githubApi';
 
@@ -27,6 +29,9 @@ interface SearchAutocompleteProps {
   onRemoveHistoryItem: (term: string) => void;
   onClearHistory: () => void;
   curatedApps: StoreApp[];
+  repoVisits: Record<string, RepoVisitRecord>;
+  latestReleases: Record<string, LatestReleaseSummary | null>;
+  onCheckRepoReleases?: (slugs: string[]) => void;
 }
 
 const TRENDING_SEARCHES = [
@@ -200,6 +205,21 @@ function scorePhraseMatch(phrase: string, query: string, tokens: string[]): numb
   return 55;
 }
 
+function resolveVisitedRepoKeyForTerm(
+  term: string,
+  repoVisits: Record<string, RepoVisitRecord>,
+  shortNameIndex: Map<string, string | null>
+): string | null {
+  const parsed = parseRepoInput(term);
+  if (parsed) {
+    const key = `${parsed.owner.toLowerCase()}/${parsed.repo.toLowerCase()}`;
+    return repoVisits[key] ? key : null;
+  }
+  const normalized = term.trim().toLowerCase();
+  if (!normalized || normalized.includes(' ')) return null;
+  return shortNameIndex.get(normalized) ?? null;
+}
+
 export default function SearchAutocomplete({
   value,
   onChange,
@@ -210,6 +230,9 @@ export default function SearchAutocomplete({
   onRemoveHistoryItem,
   onClearHistory,
   curatedApps,
+  repoVisits,
+  latestReleases,
+  onCheckRepoReleases,
 }: SearchAutocompleteProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
@@ -222,6 +245,23 @@ export default function SearchAutocomplete({
 
   const trimmed = value.trim();
   const directRepoRef = useMemo(() => parseRepoInput(trimmed), [trimmed]);
+
+  // Map unambiguous short repo names among visited repos (e.g. "ollama" -> "ollama/ollama")
+  const visitedShortNameIndex = useMemo(() => {
+    const map = new Map<string, string | null>();
+    for (const key of Object.keys(repoVisits)) {
+      const slashIdx = key.indexOf('/');
+      if (slashIdx <= 0) continue;
+      const shortName = key.slice(slashIdx + 1).toLowerCase();
+      if (!shortName) continue;
+      if (map.has(shortName)) {
+        map.set(shortName, null); // Ambiguous across multiple visited repos
+      } else {
+        map.set(shortName, key);
+      }
+    }
+    return map;
+  }, [repoVisits]);
 
   // Close dropdown on click outside
   useEffect(() => {
@@ -421,6 +461,75 @@ export default function SearchAutocomplete({
     setActiveIndex(-1);
   }, [trimmed, history.length, liveRepos.length]);
 
+  // Check latest releases on demand for any visited repo typed directly or matched in suggestions
+  useEffect(() => {
+    if (!onCheckRepoReleases) return;
+    const candidates: string[] = [];
+
+    if (directRepoRef) {
+      const key = `${directRepoRef.owner.toLowerCase()}/${directRepoRef.repo.toLowerCase()}`;
+      if (repoVisits[key] && !(key in latestReleases)) {
+        candidates.push(`${directRepoRef.owner}/${directRepoRef.repo}`);
+      }
+    }
+
+    if (isOpen) {
+      for (const item of repoItems) {
+        if (item.kind !== 'repo') continue;
+        const key = `${item.app.owner.toLowerCase()}/${item.app.repo.toLowerCase()}`;
+        if (repoVisits[key] && !(key in latestReleases)) {
+          candidates.push(`${item.app.owner}/${item.app.repo}`);
+        }
+      }
+    }
+
+    if (candidates.length > 0) {
+      onCheckRepoReleases(candidates);
+    }
+  }, [directRepoRef, isOpen, repoItems, repoVisits, latestReleases, onCheckRepoReleases]);
+
+  // Compute new-release notifications for recent history & direct repo input
+  const getNewReleaseForKey = (repoKey: string | null): LatestReleaseSummary | null => {
+    if (!repoKey) return null;
+    const visit = repoVisits[repoKey];
+    const latest = latestReleases[repoKey];
+    return hasNewReleaseSinceVisit(visit, latest) ? (latest ?? null) : null;
+  };
+
+  const historyNewReleaseMap = useMemo(() => {
+    const updates = new Map<string, { repoKey: string; release: LatestReleaseSummary }>();
+    for (const term of history) {
+      const repoKey = resolveVisitedRepoKeyForTerm(term, repoVisits, visitedShortNameIndex);
+      if (!repoKey) continue;
+      const latest = latestReleases[repoKey];
+      if (hasNewReleaseSinceVisit(repoVisits[repoKey], latest) && latest) {
+        updates.set(term.toLowerCase(), { repoKey, release: latest });
+      }
+    }
+    return updates;
+  }, [history, repoVisits, visitedShortNameIndex, latestReleases]);
+
+  const directRepoNewRelease = useMemo(() => {
+    if (!directRepoRef) return null;
+    const key = `${directRepoRef.owner.toLowerCase()}/${directRepoRef.repo.toLowerCase()}`;
+    return getNewReleaseForKey(key);
+  }, [directRepoRef, repoVisits, latestReleases]);
+
+  const uniqueHistoryNewReleasesCount = useMemo(() => {
+    const repoKeys = new Set<string>();
+    for (const entry of historyNewReleaseMap.values()) {
+      repoKeys.add(entry.repoKey);
+    }
+    return repoKeys.size;
+  }, [historyNewReleaseMap]);
+
+  const inputHasNewReleaseDot = Boolean(directRepoNewRelease) || uniqueHistoryNewReleasesCount > 0;
+  const inputIndicatorTitle = directRepoNewRelease && directRepoRef
+    ? `New release ${directRepoNewRelease.tagName} for ${directRepoRef.owner}/${directRepoRef.repo} since your last visit`
+    : uniqueHistoryNewReleasesCount === 1
+      ? '1 recently searched repository has a new release since your last visit'
+      : `${uniqueHistoryNewReleasesCount} recently searched repositories have new releases since your last visit`;
+
   const executeItem = (item: SuggestionItem) => {
     setIsOpen(false);
     setActiveIndex(-1);
@@ -497,7 +606,15 @@ export default function SearchAutocomplete({
       <form onSubmit={handleFormSubmit}>
         <div className="flex flex-col sm:flex-row gap-2.5">
           <div className="relative flex-1">
-            <Search className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <span
+              className="absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none inline-flex items-center justify-center"
+              aria-hidden="true"
+            >
+              <Search className="w-4 h-4 text-slate-400 dark:text-slate-500" />
+              {inputHasNewReleaseDot && (
+                <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-[#0E121B]" />
+              )}
+            </span>
             <input
               ref={inputRef}
               type="text"
@@ -518,7 +635,12 @@ export default function SearchAutocomplete({
               }}
               onKeyDown={handleKeyDown}
               placeholder="Search GitHub apps or paste owner/repo..."
-              aria-label="Search GitHub repositories or paste owner/repo"
+              aria-label={
+                inputHasNewReleaseDot
+                  ? `Search GitHub repositories or paste owner/repo. ${inputIndicatorTitle}`
+                  : 'Search GitHub repositories or paste owner/repo'
+              }
+              title={inputHasNewReleaseDot ? inputIndicatorTitle : undefined}
               autoComplete="off"
               spellCheck={false}
               className="w-full pl-10 pr-9 py-3 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0E121B] text-[#111318] dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[#1D4ED8] dark:focus:border-[#60A5FA] focus:outline-none"
@@ -579,7 +701,15 @@ export default function SearchAutocomplete({
                     }`}
                   >
                     <span className="flex items-center gap-3 min-w-0">
-                      <FolderGit2 className="w-4 h-4 text-[#1D4ED8] dark:text-[#60A5FA] shrink-0" />
+                      <span className="relative shrink-0 inline-flex">
+                        <FolderGit2 className="w-4 h-4 text-[#1D4ED8] dark:text-[#60A5FA]" />
+                        {directRepoNewRelease && (
+                          <span
+                            className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-[#121620]"
+                            aria-hidden="true"
+                          />
+                        )}
+                      </span>
                       <span className="truncate">
                         <span className="text-slate-500 dark:text-slate-400">Open repository </span>
                         <span className="font-mono font-semibold text-[#111318] dark:text-slate-100">
@@ -587,7 +717,18 @@ export default function SearchAutocomplete({
                         </span>
                       </span>
                     </span>
-                    <ArrowUpRight className="w-4 h-4 text-[#1D4ED8] dark:text-[#60A5FA] shrink-0" />
+                    <span className="flex items-center gap-2 shrink-0">
+                      {directRepoNewRelease && (
+                        <span
+                          title={`New release ${directRepoNewRelease.tagName} published ${formatRelativeDate(directRepoNewRelease.publishedAt)} since your last visit`}
+                          className="inline-flex items-center gap-1.5 text-[11px] font-mono font-medium text-emerald-700 dark:text-emerald-400"
+                        >
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
+                          <span>{directRepoNewRelease.tagName}</span>
+                        </span>
+                      )}
+                      <ArrowUpRight className="w-4 h-4 text-[#1D4ED8] dark:text-[#60A5FA] shrink-0" />
+                    </span>
                   </button>
                 </div>
               );
@@ -597,8 +738,18 @@ export default function SearchAutocomplete({
             {historyItems.length > 0 && (
               <div>
                 <div className="px-3.5 pt-1.5 pb-1 flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500">
-                    {trimmed ? 'From your search history' : 'Recent searches'}
+                  <span className="inline-flex items-center gap-2 text-[11px] font-medium text-slate-400 dark:text-slate-500">
+                    <span>{trimmed ? 'From your search history' : 'Recent searches'}</span>
+                    {uniqueHistoryNewReleasesCount > 0 && (
+                      <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
+                        <span>
+                          {uniqueHistoryNewReleasesCount === 1
+                            ? '1 new release'
+                            : `${uniqueHistoryNewReleasesCount} new releases`}
+                        </span>
+                      </span>
+                    )}
                   </span>
                   {!trimmed && (
                     <button
@@ -618,6 +769,10 @@ export default function SearchAutocomplete({
                   if (item.kind !== 'history') return null;
                   const idx = getIndexOf(item.id);
                   const isActive = idx === activeIndex;
+                  const newReleaseEntry = historyNewReleaseMap.get(item.text.toLowerCase());
+                  const releaseTooltip = newReleaseEntry
+                    ? `New release ${newReleaseEntry.release.tagName} for ${repoVisits[newReleaseEntry.repoKey]?.fullName ?? newReleaseEntry.repoKey} (${formatRelativeDate(newReleaseEntry.release.publishedAt)}) since your last visit`
+                    : undefined;
                   return (
                     <div
                       key={item.id}
@@ -636,13 +791,30 @@ export default function SearchAutocomplete({
                       }`}
                     >
                       <span className="flex items-center gap-3 min-w-0 flex-1">
-                        <Clock className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />
+                        <span className="relative shrink-0 inline-flex" title={releaseTooltip}>
+                          <Clock className="w-4 h-4 text-slate-400 dark:text-slate-500" />
+                          {newReleaseEntry && (
+                            <span
+                              className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-[#121620]"
+                              aria-label={releaseTooltip}
+                            />
+                          )}
+                        </span>
                         <span className="truncate">
                           <HighlightedText text={item.text} query={trimmed} />
                         </span>
                       </span>
 
-                      <span className="flex items-center gap-1 shrink-0">
+                      <span className="flex items-center gap-1.5 shrink-0">
+                        {newReleaseEntry && (
+                          <span
+                            title={releaseTooltip}
+                            className="inline-flex items-center gap-1.5 text-[11px] font-mono font-medium text-emerald-700 dark:text-emerald-400 mr-1"
+                          >
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" aria-hidden="true" />
+                            <span className="max-w-[90px] truncate">{newReleaseEntry.release.tagName}</span>
+                          </span>
+                        )}
                         <button
                           type="button"
                           onMouseDown={(e) => handleFillQuery(item.text, e)}
@@ -753,6 +925,8 @@ export default function SearchAutocomplete({
                   const idx = getIndexOf(item.id);
                   const isActive = idx === activeIndex;
                   const { app } = item;
+                  const repoKey = `${app.owner.toLowerCase()}/${app.repo.toLowerCase()}`;
+                  const repoNewRelease = getNewReleaseForKey(repoKey);
                   return (
                     <button
                       key={item.id}
@@ -772,16 +946,25 @@ export default function SearchAutocomplete({
                       }`}
                     >
                       <span className="flex items-center gap-3 min-w-0 flex-1">
-                        {app.avatarUrl ? (
-                          <img
-                            src={app.avatarUrl}
-                            alt=""
-                            referrerPolicy="no-referrer"
-                            className="w-5 h-5 rounded border border-slate-200 dark:border-slate-700 object-cover shrink-0 bg-white dark:bg-[#0E121B]"
-                          />
-                        ) : (
-                          <FolderGit2 className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />
-                        )}
+                        <span className="relative shrink-0 inline-flex">
+                          {app.avatarUrl ? (
+                            <img
+                              src={app.avatarUrl}
+                              alt=""
+                              referrerPolicy="no-referrer"
+                              className="w-5 h-5 rounded border border-slate-200 dark:border-slate-700 object-cover shrink-0 bg-white dark:bg-[#0E121B]"
+                            />
+                          ) : (
+                            <FolderGit2 className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />
+                          )}
+                          {repoNewRelease && (
+                            <span
+                              title={`New release ${repoNewRelease.tagName} published ${formatRelativeDate(repoNewRelease.publishedAt)} since your last visit`}
+                              className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-[#121620]"
+                              aria-label={`New release ${repoNewRelease.tagName} since your last visit`}
+                            />
+                          )}
+                        </span>
                         <span className="min-w-0 flex-1">
                           <span className="block text-sm truncate">
                             <span className="font-mono text-xs text-slate-400 dark:text-slate-500">
@@ -796,6 +979,15 @@ export default function SearchAutocomplete({
                       </span>
 
                       <span className="flex items-center gap-2.5 text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+                        {repoNewRelease && (
+                          <span
+                            title={`New release ${repoNewRelease.tagName} published ${formatRelativeDate(repoNewRelease.publishedAt)} since your last visit`}
+                            className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-400"
+                          >
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
+                            <span className="max-w-[76px] truncate">{repoNewRelease.tagName}</span>
+                          </span>
+                        )}
                         <span className="hidden sm:inline text-slate-400 dark:text-slate-500">
                           {app.language}
                         </span>

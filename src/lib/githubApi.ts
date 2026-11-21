@@ -9,8 +9,11 @@ import type {
   GitHubReleaseAsset,
   GitHubRepoResponse,
   GitHubStarGrowthResponse,
+  GitHubStarHistoryResponse,
   GitHubTrendingResponse,
+  LatestReleaseSummary,
   LibraryItem,
+  RepoVisitRecord,
   SearchFilterOptions,
   StoreApp,
   StoreCategory,
@@ -229,19 +232,31 @@ export function inferCategoryFromRepo(repo: GitHubRepoResponse): Exclude<StoreCa
     .join(' ')
     .toLowerCase();
 
-  if (/\b(llm|ai|ml|diffusion|whisper|ollama|neural|transformer|inference|pytorch)\b/.test(haystack)) {
+  if (/\b(llm|ai|ml|diffusion|whisper|ollama|neural|transformer|inference|pytorch|agent|rag)\b/.test(haystack)) {
     return 'AI & Local ML';
   }
-  if (/\b(video|audio|music|photo|3d|blender|editor|media|obs|ffmpeg|canvas|design)\b/.test(haystack)) {
+  if (/\b(security|privacy|password|vpn|wireguard|encrypt|encryption|auth|oauth|sso|vault|firewall|adblock|scanner|cve)\b/.test(haystack)) {
+    return 'Security & Privacy';
+  }
+  if (/\b(kubernetes|k8s|docker|podman|terraform|opentofu|devops|proxy|caddy|traefik|prometheus|grafana|gitops|helm|ansible|cloud-native|observability)\b/.test(haystack)) {
+    return 'DevOps & Cloud';
+  }
+  if (/\b(database|sql|postgres|sqlite|nosql|orm|redis|valkey|search-engine|vector-database|clickhouse|duckdb|baas|backend|graphql)\b/.test(haystack)) {
+    return 'Databases & Backend';
+  }
+  if (/\b(react|nextjs|next\.js|vue|svelte|astro|vite|tailwind|css|ui-library|component-library|frontend|web-framework|bundler|deno|bun)\b/.test(haystack)) {
+    return 'Web & UI Frameworks';
+  }
+  if (/\b(video|audio|music|photo|3d|blender|godot|media|obs|ffmpeg|canvas|design|daw|svg|vector)\b/.test(haystack)) {
     return 'Creative & Media';
   }
-  if (/\b(self-hosted|docker|homelab|server|backend|database|cms|cloud)\b/.test(haystack)) {
+  if (/\b(self-hosted|homelab|home-automation|nextcloud|jellyfin|immich|rss|nas|media-server|sync)\b/.test(haystack)) {
     return 'Self-Hosted';
   }
-  if (/\b(cli|terminal|shell|rust|zig|system|tui|command-line|package-manager)\b/.test(haystack)) {
+  if (/\b(cli|terminal|shell|rust|zig|system|tui|command-line|package-manager|grep|fuzzy)\b/.test(haystack)) {
     return 'CLI & Systems';
   }
-  if (/\b(desktop|electron|tauri|macos|windows|app|client|browser|notes)\b/.test(haystack)) {
+  if (/\b(desktop|electron|tauri|macos|windows|browser|notes|knowledge-base|whiteboard|torrent|file-manager)\b/.test(haystack)) {
     return 'Desktop Apps';
   }
   return 'Developer Tools';
@@ -567,6 +582,33 @@ export async function fetchGitHubStarGrowth(
   return data;
 }
 
+const starHistoryClientCache = new Map<string, GitHubStarHistoryResponse>();
+
+export async function fetchGitHubStarHistory(
+  owner: string,
+  repo: string,
+  force = false
+): Promise<GitHubStarHistoryResponse> {
+  const cacheKey = `${owner.toLowerCase()}/${repo.toLowerCase()}`;
+  if (!force) {
+    const cached = starHistoryClientCache.get(cacheKey);
+    if (cached) {
+      return cached;
+    }
+  }
+
+  const res = await fetch(
+    `/api/github/repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/stargazers/history`
+  );
+  const data = await handleApiResponse<GitHubStarHistoryResponse>(res);
+  if (starHistoryClientCache.size >= 40) {
+    const oldest = starHistoryClientCache.keys().next().value;
+    if (oldest) starHistoryClientCache.delete(oldest);
+  }
+  starHistoryClientCache.set(cacheKey, data);
+  return data;
+}
+
 const aiBriefClientCache = new Map<string, AiRepoBriefResponse>();
 
 export function getCachedAiRepoBrief(
@@ -600,3 +642,111 @@ export async function fetchAiRepoBrief(
   aiBriefClientCache.set(cacheKey, data);
   return data;
 }
+
+const LATEST_RELEASE_CLIENT_TTL_MS = 10 * 60 * 1000;
+const latestReleaseClientCache = new Map<
+  string,
+  { release: LatestReleaseSummary | null; expiresAt: number }
+>();
+
+export function getCachedLatestRelease(fullName: string): LatestReleaseSummary | null | undefined {
+  const entry = latestReleaseClientCache.get(fullName.toLowerCase());
+  if (!entry) return undefined;
+  if (Date.now() > entry.expiresAt) {
+    latestReleaseClientCache.delete(fullName.toLowerCase());
+    return undefined;
+  }
+  return entry.release;
+}
+
+export function primeCachedLatestRelease(
+  fullName: string,
+  release: LatestReleaseSummary | null
+): void {
+  latestReleaseClientCache.set(fullName.toLowerCase(), {
+    release,
+    expiresAt: Date.now() + LATEST_RELEASE_CLIENT_TTL_MS,
+  });
+}
+
+export async function fetchLatestReleasesBatch(
+  repos: string[],
+  signal?: AbortSignal
+): Promise<Record<string, LatestReleaseSummary | null>> {
+  const result: Record<string, LatestReleaseSummary | null> = {};
+  const toFetch: string[] = [];
+  const seen = new Set<string>();
+
+  for (const slug of repos) {
+    const key = slug.trim().toLowerCase();
+    if (!key || !key.includes('/') || seen.has(key)) continue;
+    seen.add(key);
+
+    const cached = getCachedLatestRelease(key);
+    if (cached !== undefined) {
+      result[key] = cached;
+    } else {
+      toFetch.push(slug.trim());
+    }
+    if (seen.size >= 12) break;
+  }
+
+  if (toFetch.length === 0) {
+    return result;
+  }
+
+  const res = await fetch('/api/github/releases/latest-batch', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ repos: toFetch }),
+    signal,
+  });
+
+  if (!res.ok) {
+    return result;
+  }
+
+  const payload = (await res.json()) as {
+    releases?: Record<string, LatestReleaseSummary | null>;
+  };
+
+  if (payload?.releases && typeof payload.releases === 'object') {
+    for (const [key, release] of Object.entries(payload.releases)) {
+      const normalizedKey = key.toLowerCase();
+      primeCachedLatestRelease(normalizedKey, release ?? null);
+      result[normalizedKey] = release ?? null;
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Determines whether a repository has published a newer release since the
+ * user's last visit to its details page.
+ */
+export function hasNewReleaseSinceVisit(
+  visit: RepoVisitRecord | undefined,
+  latestRelease: LatestReleaseSummary | null | undefined
+): boolean {
+  if (!visit || !latestRelease) return false;
+  if (!latestRelease.tagName || !latestRelease.publishedAt) return false;
+
+  // If the user already saw this exact release tag on their last visit, it is not new.
+  if (
+    visit.lastSeenReleaseTag &&
+    visit.lastSeenReleaseTag.toLowerCase() === latestRelease.tagName.toLowerCase()
+  ) {
+    return false;
+  }
+
+  const releaseMs = Date.parse(latestRelease.publishedAt);
+  const visitedMs = Date.parse(visit.lastVisitedAt);
+  if (!Number.isFinite(releaseMs) || !Number.isFinite(visitedMs)) {
+    return false;
+  }
+
+  // Must be published strictly after the user's last visit to the details page.
+  return releaseMs > visitedMs;
+}
+

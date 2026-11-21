@@ -5,11 +5,15 @@ export type StoreCategory =
   | 'AI & Local ML'
   | 'Creative & Media'
   | 'CLI & Systems'
-  | 'Self-Hosted';
+  | 'Self-Hosted'
+  | 'Web & UI Frameworks'
+  | 'Databases & Backend'
+  | 'Security & Privacy'
+  | 'DevOps & Cloud';
 
 export type PlatformId = 'all' | 'macos' | 'windows' | 'linux' | 'android' | 'web';
 
-export type SortOption = 'featured' | 'stars' | 'updated';
+export type SortOption = 'featured' | 'stars' | 'updated' | 'name';
 
 export interface StoreApp {
   id: string;
@@ -167,6 +171,32 @@ export interface GitHubStarGrowthResponse {
   points: StarGrowthPoint[];
 }
 
+export interface StarHistoryPoint {
+  date: string;
+  timestamp: number;
+  label: string;
+  stars: number;
+  delta: number;
+  isLiveTotal?: boolean;
+}
+
+export interface GitHubStarHistoryResponse {
+  owner: string;
+  repo: string;
+  createdAt: string;
+  totalStars: number;
+  sampledPages: number;
+  cappedAt40k: boolean;
+  source?: 'ossinsight' | 'github-stargazers';
+  avgStarsPerMonth: number;
+  peakInterval: {
+    fromLabel: string;
+    toLabel: string;
+    delta: number;
+  } | null;
+  points: StarHistoryPoint[];
+}
+
 export type CollectionColor = 'blue' | 'emerald' | 'amber' | 'violet' | 'rose' | 'slate';
 
 export interface LibraryCollection {
@@ -263,3 +293,19 @@ export interface GitHubTrendingResponse {
   fetchedAt: string;
   items: TrendingRepoItem[];
 }
+
+export interface RepoVisitRecord {
+  fullName: string;
+  lastVisitedAt: string;
+  lastSeenReleaseTag?: string | null;
+  lastSeenReleasePublishedAt?: string | null;
+}
+
+export interface LatestReleaseSummary {
+  tagName: string;
+  name: string;
+  publishedAt: string;
+  htmlUrl: string;
+  prerelease: boolean;
+}
+

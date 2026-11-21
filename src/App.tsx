@@ -1,16 +1,15 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpRight,
   Download,
-  GitCompareArrows,
   SlidersHorizontal,
 } from 'lucide-react';
 import {
   CURATED_APPS,
   HERO_SHOWCASE_IMAGE,
-  STORE_CATEGORIES,
 } from './data/curatedApps';
 import {
+  fetchLatestReleasesBatch,
   formatCompactNumber,
   getSourceZipUrl,
   mapGitHubRepoToStoreApp,
@@ -19,13 +18,12 @@ import {
 } from './lib/githubApi';
 import type {
   CollectionColor,
+  LatestReleaseSummary,
   LibraryCollection,
   LibraryItem,
-  PlatformId,
+  RepoVisitRecord,
   SearchFilterOptions,
-  SortOption,
   StoreApp,
-  StoreCategory,
   TopicHub,
 } from './types/store';
 import Header from './components/Header';
@@ -37,6 +35,10 @@ import AuthModal from './components/AuthModal';
 import TopRankingsSection from './components/TopRankingsSection';
 import TrendingReposSection from './components/TrendingReposSection';
 import TopicHubsStrip from './components/TopicHubsStrip';
+import CuratedCatalogSection, {
+  INITIAL_CURATED_CATALOG_STATE,
+  type CuratedCatalogState,
+} from './components/CuratedCatalogSection';
 import AdvancedSearchFilters, {
   countActiveSearchFilters,
   EMPTY_SEARCH_FILTERS,
@@ -65,7 +67,9 @@ import {
 const LIBRARY_STORAGE_KEY = 'gitshelf_library_v1';
 const COLLECTIONS_STORAGE_KEY = 'gitshelf_collections_v1';
 const SEARCH_HISTORY_STORAGE_KEY = 'gitistore_search_history_v1';
+const REPO_VISITS_STORAGE_KEY = 'gitistore_repo_visits_v1';
 const MAX_SEARCH_HISTORY = 12;
+const MAX_REPO_VISITS = 60;
 
 function loadLibrary(): LibraryItem[] {
   try {
@@ -103,6 +107,36 @@ function loadSearchHistory(): string[] {
   }
 }
 
+function loadRepoVisits(): Record<string, RepoVisitRecord> {
+  try {
+    const raw = localStorage.getItem(REPO_VISITS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const result: Record<string, RepoVisitRecord> = {};
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!value || typeof value !== 'object') continue;
+      const rec = value as Partial<RepoVisitRecord>;
+      if (typeof rec.fullName !== 'string' || typeof rec.lastVisitedAt !== 'string') continue;
+      const normalizedKey = key.trim().toLowerCase();
+      if (!normalizedKey.includes('/')) continue;
+      result[normalizedKey] = {
+        fullName: rec.fullName,
+        lastVisitedAt: rec.lastVisitedAt,
+        lastSeenReleaseTag:
+          typeof rec.lastSeenReleaseTag === 'string' ? rec.lastSeenReleaseTag : null,
+        lastSeenReleasePublishedAt:
+          typeof rec.lastSeenReleasePublishedAt === 'string'
+            ? rec.lastSeenReleasePublishedAt
+            : null,
+      };
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
 export default function App() {
   // Navigation & Selected Repo State
   const [selectedRepo, setSelectedRepo] = useState<{
@@ -111,14 +145,18 @@ export default function App() {
     initialApp?: StoreApp | null;
   } | null>(null);
 
-  // Storefront Filter State
-  const [category, setCategory] = useState<StoreCategory>('All Apps');
-  const [platform, setPlatform] = useState<PlatformId>('all');
-  const [sortBy, setSortBy] = useState<SortOption>('featured');
+  // Storefront Curated Catalog Filter & Pagination State
+  const [catalogState, setCatalogState] = useState<CuratedCatalogState>(
+    INITIAL_CURATED_CATALOG_STATE
+  );
 
   // Live GitHub Search, Advanced Filters & Topic Hubs State
   const [searchInput, setSearchInput] = useState('');
   const [searchHistory, setSearchHistory] = useState<string[]>(loadSearchHistory);
+  const [repoVisits, setRepoVisits] = useState<Record<string, RepoVisitRecord>>(loadRepoVisits);
+  const [latestReleases, setLatestReleases] = useState<
+    Record<string, LatestReleaseSummary | null>
+  >({});
   const [activeSearchQuery, setActiveSearchQuery] = useState('');
   const [searchFilters, setSearchFilters] = useState<SearchFilterOptions>(EMPTY_SEARCH_FILTERS);
   const [heroFiltersOpen, setHeroFiltersOpen] = useState(false);
@@ -190,6 +228,116 @@ export default function App() {
       // Storage quota or restricted iframe
     }
   }, [searchHistory]);
+
+  // Persist repository detail-page visit records to localStorage
+  useEffect(() => {
+    try {
+      localStorage.setItem(REPO_VISITS_STORAGE_KEY, JSON.stringify(repoVisits));
+    } catch {
+      // Storage quota or restricted iframe
+    }
+  }, [repoVisits]);
+
+  const recordRepoVisit = useCallback(
+    (fullName: string, latestRelease?: LatestReleaseSummary | null) => {
+      const normalizedKey = fullName.trim().toLowerCase();
+      if (!normalizedKey.includes('/')) return;
+      const nowIso = new Date().toISOString();
+
+      setRepoVisits((prev) => {
+        const existing = prev[normalizedKey];
+        const nextRecord: RepoVisitRecord = {
+          fullName: fullName.trim(),
+          lastVisitedAt: nowIso,
+          lastSeenReleaseTag:
+            latestRelease !== undefined
+              ? latestRelease?.tagName ?? null
+              : existing?.lastSeenReleaseTag ?? null,
+          lastSeenReleasePublishedAt:
+            latestRelease !== undefined
+              ? latestRelease?.publishedAt ?? null
+              : existing?.lastSeenReleasePublishedAt ?? null,
+        };
+
+        const merged: Record<string, RepoVisitRecord> = {
+          ...prev,
+          [normalizedKey]: nextRecord,
+        };
+
+        const entries = Object.entries(merged);
+        if (entries.length <= MAX_REPO_VISITS) {
+          return merged;
+        }
+        // Keep the most recently visited repositories
+        entries.sort(
+          (a, b) => Date.parse(b[1].lastVisitedAt) - Date.parse(a[1].lastVisitedAt)
+        );
+        return Object.fromEntries(entries.slice(0, MAX_REPO_VISITS));
+      });
+
+      if (latestRelease !== undefined) {
+        setLatestReleases((prev) => ({
+          ...prev,
+          [normalizedKey]: latestRelease,
+        }));
+      }
+    },
+    []
+  );
+
+  const checkRepoReleases = useCallback(async (slugs: string[], signal?: AbortSignal) => {
+    if (slugs.length === 0) return;
+    try {
+      const batch = await fetchLatestReleasesBatch(slugs, signal);
+      if (signal?.aborted) return;
+      if (Object.keys(batch).length > 0) {
+        setLatestReleases((prev) => ({ ...prev, ...batch }));
+      }
+    } catch {
+      // Ignore abort or transient network errors; indicator simply remains off
+    }
+  }, []);
+
+  // Automatically check latest releases for visited repos referenced in recent search history
+  useEffect(() => {
+    const shortNameIndex = new Map<string, string | null>();
+    for (const key of Object.keys(repoVisits)) {
+      const slashIdx = key.indexOf('/');
+      if (slashIdx <= 0) continue;
+      const shortName = key.slice(slashIdx + 1).toLowerCase();
+      if (!shortName) continue;
+      if (shortNameIndex.has(shortName)) {
+        shortNameIndex.set(shortName, null);
+      } else {
+        shortNameIndex.set(shortName, key);
+      }
+    }
+
+    const reposToCheck: string[] = [];
+    const seen = new Set<string>();
+    for (const term of searchHistory) {
+      const parsed = parseRepoInput(term);
+      let key: string | null = null;
+      if (parsed) {
+        const candidate = `${parsed.owner.toLowerCase()}/${parsed.repo.toLowerCase()}`;
+        if (repoVisits[candidate]) key = candidate;
+      } else {
+        const normalized = term.trim().toLowerCase();
+        if (normalized && !normalized.includes(' ')) {
+          key = shortNameIndex.get(normalized) ?? null;
+        }
+      }
+      if (key && !seen.has(key)) {
+        seen.add(key);
+        reposToCheck.push(repoVisits[key]?.fullName ?? key);
+      }
+    }
+
+    if (reposToCheck.length === 0) return;
+    const controller = new AbortController();
+    void checkRepoReleases(reposToCheck, controller.signal);
+    return () => controller.abort();
+  }, [searchHistory, repoVisits, checkRepoReleases]);
 
   const recordSearchHistory = (term: string) => {
     const clean = term.trim();
@@ -539,6 +687,7 @@ export default function App() {
           a.repo.toLowerCase() === repo.toLowerCase()
       ) ??
       null;
+    recordRepoVisit(`${owner}/${repo}`);
     setSelectedRepo({ owner, repo, initialApp: matched });
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -699,26 +848,6 @@ export default function App() {
     }
   };
 
-  // Filtered & sorted curated apps
-  const filteredCuratedApps = useMemo(() => {
-    const filtered = CURATED_APPS.filter((app) => {
-      const matchesCat = category === 'All Apps' || app.category === category;
-      const matchesPlatform =
-        platform === 'all' || app.platforms.includes(platform);
-      return matchesCat && matchesPlatform;
-    });
-
-    return [...filtered].sort((a, b) => {
-      if (sortBy === 'stars') return b.stars - a.stars;
-      if (sortBy === 'updated') {
-        return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
-      }
-      // featured
-      const featDelta = Number(Boolean(b.featured)) - Number(Boolean(a.featured));
-      return featDelta !== 0 ? featDelta : b.stars - a.stars;
-    });
-  }, [category, platform, sortBy]);
-
   // Spotlight app for Hero right column
   const spotlightApp = CURATED_APPS[0];
 
@@ -759,6 +888,7 @@ export default function App() {
             onUpdateItemCuration={handleUpdateItemCuration}
             onToggleCompare={handleToggleCompare}
             onOpenCompare={() => setCompareModalOpen(true)}
+            onReleaseSnapshot={recordRepoVisit}
           />
         ) : (
           <>
@@ -790,6 +920,9 @@ export default function App() {
                         onRemoveHistoryItem={handleRemoveSearchHistoryItem}
                         onClearHistory={handleClearSearchHistory}
                         curatedApps={CURATED_APPS}
+                        repoVisits={repoVisits}
+                        latestReleases={latestReleases}
+                        onCheckRepoReleases={checkRepoReleases}
                       />
 
                       {/* Quick-search links + Advanced Filters drawer toggle */}
@@ -1157,122 +1290,21 @@ export default function App() {
                   )}
                 </>
               ) : (
-                <>
-                  {/* Curated Catalog Heading + Category / Platform / Sort Controls */}
-                  <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
-                    <div>
-                      <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#111318] dark:text-slate-100">
-                        Curated Open-Source Apps
-                      </h2>
-                      <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-                        Verified flagship repositories with live release assets, READMEs, and source inspection.
-                      </p>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-3">
-                      <select
-                        aria-label="Filter by operating system"
-                        value={platform}
-                        onChange={(e) => setPlatform(e.target.value as PlatformId)}
-                        className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] text-slate-700 dark:text-slate-200 focus:border-[#1D4ED8] dark:focus:border-[#60A5FA] focus:outline-none cursor-pointer"
-                      >
-                        <option value="all">All Platforms</option>
-                        <option value="macos">macOS</option>
-                        <option value="windows">Windows</option>
-                        <option value="linux">Linux</option>
-                        <option value="android">Android</option>
-                        <option value="web">Web</option>
-                      </select>
-
-                      <select
-                        aria-label="Sort catalog"
-                        value={sortBy}
-                        onChange={(e) => setSortBy(e.target.value as SortOption)}
-                        className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] text-slate-700 dark:text-slate-200 focus:border-[#1D4ED8] dark:focus:border-[#60A5FA] focus:outline-none cursor-pointer"
-                      >
-                        <option value="featured">Sort: Featured</option>
-                        <option value="stars">Sort: Most Stars</option>
-                        <option value="updated">Sort: Recently Updated</option>
-                      </select>
-
-                      <button
-                        type="button"
-                        onClick={() => setCompareModalOpen(true)}
-                        className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
-                          compareList.length > 0
-                            ? 'border-[#1D4ED8]/35 bg-[#1D4ED8]/8 text-[#1D4ED8] dark:border-[#60A5FA]/40 dark:bg-[#3B82F6]/15 dark:text-[#60A5FA]'
-                            : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] text-slate-700 dark:text-slate-200 hover:border-[#1D4ED8] dark:hover:border-[#60A5FA] hover:text-[#1D4ED8] dark:hover:text-[#60A5FA]'
-                        }`}
-                      >
-                        <GitCompareArrows className="w-3.5 h-3.5" />
-                        <span>
-                          {compareList.length > 0
-                            ? `Compare (${compareList.length}/2)`
-                            : 'Compare Repos'}
-                        </span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Interactive Category Tabs */}
-                  <div
-                    role="tablist"
-                    aria-label="App categories"
-                    className="mt-6 flex items-center gap-1 p-1 bg-[#ECEFF4] dark:bg-[#191F2C] rounded-lg overflow-x-auto"
-                  >
-                    {STORE_CATEGORIES.map((cat) => (
-                      <button
-                        key={cat}
-                        type="button"
-                        role="tab"
-                        aria-selected={category === cat}
-                        onClick={() => setCategory(cat)}
-                        className={`px-3.5 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                          category === cat
-                            ? 'bg-white dark:bg-[#242C3D] text-[#111318] dark:text-slate-100 shadow-xs'
-                            : 'text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100'
-                        }`}
-                      >
-                        {cat}
-                      </button>
-                    ))}
-                  </div>
-
-                  {/* 3-Column Uniform Product Grid */}
-                  {filteredCuratedApps.length === 0 ? (
-                    <div className="mt-8 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] p-12 text-center">
-                      <p className="font-display text-base font-semibold text-[#111318] dark:text-slate-100">
-                        No apps match the selected filters
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCategory('All Apps');
-                          setPlatform('all');
-                        }}
-                        className="mt-4 px-4 py-2 text-xs font-medium rounded-lg bg-[#111318] hover:bg-[#1D4ED8] dark:bg-slate-100 dark:text-[#0B0E14] dark:hover:bg-[#3B82F6] dark:hover:text-white text-white transition-colors cursor-pointer"
-                      >
-                        Reset Filters
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="mt-8 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                      {filteredCuratedApps.map((app) => (
-                        <AppCard
-                          key={app.id}
-                          app={app}
-                          isSaved={savedSet.has(app.id)}
-                          isCompared={comparedSet.has(app.id)}
-                          onSelect={(selected) =>
-                            openRepository(selected.owner, selected.repo, selected)
-                          }
-                          onToggleSave={handleToggleSave}
-                          onToggleCompare={handleToggleCompare}
-                        />
-                      ))}
-                    </div>
-                  )}
-                </>
+                <CuratedCatalogSection
+                  apps={CURATED_APPS}
+                  state={catalogState}
+                  onChangeState={setCatalogState}
+                  savedSet={savedSet}
+                  comparedSet={comparedSet}
+                  compareCount={compareList.length}
+                  onSelectApp={(selected) =>
+                    openRepository(selected.owner, selected.repo, selected)
+                  }
+                  onToggleSave={handleToggleSave}
+                  onToggleCompare={handleToggleCompare}
+                  onOpenCompare={() => setCompareModalOpen(true)}
+                  onSearchLiveGitHub={handleExecuteSearch}
+                />
               )}
               </div>
             </section>

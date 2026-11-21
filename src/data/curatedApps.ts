@@ -1,4 +1,5 @@
 import type { StoreApp, StoreCategory } from '../types/store';
+import { buildExtendedCuratedApps } from './curatedCatalogExtended';
 
 export const HERO_SHOWCASE_IMAGE =
   '/src/assets/images/hero_storefront_showcase_1795208095338.jpg';
@@ -10,6 +11,10 @@ export const CATEGORY_COVERS: Record<Exclude<StoreCategory, 'All Apps'>, string>
   'Creative & Media': '/src/assets/images/cat_creative_media_1795208093769.jpg',
   'CLI & Systems': '/src/assets/images/cat_systems_cli_1795208093980.jpg',
   'Self-Hosted': '/src/assets/images/cat_systems_cli_1795208093980.jpg',
+  'Web & UI Frameworks': '/src/assets/images/cat_web_frameworks_1795296309447.jpg',
+  'Databases & Backend': '/src/assets/images/cat_databases_backend_1795296310448.jpg',
+  'Security & Privacy': '/src/assets/images/cat_security_privacy_1795296314048.jpg',
+  'DevOps & Cloud': '/src/assets/images/cat_devops_cloud_1795296308868.jpg',
 };
 
 export const STORE_CATEGORIES: StoreCategory[] = [
@@ -20,9 +25,13 @@ export const STORE_CATEGORIES: StoreCategory[] = [
   'Creative & Media',
   'CLI & Systems',
   'Self-Hosted',
+  'Web & UI Frameworks',
+  'Databases & Backend',
+  'Security & Privacy',
+  'DevOps & Cloud',
 ];
 
-export const CURATED_APPS: StoreApp[] = [
+const CORE_CURATED_APPS: StoreApp[] = [
   {
     id: 'zed-industries/zed',
     owner: 'zed-industries',
@@ -337,6 +346,11 @@ export const CURATED_APPS: StoreApp[] = [
     },
     coverImage: CATEGORY_COVERS['Self-Hosted'],
   },
+];
+
+export const CURATED_APPS: StoreApp[] = [
+  ...CORE_CURATED_APPS,
+  ...buildExtendedCuratedApps(CATEGORY_COVERS),
 ];
 
 export const QUICK_LOOKUP_EXAMPLES = [

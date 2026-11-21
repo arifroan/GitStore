@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Bookmark,
@@ -27,6 +27,8 @@ import type {
   GitHubReleaseAsset,
   GitHubRepoResponse,
   GitHubStarGrowthResponse,
+  GitHubStarHistoryResponse,
+  LatestReleaseSummary,
   LibraryCollection,
   LibraryItem,
   StoreApp,
@@ -42,6 +44,7 @@ import {
   fetchGitHubReleases,
   fetchGitHubRepo,
   fetchGitHubStarGrowth,
+  fetchGitHubStarHistory,
   formatBytes,
   formatCompactNumber,
   formatFullDateTime,
@@ -50,11 +53,13 @@ import {
   getSourceTarUrl,
   getSourceZipUrl,
   groupAssetsByPlatform,
+  primeCachedLatestRelease,
   toSafeExternalUrl,
   type AssetPlatform,
 } from '../lib/githubApi';
 import SafeMarkdown from './SafeMarkdown';
 import StarGrowthSparkline from './StarGrowthSparkline';
+import StarHistoryChart from './StarHistoryChart';
 import AiRepoBriefPanel from './AiRepoBriefPanel';
 
 interface RepoDetailViewProps {
@@ -75,6 +80,7 @@ interface RepoDetailViewProps {
   ) => void;
   onToggleCompare?: (app: StoreApp) => void;
   onOpenCompare?: () => void;
+  onReleaseSnapshot?: (fullName: string, latest: LatestReleaseSummary | null) => void;
 }
 
 type DetailTab = 'overview' | 'releases' | 'files' | 'details';
@@ -131,6 +137,7 @@ export default function RepoDetailView({
   onUpdateItemCuration,
   onToggleCompare,
   onOpenCompare,
+  onReleaseSnapshot,
 }: RepoDetailViewProps) {
   const [activeTab, setActiveTab] = useState<DetailTab>('overview');
   const [repoData, setRepoData] = useState<GitHubRepoResponse | null>(null);
@@ -142,6 +149,9 @@ export default function RepoDetailView({
   const [starGrowth, setStarGrowth] = useState<GitHubStarGrowthResponse | null>(null);
   const [starGrowthLoading, setStarGrowthLoading] = useState(true);
   const [starGrowthError, setStarGrowthError] = useState<string | null>(null);
+  const [starHistory, setStarHistory] = useState<GitHubStarHistoryResponse | null>(null);
+  const [starHistoryLoading, setStarHistoryLoading] = useState(true);
+  const [starHistoryError, setStarHistoryError] = useState<string | null>(null);
   const [showLicenseText, setShowLicenseText] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -177,6 +187,9 @@ export default function RepoDetailView({
     setStarGrowth(null);
     setStarGrowthLoading(true);
     setStarGrowthError(null);
+    setStarHistory(null);
+    setStarHistoryLoading(true);
+    setStarHistoryError(null);
     setShowLicenseText(false);
     setInstallMethod(initialApp?.installHint ? 'hint' : 'git');
 
@@ -203,6 +216,20 @@ export default function RepoDetailView({
         if (releasesRes.status === 'fulfilled' && Array.isArray(releasesRes.value)) {
           const published = releasesRes.value.filter((r) => !r.draft);
           setReleases(published);
+          const primaryRelease = published.find((r) => !r.prerelease) ?? published[0] ?? null;
+          const summary: LatestReleaseSummary | null =
+            primaryRelease && primaryRelease.tag_name && primaryRelease.published_at
+              ? {
+                  tagName: primaryRelease.tag_name,
+                  name: primaryRelease.name || primaryRelease.tag_name,
+                  publishedAt: primaryRelease.published_at,
+                  htmlUrl: primaryRelease.html_url || '',
+                  prerelease: Boolean(primaryRelease.prerelease),
+                }
+              : null;
+          const slug = `${owner}/${repo}`;
+          primeCachedLatestRelease(slug, summary);
+          onReleaseSnapshot?.(slug, summary);
         } else {
           setReleases([]);
         }
@@ -254,12 +281,47 @@ export default function RepoDetailView({
       }
     }
 
+    async function loadStarHistory() {
+      try {
+        const historyData = await fetchGitHubStarHistory(owner, repo);
+        if (!cancelled) {
+          setStarHistory(historyData);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setStarHistoryError(
+            err instanceof Error ? err.message : 'Unable to load lifetime star history.'
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setStarHistoryLoading(false);
+        }
+      }
+    }
+
     loadAll();
     loadStarGrowth();
+    loadStarHistory();
     return () => {
       cancelled = true;
     };
   }, [owner, repo, initialApp]);
+
+  const handleRetryStarHistory = useCallback(async () => {
+    setStarHistoryLoading(true);
+    setStarHistoryError(null);
+    try {
+      const historyData = await fetchGitHubStarHistory(owner, repo, true);
+      setStarHistory(historyData);
+    } catch (err) {
+      setStarHistoryError(
+        err instanceof Error ? err.message : 'Unable to load lifetime star history.'
+      );
+    } finally {
+      setStarHistoryLoading(false);
+    }
+  }, [owner, repo]);
 
   // Latest release and grouped binary assets
   const latestRelease = useMemo(() => {
@@ -707,6 +769,19 @@ export default function RepoDetailView({
                     onToggleCompare={onToggleCompare}
                   />
 
+                  <StarHistoryChart
+                    owner={owner}
+                    repo={repo}
+                    history={starHistory}
+                    historyLoading={starHistoryLoading}
+                    historyError={starHistoryError}
+                    onRetryHistory={handleRetryStarHistory}
+                    recentGrowth={starGrowth}
+                    recentLoading={starGrowthLoading}
+                    recentError={starGrowthError}
+                    defaultRange="all"
+                  />
+
                   <div className="bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 p-6 sm:p-8">
                     {loading ? (
                       <div className="space-y-4 animate-pulse">
@@ -1037,12 +1112,19 @@ export default function RepoDetailView({
 
               {activeTab === 'details' && (
                 <div className="bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 p-6 sm:p-8 space-y-8">
-                  {/* 30-Day Stargazing Growth Chart */}
-                  <StarGrowthSparkline
-                    data={starGrowth}
-                    loading={starGrowthLoading}
-                    error={starGrowthError}
-                    variant="expanded"
+                  {/* Lifetime & 30-Day Star History Chart */}
+                  <StarHistoryChart
+                    owner={owner}
+                    repo={repo}
+                    history={starHistory}
+                    historyLoading={starHistoryLoading}
+                    historyError={starHistoryError}
+                    onRetryHistory={handleRetryStarHistory}
+                    recentGrowth={starGrowth}
+                    recentLoading={starGrowthLoading}
+                    recentError={starGrowthError}
+                    defaultRange="30d"
+                    embedded
                   />
 
                   {/* Latest Commit Activity */}
