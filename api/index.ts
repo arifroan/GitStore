@@ -72,7 +72,7 @@ async function fetchGitHubJson(apiPath: string): Promise<{ status: number; data:
 
   const baseHeaders: Record<string, string> = {
     Accept: 'application/vnd.github+json',
-    'User-Agent': 'GitShelf-Webstore/1.0',
+    'User-Agent': 'GitiStore-GitiHub/1.0',
     'X-GitHub-Api-Version': '2022-11-28',
   };
 
@@ -134,6 +134,35 @@ apiRouter.get('/github/search', async (req: Request, res: Response) => {
     params.set('sort', sort);
     params.set('order', 'desc');
   }
+
+  const result = await fetchGitHubJson(`/search/repositories?${params.toString()}`);
+  res.status(result.status).json(result.data);
+});
+
+apiRouter.get('/github/rankings', async (req: Request, res: Response) => {
+  const rawType = typeof req.query.type === 'string' ? req.query.type.toLowerCase() : 'starred';
+  if (rawType !== 'starred' && rawType !== 'popular') {
+    res.status(400).json({ error: 'Ranking type must be "starred" or "popular".' });
+    return;
+  }
+
+  const params = new URLSearchParams(
+    rawType === 'starred'
+      ? {
+          q: 'stars:>10000',
+          sort: 'stars',
+          order: 'desc',
+          per_page: '100',
+          page: '1',
+        }
+      : {
+          q: 'forks:>5000',
+          sort: 'forks',
+          order: 'desc',
+          per_page: '100',
+          page: '1',
+        }
+  );
 
   const result = await fetchGitHubJson(`/search/repositories?${params.toString()}`);
   res.status(result.status).json(result.data);
@@ -208,6 +237,116 @@ apiRouter.get('/github/repo/:owner/:repo/languages', async (req: Request, res: R
     `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/languages`
   );
   res.status(result.status).json(result.data);
+});
+
+const MAX_LICENSE_PREVIEW_BYTES = 16 * 1024;
+
+apiRouter.get('/github/repo/:owner/:repo/commits/latest', async (req: Request, res: Response) => {
+  const { owner, repo } = req.params;
+  if (!isValidSegment(owner) || !isValidSegment(repo)) {
+    res.status(400).json({ error: 'Invalid repository owner or name.' });
+    return;
+  }
+
+  const result = await fetchGitHubJson(
+    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits?per_page=1`
+  );
+
+  if (result.status !== 200 || !Array.isArray(result.data)) {
+    res.status(result.status).json(result.data);
+    return;
+  }
+
+  const first = result.data[0] as
+    | {
+        sha?: string;
+        html_url?: string;
+        commit?: {
+          message?: string;
+          author?: { name?: string; date?: string };
+          committer?: { name?: string; date?: string };
+        };
+        author?: { login?: string; avatar_url?: string } | null;
+      }
+    | undefined;
+
+  if (!first || !first.sha) {
+    res.json({ commit: null });
+    return;
+  }
+
+  const fullMessage = (first.commit?.message || '').trim();
+  const subjectLine = fullMessage.split('\n')[0]?.trim() || 'Commit';
+  const timestamp = first.commit?.committer?.date || first.commit?.author?.date || null;
+
+  res.json({
+    commit: {
+      sha: first.sha,
+      shortSha: first.sha.slice(0, 7),
+      message: subjectLine,
+      fullMessage: fullMessage.slice(0, 500),
+      timestamp,
+      authorName: first.commit?.author?.name || first.author?.login || 'Unknown author',
+      authorLogin: first.author?.login || null,
+      authorAvatarUrl: first.author?.avatar_url || null,
+      htmlUrl: first.html_url || '',
+    },
+  });
+});
+
+apiRouter.get('/github/repo/:owner/:repo/license', async (req: Request, res: Response) => {
+  const { owner, repo } = req.params;
+  if (!isValidSegment(owner) || !isValidSegment(repo)) {
+    res.status(400).json({ error: 'Invalid repository owner or name.' });
+    return;
+  }
+
+  const result = await fetchGitHubJson(
+    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/license`
+  );
+
+  if (result.status !== 200 || !result.data || typeof result.data !== 'object') {
+    res.status(result.status).json(result.data);
+    return;
+  }
+
+  const payload = result.data as {
+    name?: string;
+    path?: string;
+    html_url?: string;
+    content?: string;
+    encoding?: string;
+    size?: number;
+    license?: {
+      key?: string;
+      name?: string;
+      spdx_id?: string | null;
+      url?: string | null;
+    } | null;
+  };
+
+  let decoded = '';
+  let truncated = false;
+  if (payload.content && payload.encoding === 'base64') {
+    const buf = Buffer.from(payload.content.replace(/\n/g, ''), 'base64');
+    if (buf.length > MAX_LICENSE_PREVIEW_BYTES) {
+      decoded = buf.subarray(0, MAX_LICENSE_PREVIEW_BYTES).toString('utf-8');
+      truncated = true;
+    } else {
+      decoded = buf.toString('utf-8');
+    }
+  }
+
+  res.json({
+    fileName: payload.name ?? 'LICENSE',
+    path: payload.path ?? 'LICENSE',
+    htmlUrl: payload.html_url ?? '',
+    key: payload.license?.key ?? '',
+    name: payload.license?.name ?? 'Custom License',
+    spdxId: payload.license?.spdx_id ?? null,
+    content: decoded,
+    truncated,
+  });
 });
 
 apiRouter.get('/github/repo/:owner/:repo/contents', async (req: Request, res: Response) => {

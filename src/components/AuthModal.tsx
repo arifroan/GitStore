@@ -54,25 +54,25 @@ export default function AuthModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/35 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/45 dark:bg-black/65 backdrop-blur-[2px]"
       role="dialog"
       aria-modal="true"
       aria-labelledby="auth-modal-title"
       onClick={handleClose}
     >
       <div
-        className="w-full max-w-md bg-white rounded-xl border border-slate-200 p-6"
+        className="w-full max-w-md bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 p-6"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-4">
           <div>
             <h2
               id="auth-modal-title"
-              className="font-display text-xl font-semibold text-[#111318]"
+              className="font-display text-xl font-semibold text-[#111318] dark:text-slate-100"
             >
               Sign in to sync your library
             </h2>
-            <p className="mt-1 text-sm text-slate-600 leading-relaxed">
+            <p className="mt-1 text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
               Connect your GitHub account to personalize your library with your GitHub username and keep saved repositories synced across devices.
             </p>
           </div>
@@ -80,15 +80,15 @@ export default function AuthModal({
             type="button"
             onClick={handleClose}
             aria-label="Close sign in dialog"
-            className="w-9 h-9 inline-flex items-center justify-center rounded-lg text-slate-500 hover:text-[#111318] hover:bg-slate-100 transition-colors shrink-0 cursor-pointer"
+            className="w-9 h-9 inline-flex items-center justify-center rounded-lg text-slate-500 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {localItemCount > 0 && (
-          <div className="mt-4 rounded-lg border border-slate-200 bg-[#F8F9FB] px-3.5 py-2.5 text-xs text-slate-600">
-            Your <span className="font-mono font-medium text-[#111318] tabular-nums">{localItemCount}</span> locally saved{' '}
+          <div className="mt-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-[#F8F9FB] dark:bg-[#0E121B] px-3.5 py-2.5 text-xs text-slate-600 dark:text-slate-400">
+            Your <span className="font-mono font-medium text-[#111318] dark:text-slate-100 tabular-nums">{localItemCount}</span> locally saved{' '}
             {localItemCount === 1 ? 'repository' : 'repositories'} will automatically merge into your cloud library after sign-in.
           </div>
         )}
@@ -98,7 +98,7 @@ export default function AuthModal({
             type="button"
             disabled={authLoading}
             onClick={handleGitHub}
-            className="w-full py-2.5 px-4 rounded-lg bg-[#111318] hover:bg-[#1D4ED8] disabled:opacity-60 text-white text-sm font-medium inline-flex items-center justify-center gap-2.5 transition-colors whitespace-nowrap cursor-pointer"
+            className="w-full py-2.5 px-4 rounded-lg bg-[#111318] hover:bg-[#1D4ED8] dark:bg-slate-100 dark:text-[#0B0E14] dark:hover:bg-[#3B82F6] dark:hover:text-white disabled:opacity-60 text-white text-sm font-medium inline-flex items-center justify-center gap-2.5 transition-colors whitespace-nowrap cursor-pointer"
           >
             {authLoading ? (
               <Loader2 className="w-4 h-4 animate-spin" />
@@ -118,7 +118,7 @@ export default function AuthModal({
             type="button"
             disabled={authLoading}
             onClick={handleGoogle}
-            className="w-full py-2.5 px-4 rounded-lg border border-slate-200 bg-white hover:border-slate-300 disabled:opacity-60 text-[#111318] text-sm font-medium inline-flex items-center justify-center gap-2.5 transition-colors whitespace-nowrap cursor-pointer"
+            className="w-full py-2.5 px-4 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0E121B] hover:border-slate-300 dark:hover:border-slate-600 disabled:opacity-60 text-[#111318] dark:text-slate-100 text-sm font-medium inline-flex items-center justify-center gap-2.5 transition-colors whitespace-nowrap cursor-pointer"
           >
             <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
               <path
@@ -145,27 +145,27 @@ export default function AuthModal({
         {authError && (
           <div
             role="alert"
-            className="mt-4 rounded-lg border border-red-200 bg-red-50/70 p-3.5 text-xs text-red-700 leading-relaxed"
+            className="mt-4 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/40 p-3.5 text-xs text-red-700 dark:text-red-300 leading-relaxed"
           >
             <p>{authError}</p>
             {showGitHubSetupHint && (
-              <div className="mt-2.5 pt-2.5 border-t border-red-200/70 space-y-2.5">
+              <div className="mt-2.5 pt-2.5 border-t border-red-200/70 dark:border-red-900/60 space-y-2.5">
                 <div>
-                  <p className="text-[11px] font-medium text-red-800 mb-1">
+                  <p className="text-[11px] font-medium text-red-800 dark:text-red-200 mb-1">
                     GitHub OAuth Callback URL:
                   </p>
-                  <div className="flex items-center gap-2 bg-white rounded border border-red-200 px-2.5 py-1.5">
-                    <code className="flex-1 font-mono text-[11px] text-[#111318] truncate">
+                  <div className="flex items-center gap-2 bg-white dark:bg-[#0B0E14] rounded border border-red-200 dark:border-red-900/60 px-2.5 py-1.5">
+                    <code className="flex-1 font-mono text-[11px] text-[#111318] dark:text-slate-100 truncate">
                       {FIREBASE_AUTH_CALLBACK_URL}
                     </code>
                     <button
                       type="button"
                       onClick={handleCopyCallback}
-                      className="text-slate-600 hover:text-[#111318] shrink-0 cursor-pointer"
+                      className="text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100 shrink-0 cursor-pointer"
                       aria-label="Copy callback URL"
                     >
                       {copiedCallback ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-700" />
+                        <Check className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
                       ) : (
                         <Copy className="w-3.5 h-3.5" />
                       )}
@@ -177,7 +177,7 @@ export default function AuthModal({
                     href="https://github.com/settings/developers"
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="text-red-800 underline underline-offset-2 hover:text-red-950"
+                    className="text-red-800 dark:text-red-200 underline underline-offset-2 hover:text-red-950 dark:hover:text-white"
                   >
                     1. Create GitHub OAuth App
                   </a>
@@ -186,7 +186,7 @@ export default function AuthModal({
                     href={`https://console.firebase.google.com/project/${encodeURIComponent(FIREBASE_PROJECT_ID)}/authentication/providers`}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="text-red-800 underline underline-offset-2 hover:text-red-950"
+                    className="text-red-800 dark:text-red-200 underline underline-offset-2 hover:text-red-950 dark:hover:text-white"
                   >
                     2. Enable in Firebase Console
                   </a>

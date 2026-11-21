@@ -2,6 +2,8 @@ import { CATEGORY_COVERS } from '../data/curatedApps';
 import type {
   GitHubContentEntry,
   GitHubFilePreview,
+  GitHubLatestCommit,
+  GitHubLicenseDetails,
   GitHubRelease,
   GitHubReleaseAsset,
   GitHubRepoResponse,
@@ -106,15 +108,45 @@ export function formatRelativeDate(iso: string | null | undefined): string {
   if (!iso) return 'Unknown';
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return 'Unknown';
-  const diffMs = Date.now() - date.getTime();
-  const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
-  if (diffDays <= 0) return 'Today';
+  const diffMs = Math.max(0, Date.now() - date.getTime());
+  const diffMinutes = Math.floor(diffMs / (1000 * 60));
+  if (diffMinutes < 1) return 'Just now';
+  if (diffMinutes < 60) return `${diffMinutes}m ago`;
+  const diffHours = Math.floor(diffMinutes / 60);
+  if (diffHours < 24) return `${diffHours}h ago`;
+  const diffDays = Math.floor(diffHours / 24);
   if (diffDays === 1) return 'Yesterday';
   if (diffDays < 30) return `${diffDays}d ago`;
   const diffMonths = Math.floor(diffDays / 30);
   if (diffMonths < 12) return `${diffMonths}mo ago`;
   const diffYears = Math.floor(diffMonths / 12);
   return `${diffYears}y ago`;
+}
+
+export function formatFullDateTime(iso: string | null | undefined): string {
+  if (!iso) return 'Unknown';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return 'Unknown';
+  return new Intl.DateTimeFormat('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+    timeZoneName: 'short',
+  }).format(date);
+}
+
+export function formatShortDate(iso: string | null | undefined): string {
+  if (!iso) return 'Unknown';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return 'Unknown';
+  return new Intl.DateTimeFormat('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  }).format(date);
 }
 
 export type AssetPlatform = 'macOS' | 'Windows' | 'Linux' | 'Android' | 'Source & Other';
@@ -246,11 +278,11 @@ export function buildBatchCloneScript(items: LibraryItem[]): string {
     '#!/usr/bin/env bash',
     'set -euo pipefail',
     '',
-    '# GitShelf Batch Repository Installer',
+    '# GitiStore/GitiHub Batch Repository Installer',
     `# Generated on ${new Date().toISOString().slice(0, 10)} (${items.length} repositories)`,
     '',
-    'mkdir -p gitshelf-downloads',
-    'cd gitshelf-downloads',
+    'mkdir -p gitistore-downloads',
+    'cd gitistore-downloads',
     '',
   ];
 
@@ -267,7 +299,7 @@ export function buildBatchCloneScript(items: LibraryItem[]): string {
     lines.push('');
   }
 
-  lines.push('echo "All repositories downloaded into ./gitshelf-downloads"');
+  lines.push('echo "All repositories downloaded into ./gitistore-downloads"');
   return lines.join('\n');
 }
 
@@ -296,6 +328,55 @@ export async function searchGitHubRepos(
   });
   const res = await fetch(`/api/github/search?${params.toString()}`);
   return handleApiResponse<{ total_count: number; items: GitHubRepoResponse[] }>(res);
+}
+
+const suggestClientCache = new Map<string, StoreApp[]>();
+
+export async function fetchSearchSuggestions(
+  query: string,
+  signal?: AbortSignal
+): Promise<StoreApp[]> {
+  const normalized = query.trim().toLowerCase();
+  if (normalized.length < 2) return [];
+
+  const cached = suggestClientCache.get(normalized);
+  if (cached) return cached;
+
+  const params = new URLSearchParams({
+    q: query.trim(),
+    sort: 'stars',
+    page: '1',
+    per_page: '5',
+  });
+  const res = await fetch(`/api/github/search?${params.toString()}`, { signal });
+  if (!res.ok) return [];
+  const data = (await res.json().catch(() => ({}))) as { items?: GitHubRepoResponse[] };
+  const mapped = (data.items || []).slice(0, 5).map(mapGitHubRepoToStoreApp);
+
+  if (suggestClientCache.size >= 80) {
+    const oldest = suggestClientCache.keys().next().value;
+    if (oldest) suggestClientCache.delete(oldest);
+  }
+  suggestClientCache.set(normalized, mapped);
+  return mapped;
+}
+
+export type RankingType = 'starred' | 'popular';
+
+const rankingsClientCache: Partial<Record<RankingType, StoreApp[]>> = {};
+
+export async function fetchGitHubRankings(type: RankingType): Promise<StoreApp[]> {
+  const cached = rankingsClientCache[type];
+  if (cached && cached.length > 0) {
+    return cached;
+  }
+  const res = await fetch(`/api/github/rankings?type=${encodeURIComponent(type)}`);
+  const data = await handleApiResponse<{ items?: GitHubRepoResponse[] }>(res);
+  const mapped = (data.items || []).slice(0, 100).map(mapGitHubRepoToStoreApp);
+  if (mapped.length > 0) {
+    rankingsClientCache[type] = mapped;
+  }
+  return mapped;
 }
 
 export async function fetchGitHubRepo(owner: string, repo: string): Promise<GitHubRepoResponse> {
@@ -354,4 +435,31 @@ export async function fetchGitHubFilePreview(
     `/api/github/repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/file?path=${encodeURIComponent(filePath)}`
   );
   return handleApiResponse<GitHubFilePreview>(res);
+}
+
+export async function fetchGitHubLatestCommit(
+  owner: string,
+  repo: string
+): Promise<GitHubLatestCommit | null> {
+  const res = await fetch(
+    `/api/github/repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits/latest`
+  );
+  if (res.status === 404 || res.status === 409) {
+    return null;
+  }
+  const data = await handleApiResponse<{ commit?: GitHubLatestCommit | null }>(res);
+  return data.commit ?? null;
+}
+
+export async function fetchGitHubLicense(
+  owner: string,
+  repo: string
+): Promise<GitHubLicenseDetails | null> {
+  const res = await fetch(
+    `/api/github/repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/license`
+  );
+  if (res.status === 404) {
+    return null;
+  }
+  return handleApiResponse<GitHubLicenseDetails>(res);
 }

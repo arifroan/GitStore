@@ -76,7 +76,7 @@ function renderInline(
             alt={alt}
             referrerPolicy="no-referrer"
             loading="lazy"
-            className="inline-block max-h-96 max-w-full rounded-lg border border-slate-200 my-2 align-middle"
+            className="inline-block max-h-96 max-w-full rounded-lg border border-slate-200 dark:border-slate-800 my-2 align-middle"
             onError={(e) => {
               (e.currentTarget as HTMLImageElement).style.display = 'none';
             }}
@@ -93,7 +93,7 @@ function renderInline(
             href={href}
             target="_blank"
             rel="noopener noreferrer"
-            className="text-[#1D4ED8] underline decoration-[#1D4ED8]/30 underline-offset-2 hover:decoration-[#1D4ED8] transition-colors"
+            className="text-[#1D4ED8] dark:text-[#60A5FA] underline decoration-[#1D4ED8]/30 dark:decoration-[#60A5FA]/40 underline-offset-2 hover:decoration-[#1D4ED8] dark:hover:decoration-[#60A5FA] transition-colors"
           >
             {label}
           </a>
@@ -105,14 +105,14 @@ function renderInline(
       nodes.push(
         <code
           key={key}
-          className="font-mono text-[13px] bg-slate-100 text-slate-900 px-1.5 py-0.5 rounded"
+          className="font-mono text-[13px] bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 px-1.5 py-0.5 rounded"
         >
           {match[5]}
         </code>
       );
     } else if (match[6] !== undefined) {
       nodes.push(
-        <strong key={key} className="font-semibold text-[#111318]">
+        <strong key={key} className="font-semibold text-[#111318] dark:text-slate-100">
           {stripInlineHtmlTags(match[6])}
         </strong>
       );
@@ -149,21 +149,21 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
   };
 
   return (
-    <div className="my-4 rounded-xl border border-slate-200 bg-[#F8F9FB] overflow-hidden">
-      <div className="flex items-center justify-between px-4 py-2 border-b border-slate-200 bg-white">
-        <span className="font-mono text-xs text-slate-500">
+    <div className="my-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-[#F8F9FB] dark:bg-[#0B0E14] overflow-hidden">
+      <div className="flex items-center justify-between px-4 py-2 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620]">
+        <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
           {language || 'code'}
         </span>
         <button
           type="button"
           onClick={handleCopy}
-          className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-[#111318] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
-          {copied ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5" />}
+          {copied ? <Check className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
           <span>{copied ? 'Copied' : 'Copy'}</span>
         </button>
       </div>
-      <pre className="p-4 overflow-x-auto font-mono text-[13px] leading-relaxed text-[#111318]">
+      <pre className="p-4 overflow-x-auto font-mono text-[13px] leading-relaxed text-[#111318] dark:text-slate-200">
         <code>{code}</code>
       </pre>
     </div>
@@ -223,7 +223,7 @@ export default function SafeMarkdown({
           blocks.push(
             <h1
               key={`h1-${i}`}
-              className="font-display text-2xl font-semibold tracking-tight text-[#111318] mt-6 mb-3 pb-2 border-b border-slate-200 first:mt-0"
+              className="font-display text-2xl font-semibold tracking-tight text-[#111318] dark:text-slate-100 mt-6 mb-3 pb-2 border-b border-slate-200 dark:border-slate-800 first:mt-0"
             >
               {rendered}
             </h1>
@@ -232,7 +232,7 @@ export default function SafeMarkdown({
           blocks.push(
             <h2
               key={`h2-${i}`}
-              className="font-display text-xl font-semibold tracking-tight text-[#111318] mt-7 mb-2.5 pb-1.5 border-b border-slate-100"
+              className="font-display text-xl font-semibold tracking-tight text-[#111318] dark:text-slate-100 mt-7 mb-2.5 pb-1.5 border-b border-slate-100 dark:border-slate-800/80"
             >
               {rendered}
             </h2>
@@ -241,14 +241,14 @@ export default function SafeMarkdown({
           blocks.push(
             <h3
               key={`h3-${i}`}
-              className="font-display text-base font-semibold text-[#111318] mt-5 mb-2"
+              className="font-display text-base font-semibold text-[#111318] dark:text-slate-100 mt-5 mb-2"
             >
               {rendered}
             </h3>
           );
         } else {
           blocks.push(
-            <h4 key={`h4-${i}`} className="text-sm font-semibold text-[#111318] mt-4 mb-1.5">
+            <h4 key={`h4-${i}`} className="text-sm font-semibold text-[#111318] dark:text-slate-100 mt-4 mb-1.5">
               {rendered}
             </h4>
           );
@@ -260,7 +260,7 @@ export default function SafeMarkdown({
 
     // Horizontal rule
     if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
-      blocks.push(<hr key={`hr-${i}`} className="my-6 border-slate-200" />);
+      blocks.push(<hr key={`hr-${i}`} className="my-6 border-slate-200 dark:border-slate-800" />);
       i += 1;
       continue;
     }
@@ -288,22 +288,22 @@ export default function SafeMarkdown({
       }
 
       blocks.push(
-        <div key={`table-${i}`} className="my-5 overflow-x-auto rounded-lg border border-slate-200">
+        <div key={`table-${i}`} className="my-5 overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
           <table className="w-full text-left text-sm border-collapse">
             <thead>
-              <tr className="bg-[#F8F9FB] border-b border-slate-200">
+              <tr className="bg-[#F8F9FB] dark:bg-[#0E121B] border-b border-slate-200 dark:border-slate-800">
                 {headers.map((head, hIdx) => (
-                  <th key={hIdx} className="px-4 py-2.5 font-semibold text-[#111318] text-xs">
+                  <th key={hIdx} className="px-4 py-2.5 font-semibold text-[#111318] dark:text-slate-100 text-xs">
                     {renderInline(head, owner, repo, branch, `th-${i}-${hIdx}`)}
                   </th>
                 ))}
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 bg-white">
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 bg-white dark:bg-[#121620]">
               {rows.map((row, rIdx) => (
                 <tr key={rIdx}>
                   {headers.map((_, cIdx) => (
-                    <td key={cIdx} className="px-4 py-2.5 text-slate-600 text-[13px]">
+                    <td key={cIdx} className="px-4 py-2.5 text-slate-600 dark:text-slate-300 text-[13px]">
                       {renderInline(row[cIdx] ?? '', owner, repo, branch, `td-${i}-${rIdx}-${cIdx}`)}
                     </td>
                   ))}
@@ -328,7 +328,7 @@ export default function SafeMarkdown({
         blocks.push(
           <blockquote
             key={`bq-${i}`}
-            className="my-4 rounded-lg border border-slate-200 bg-[#F8F9FB] px-4 py-3 text-sm text-slate-600"
+            className="my-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-[#F8F9FB] dark:bg-[#0E121B] px-4 py-3 text-sm text-slate-600 dark:text-slate-300"
           >
             {rendered}
           </blockquote>
@@ -345,7 +345,7 @@ export default function SafeMarkdown({
         i += 1;
       }
       blocks.push(
-        <ul key={`ul-${i}`} className="my-3 list-disc pl-5 space-y-1.5 text-[15px] leading-relaxed text-slate-700">
+        <ul key={`ul-${i}`} className="my-3 list-disc pl-5 space-y-1.5 text-[15px] leading-relaxed text-slate-700 dark:text-slate-300">
           {items.map((item, idx) => (
             <li key={idx}>{renderInline(item, owner, repo, branch, `li-${i}-${idx}`)}</li>
           ))}
@@ -362,7 +362,7 @@ export default function SafeMarkdown({
         i += 1;
       }
       blocks.push(
-        <ol key={`ol-${i}`} className="my-3 list-decimal pl-5 space-y-1.5 text-[15px] leading-relaxed text-slate-700">
+        <ol key={`ol-${i}`} className="my-3 list-decimal pl-5 space-y-1.5 text-[15px] leading-relaxed text-slate-700 dark:text-slate-300">
           {items.map((item, idx) => (
             <li key={idx}>{renderInline(item, owner, repo, branch, `oli-${i}-${idx}`)}</li>
           ))}
@@ -390,7 +390,7 @@ export default function SafeMarkdown({
     const rendered = renderInline(joined, owner, repo, branch, `p-${i}`);
     if (rendered.length > 0) {
       blocks.push(
-        <p key={`p-${i}`} className="my-3 text-[15px] leading-relaxed text-slate-700">
+        <p key={`p-${i}`} className="my-3 text-[15px] leading-relaxed text-slate-700 dark:text-slate-300">
           {rendered}
         </p>
       );

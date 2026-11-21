@@ -115,6 +115,29 @@ export interface GitHubFilePreview {
   download_url: string | null;
 }
 
+export interface GitHubLatestCommit {
+  sha: string;
+  shortSha: string;
+  message: string;
+  fullMessage: string;
+  timestamp: string | null;
+  authorName: string;
+  authorLogin: string | null;
+  authorAvatarUrl: string | null;
+  htmlUrl: string;
+}
+
+export interface GitHubLicenseDetails {
+  fileName: string;
+  path: string;
+  htmlUrl: string;
+  key: string;
+  name: string;
+  spdxId: string | null;
+  content: string;
+  truncated: boolean;
+}
+
 export interface LibraryItem {
   fullName: string;
   owner: string;

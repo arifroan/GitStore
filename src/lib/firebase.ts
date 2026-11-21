@@ -156,7 +156,7 @@ export async function ensureUserProfile(
   const displayName = clampString(
     user.displayName || safeGithubUsername || user.email?.split('@')[0],
     120,
-    'GitShelf User'
+    'GitiStore User'
   );
   const photoUrl = clampString(user.photoURL, 500, '');
   const provider = getProviderLabel(user);

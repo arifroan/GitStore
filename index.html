@@ -3,12 +3,12 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>GitShelf — GitHub App Store</title>
+    <title>GitiStore/GitiHub — GitHub App Store</title>
     <meta
       name="description"
       content="Discover, inspect, and download open-source apps, desktop releases, CLI tools, and source repositories directly from GitHub."
     />
-    <meta property="og:title" content="GitShelf — GitHub App Store" />
+    <meta property="og:title" content="GitiStore/GitiHub — GitHub App Store" />
     <meta
       property="og:description"
       content="Discover, inspect, and download open-source apps, desktop releases, CLI tools, and source repositories directly from GitHub."
@@ -21,8 +21,21 @@
       href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600;12..96,700&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
+    <script>
+      (function () {
+        try {
+          var stored = localStorage.getItem('gitistore_theme');
+          var prefersDark =
+            window.matchMedia &&
+            window.matchMedia('(prefers-color-scheme: dark)').matches;
+          if (stored === 'dark' || (!stored && prefersDark)) {
+            document.documentElement.classList.add('dark');
+          }
+        } catch (e) {}
+      })();
+    </script>
   </head>
-  <body class="bg-[#F8F9FB] text-[#111318] antialiased selection:bg-[#1D4ED8]/15 selection:text-[#1D4ED8]">
+  <body class="bg-[#F8F9FB] text-[#111318] dark:bg-[#0B0E14] dark:text-slate-100 antialiased selection:bg-[#1D4ED8]/15 selection:text-[#1D4ED8] dark:selection:bg-[#3B82F6]/30 dark:selection:text-blue-200 transition-colors duration-200">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

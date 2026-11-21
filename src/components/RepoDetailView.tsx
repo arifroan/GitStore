@@ -4,19 +4,24 @@ import {
   Bookmark,
   Check,
   ChevronRight,
+  Clock,
   Copy,
   Download,
   ExternalLink,
   FileCode2,
   Folder,
+  GitCommitHorizontal,
   Globe,
   Loader2,
   Package,
+  Scale,
   Share2,
 } from 'lucide-react';
 import type {
   GitHubContentEntry,
   GitHubFilePreview,
+  GitHubLatestCommit,
+  GitHubLicenseDetails,
   GitHubRelease,
   GitHubReleaseAsset,
   GitHubRepoResponse,
@@ -27,12 +32,16 @@ import {
   fetchGitHubContents,
   fetchGitHubFilePreview,
   fetchGitHubLanguages,
+  fetchGitHubLatestCommit,
+  fetchGitHubLicense,
   fetchGitHubReadme,
   fetchGitHubReleases,
   fetchGitHubRepo,
   formatBytes,
   formatCompactNumber,
+  formatFullDateTime,
   formatRelativeDate,
+  formatShortDate,
   getSourceTarUrl,
   getSourceZipUrl,
   groupAssetsByPlatform,
@@ -68,14 +77,25 @@ const LANGUAGE_COLORS: Record<string, string> = {
   Python: '#2563EB',
   'C++': '#DB2777',
   C: '#475569',
+  'C#': '#15803D',
   Zig: '#EA580C',
   Dart: '#0EA5E9',
-  Shell: '#15803D',
+  Shell: '#16A34A',
   Swift: '#F97316',
   Kotlin: '#7C3AED',
   Java: '#B91C1C',
   HTML: '#E11D48',
   CSS: '#4F46E5',
+  SCSS: '#BE185D',
+  Ruby: '#DC2626',
+  PHP: '#4338CA',
+  Vue: '#059669',
+  Svelte: '#EA580C',
+  Lua: '#1D4ED8',
+  Dockerfile: '#0369A1',
+  Makefile: '#65A30D',
+  'Jupyter Notebook': '#C2410C',
+  Other: '#94A3B8',
 };
 
 export default function RepoDetailView({
@@ -91,6 +111,9 @@ export default function RepoDetailView({
   const [releases, setReleases] = useState<GitHubRelease[]>([]);
   const [readme, setReadme] = useState<string>('');
   const [languages, setLanguages] = useState<Record<string, number>>({});
+  const [latestCommit, setLatestCommit] = useState<GitHubLatestCommit | null>(null);
+  const [licenseDetails, setLicenseDetails] = useState<GitHubLicenseDetails | null>(null);
+  const [showLicenseText, setShowLicenseText] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -120,16 +143,22 @@ export default function RepoDetailView({
     setCurrentPath('');
     setEntries([]);
     setSelectedFile(null);
+    setLatestCommit(null);
+    setLicenseDetails(null);
+    setShowLicenseText(false);
     setInstallMethod(initialApp?.installHint ? 'hint' : 'git');
 
     async function loadAll() {
       try {
-        const [repoRes, releasesRes, readmeRes, langsRes] = await Promise.allSettled([
-          fetchGitHubRepo(owner, repo),
-          fetchGitHubReleases(owner, repo),
-          fetchGitHubReadme(owner, repo),
-          fetchGitHubLanguages(owner, repo),
-        ]);
+        const [repoRes, releasesRes, readmeRes, langsRes, commitRes, licenseRes] =
+          await Promise.allSettled([
+            fetchGitHubRepo(owner, repo),
+            fetchGitHubReleases(owner, repo),
+            fetchGitHubReadme(owner, repo),
+            fetchGitHubLanguages(owner, repo),
+            fetchGitHubLatestCommit(owner, repo),
+            fetchGitHubLicense(owner, repo),
+          ]);
 
         if (cancelled) return;
 
@@ -156,6 +185,18 @@ export default function RepoDetailView({
           setLanguages(langsRes.value);
         } else {
           setLanguages({});
+        }
+
+        if (commitRes.status === 'fulfilled') {
+          setLatestCommit(commitRes.value);
+        } else {
+          setLatestCommit(null);
+        }
+
+        if (licenseRes.status === 'fulfilled') {
+          setLicenseDetails(licenseRes.value);
+        } else {
+          setLicenseDetails(null);
         }
       } finally {
         if (!cancelled) setLoading(false);
@@ -253,16 +294,26 @@ export default function RepoDetailView({
   const stars = repoData?.stargazers_count ?? initialApp?.stars ?? 0;
   const forks = repoData?.forks_count ?? initialApp?.forks ?? 0;
   const openIssues = repoData?.open_issues_count ?? 0;
-  const license =
+  const licenseSpdx =
+    (licenseDetails?.spdxId && licenseDetails.spdxId !== 'NOASSERTION'
+      ? licenseDetails.spdxId
+      : null) ||
     (repoData?.license?.spdx_id && repoData.license.spdx_id !== 'NOASSERTION'
       ? repoData.license.spdx_id
-      : null) ||
-    initialApp?.license ||
-    'Open Source';
+      : null);
+  const license = licenseSpdx || initialApp?.license || 'Not specified';
+  const licenseFullName =
+    licenseDetails?.name ||
+    repoData?.license?.name ||
+    (initialApp?.license ? `${initialApp.license} License` : 'No license detected');
   const primaryLanguage = repoData?.language || initialApp?.language || 'Multi-language';
   const updatedAt = repoData?.pushed_at || repoData?.updated_at || initialApp?.updatedAt;
+  const lastCommitTimestamp = latestCommit?.timestamp || repoData?.pushed_at || updatedAt;
   const safeHomepage = toSafeExternalUrl(repoData?.homepage || initialApp?.homepage);
   const safeGitHubUrl = `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+  const safeCommitUrl = toSafeExternalUrl(latestCommit?.htmlUrl);
+  const safeCommitAvatarUrl = toSafeExternalUrl(latestCommit?.authorAvatarUrl);
+  const safeLicenseUrl = toSafeExternalUrl(licenseDetails?.htmlUrl);
 
   const selectedAsset: GitHubReleaseAsset | null = useMemo(() => {
     if (typeof selectedAssetId !== 'number' || !latestRelease) return null;
@@ -386,19 +437,30 @@ export default function RepoDetailView({
     avatarUrl: repoData?.owner?.avatar_url,
   };
 
-  // Compute language percentages
-  const languageEntries = useMemo(() => {
-    const entriesList = Object.entries(languages);
+  // Compute full language percentages with Other bucket when >7 languages exist
+  const { languageEntries, totalLanguageBytes } = useMemo(() => {
+    const entriesList = Object.entries(languages).filter(([, bytes]) => bytes > 0);
     const total = entriesList.reduce((acc, [, bytes]) => acc + bytes, 0);
-    if (total === 0) return [];
-    return entriesList
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 6)
-      .map(([name, bytes]) => ({
-        name,
-        bytes,
-        pct: (bytes / total) * 100,
-      }));
+    if (total === 0) {
+      return { languageEntries: [], totalLanguageBytes: 0 };
+    }
+    const sorted = entriesList.sort((a, b) => b[1] - a[1]);
+    const top = sorted.slice(0, 7).map(([name, bytes]) => ({
+      name,
+      bytes,
+      pct: (bytes / total) * 100,
+    }));
+    if (sorted.length > 7) {
+      const otherBytes = sorted.slice(7).reduce((acc, [, bytes]) => acc + bytes, 0);
+      if (otherBytes > 0) {
+        top.push({
+          name: 'Other',
+          bytes: otherBytes,
+          pct: (otherBytes / total) * 100,
+        });
+      }
+    }
+    return { languageEntries: top, totalLanguageBytes: total };
   }, [languages]);
 
   const pathBreadcrumbs = currentPath ? currentPath.split('/').filter(Boolean) : [];
@@ -406,12 +468,12 @@ export default function RepoDetailView({
   return (
     <div className="max-w-[1280px] mx-auto px-6 py-8">
       {/* Breadcrumb bar */}
-      <div className="flex flex-wrap items-center justify-between gap-4 pb-6 border-b border-slate-200">
-        <div className="flex items-center gap-2 text-sm text-slate-500 min-w-0">
+      <div className="flex flex-wrap items-center justify-between gap-4 pb-6 border-b border-slate-200 dark:border-slate-800">
+        <div className="flex items-center gap-2 text-sm text-slate-500 dark:text-slate-400 min-w-0">
           <button
             type="button"
             onClick={onBack}
-            className="inline-flex items-center gap-1.5 font-medium text-slate-700 hover:text-[#1D4ED8] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-200 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <ArrowLeft className="w-4 h-4" />
             <span>Storefront</span>
@@ -419,18 +481,18 @@ export default function RepoDetailView({
           <span aria-hidden="true">/</span>
           <span className="truncate">{currentStoreApp.category}</span>
           <span aria-hidden="true">/</span>
-          <span className="font-mono text-xs text-[#111318] truncate">
+          <span className="font-mono text-xs text-[#111318] dark:text-slate-100 truncate">
             {owner}/{repo}
           </span>
         </div>
 
-        <div className="flex items-center gap-4 text-xs font-medium text-slate-600 shrink-0">
+        <div className="flex items-center gap-4 text-xs font-medium text-slate-600 dark:text-slate-400 shrink-0">
           {safeHomepage && (
             <a
               href={safeHomepage}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 hover:text-[#1D4ED8] transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] transition-colors whitespace-nowrap"
             >
               <Globe className="w-3.5 h-3.5" />
               <span>Website</span>
@@ -440,7 +502,7 @@ export default function RepoDetailView({
             href={safeGitHubUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 hover:text-[#1D4ED8] transition-colors whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] transition-colors whitespace-nowrap"
           >
             <span>View on GitHub</span>
             <ExternalLink className="w-3.5 h-3.5" />
@@ -449,16 +511,16 @@ export default function RepoDetailView({
       </div>
 
       {error && !repoData && !initialApp ? (
-        <div className="my-12 rounded-xl border border-slate-200 bg-white p-10 text-center max-w-xl mx-auto">
-          <h1 className="font-display text-2xl font-semibold text-[#111318]">
+        <div className="my-12 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] p-10 text-center max-w-xl mx-auto">
+          <h1 className="font-display text-2xl font-semibold text-[#111318] dark:text-slate-100">
             Repository unavailable
           </h1>
-          <p className="mt-2 text-sm text-slate-600 leading-relaxed">{error}</p>
+          <p className="mt-2 text-sm text-slate-600 dark:text-slate-400 leading-relaxed">{error}</p>
           <div className="mt-6 flex items-center justify-center gap-3">
             <button
               type="button"
               onClick={onBack}
-              className="px-4 py-2 text-sm font-medium rounded-lg bg-[#111318] text-white hover:bg-[#1D4ED8] transition-colors cursor-pointer"
+              className="px-4 py-2 text-sm font-medium rounded-lg bg-[#111318] dark:bg-slate-100 text-white dark:text-[#0B0E14] hover:bg-[#1D4ED8] dark:hover:bg-[#3B82F6] dark:hover:text-white transition-colors cursor-pointer"
             >
               Return to Storefront
             </button>
@@ -466,7 +528,7 @@ export default function RepoDetailView({
               href={safeGitHubUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="px-4 py-2 text-sm font-medium rounded-lg border border-slate-200 text-slate-700 hover:border-slate-300 transition-colors"
+              className="px-4 py-2 text-sm font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-600 transition-colors"
             >
               Open on GitHub
             </a>
@@ -483,56 +545,61 @@ export default function RepoDetailView({
                   src={repoData.owner.avatar_url}
                   alt={`${owner} organization avatar`}
                   referrerPolicy="no-referrer"
-                  className="w-14 h-14 rounded-xl border border-slate-200 object-cover bg-white shrink-0"
+                  className="w-14 h-14 rounded-xl border border-slate-200 dark:border-slate-800 object-cover bg-white dark:bg-[#121620] shrink-0"
                 />
               ) : (
-                <div className="w-14 h-14 rounded-xl border border-slate-200 bg-white flex items-center justify-center text-slate-600 shrink-0">
+                <div className="w-14 h-14 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] flex items-center justify-center text-slate-600 dark:text-slate-400 shrink-0">
                   <Package className="w-6 h-6 stroke-[1.5]" />
                 </div>
               )}
 
               <div className="min-w-0">
-                <div className="flex items-center gap-2 text-xs text-slate-500 font-mono">
+                <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 font-mono">
                   <span>{owner}</span>
                   <span aria-hidden="true">·</span>
                   <span>{primaryLanguage}</span>
                   <span aria-hidden="true">·</span>
                   <span>{license}</span>
                 </div>
-                <h1 className="mt-1 font-display text-3xl sm:text-4xl font-bold tracking-tight text-[#111318] text-balance">
+                <h1 className="mt-1 font-display text-3xl sm:text-4xl font-bold tracking-tight text-[#111318] dark:text-slate-100 text-balance">
                   {displayName}
                 </h1>
-                <p className="mt-2 text-[15px] text-slate-600 leading-relaxed max-w-2xl">
+                <p className="mt-2 text-[15px] text-slate-600 dark:text-slate-400 leading-relaxed max-w-2xl">
                   {displayDesc}
                 </p>
               </div>
             </div>
 
             {/* Key stats row (clean unboxed metrics with hairline divider) */}
-            <div className="mt-6 py-4 border-y border-slate-200 grid grid-cols-2 sm:grid-cols-4 gap-4">
+            <div className="mt-6 py-4 border-y border-slate-200 dark:border-slate-800 grid grid-cols-2 sm:grid-cols-4 gap-4">
               <div>
-                <div className="text-xs text-slate-500">Stars</div>
-                <div className="mt-0.5 font-mono text-base font-medium text-[#111318] tabular-nums">
+                <div className="text-xs text-slate-500 dark:text-slate-400">Stars</div>
+                <div className="mt-0.5 font-mono text-base font-medium text-[#111318] dark:text-slate-100 tabular-nums">
                   {formatCompactNumber(stars)}
                 </div>
               </div>
               <div>
-                <div className="text-xs text-slate-500">Forks</div>
-                <div className="mt-0.5 font-mono text-base font-medium text-[#111318] tabular-nums">
+                <div className="text-xs text-slate-500 dark:text-slate-400">Forks</div>
+                <div className="mt-0.5 font-mono text-base font-medium text-[#111318] dark:text-slate-100 tabular-nums">
                   {formatCompactNumber(forks)}
                 </div>
               </div>
               <div>
-                <div className="text-xs text-slate-500">Latest Release</div>
-                <div className="mt-0.5 font-mono text-base font-medium text-[#111318] tabular-nums truncate">
+                <div className="text-xs text-slate-500 dark:text-slate-400">Latest Release</div>
+                <div className="mt-0.5 font-mono text-base font-medium text-[#111318] dark:text-slate-100 tabular-nums truncate">
                   {latestRelease?.tag_name || initialApp?.latestVersion || defaultBranch}
                 </div>
               </div>
-              <div>
-                <div className="text-xs text-slate-500">Updated</div>
-                <div className="mt-0.5 font-mono text-base font-medium text-[#111318] tabular-nums">
-                  {formatRelativeDate(updatedAt)}
+              <div title={formatFullDateTime(lastCommitTimestamp)}>
+                <div className="text-xs text-slate-500 dark:text-slate-400">Last Commit</div>
+                <div className="mt-0.5 font-mono text-base font-medium text-[#111318] dark:text-slate-100 tabular-nums">
+                  {formatRelativeDate(lastCommitTimestamp)}
                 </div>
+                {lastCommitTimestamp && (
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
+                    {formatShortDate(lastCommitTimestamp)}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -540,7 +607,7 @@ export default function RepoDetailView({
             <div
               role="tablist"
               aria-label="Repository sections"
-              className="mt-6 flex items-center gap-1 p-1 bg-[#ECEFF4] rounded-lg w-fit max-w-full overflow-x-auto"
+              className="mt-6 flex items-center gap-1 p-1 bg-[#ECEFF4] dark:bg-[#191F2C] rounded-lg w-fit max-w-full overflow-x-auto"
             >
               {(
                 [
@@ -558,8 +625,8 @@ export default function RepoDetailView({
                   onClick={() => setActiveTab(tab.id)}
                   className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
                     activeTab === tab.id
-                      ? 'bg-white text-[#111318] shadow-xs'
-                      : 'text-slate-600 hover:text-[#111318]'
+                      ? 'bg-white dark:bg-[#242C3D] text-[#111318] dark:text-slate-100 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100'
                   }`}
                 >
                   {tab.label}
@@ -570,13 +637,13 @@ export default function RepoDetailView({
             {/* Tab Panel Content */}
             <div className="mt-6">
               {activeTab === 'overview' && (
-                <div className="bg-white rounded-xl border border-slate-200 p-6 sm:p-8">
+                <div className="bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 p-6 sm:p-8">
                   {loading ? (
                     <div className="space-y-4 animate-pulse">
-                      <div className="h-6 bg-slate-100 rounded w-1/3" />
-                      <div className="h-4 bg-slate-100 rounded w-full" />
-                      <div className="h-4 bg-slate-100 rounded w-5/6" />
-                      <div className="h-32 bg-slate-100 rounded w-full mt-4" />
+                      <div className="h-6 bg-slate-100 dark:bg-slate-800 rounded w-1/3" />
+                      <div className="h-4 bg-slate-100 dark:bg-slate-800 rounded w-full" />
+                      <div className="h-4 bg-slate-100 dark:bg-slate-800 rounded w-5/6" />
+                      <div className="h-32 bg-slate-100 dark:bg-slate-800 rounded w-full mt-4" />
                     </div>
                   ) : readme ? (
                     <SafeMarkdown
@@ -587,10 +654,10 @@ export default function RepoDetailView({
                     />
                   ) : (
                     <div className="py-10 text-center">
-                      <p className="font-display text-base font-semibold text-[#111318]">
+                      <p className="font-display text-base font-semibold text-[#111318] dark:text-slate-100">
                         No README preview available
                       </p>
-                      <p className="mt-1.5 text-sm text-slate-500">
+                      <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400">
                         You can still download releases, clone the repository, or inspect the source tree directly.
                       </p>
                     </div>
@@ -601,23 +668,23 @@ export default function RepoDetailView({
               {activeTab === 'releases' && (
                 <div className="space-y-6">
                   {loading ? (
-                    <div className="bg-white rounded-xl border border-slate-200 p-8 flex items-center gap-3 text-sm text-slate-500">
+                    <div className="bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 p-8 flex items-center gap-3 text-sm text-slate-500 dark:text-slate-400">
                       <Loader2 className="w-4 h-4 animate-spin" />
                       <span>Loading GitHub releases...</span>
                     </div>
                   ) : releases.length === 0 ? (
-                    <div className="bg-white rounded-xl border border-slate-200 p-8">
-                      <h2 className="font-display text-lg font-semibold text-[#111318]">
+                    <div className="bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 p-8">
+                      <h2 className="font-display text-lg font-semibold text-[#111318] dark:text-slate-100">
                         No tagged binary releases found
                       </h2>
-                      <p className="mt-1.5 text-sm text-slate-600">
+                      <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
                         This repository distributes software directly from its source branch ({defaultBranch}). Download the full source archive below.
                       </p>
                       <div className="mt-5 flex flex-wrap gap-3">
                         <a
                           href={getSourceZipUrl(owner, repo, defaultBranch)}
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg bg-[#1D4ED8] text-white hover:bg-[#1E40AF] transition-colors whitespace-nowrap"
+                          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] dark:bg-[#2563EB] dark:hover:bg-[#3B82F6] text-white transition-colors whitespace-nowrap"
                         >
                           <Download className="w-3.5 h-3.5" />
                           <span>Download Source ZIP</span>
@@ -625,7 +692,7 @@ export default function RepoDetailView({
                         <a
                           href={getSourceTarUrl(owner, repo, defaultBranch)}
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 text-slate-700 hover:border-slate-300 transition-colors whitespace-nowrap"
+                          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-600 transition-colors whitespace-nowrap"
                         >
                           <Download className="w-3.5 h-3.5" />
                           <span>Download Source TAR.GZ</span>
@@ -636,22 +703,22 @@ export default function RepoDetailView({
                     releases.map((rel) => (
                       <section
                         key={rel.id}
-                        className="bg-white rounded-xl border border-slate-200 overflow-hidden"
+                        className="bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden"
                       >
-                        <div className="px-6 py-5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-4">
+                        <div className="px-6 py-5 border-b border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-4">
                           <div>
-                            <div className="flex items-center gap-2 text-xs text-slate-500 font-mono tabular-nums">
+                            <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
                               <span>{rel.tag_name}</span>
                               <span aria-hidden="true">·</span>
                               <span>Published {formatRelativeDate(rel.published_at)}</span>
                               {rel.prerelease && (
                                 <>
                                   <span aria-hidden="true">·</span>
-                                  <span className="text-amber-700">Pre-release</span>
+                                  <span className="text-amber-700 dark:text-amber-400">Pre-release</span>
                                 </>
                               )}
                             </div>
-                            <h2 className="mt-1 font-display text-lg font-semibold text-[#111318]">
+                            <h2 className="mt-1 font-display text-lg font-semibold text-[#111318] dark:text-slate-100">
                               {rel.name || rel.tag_name}
                             </h2>
                           </div>
@@ -660,7 +727,7 @@ export default function RepoDetailView({
                               href={toSafeExternalUrl(rel.html_url)!}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-[#1D4ED8] whitespace-nowrap"
+                              className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] whitespace-nowrap"
                             >
                               <span>Release notes</span>
                               <ExternalLink className="w-3.5 h-3.5" />
@@ -672,7 +739,7 @@ export default function RepoDetailView({
                           <div className="overflow-x-auto">
                             <table className="w-full text-left border-collapse">
                               <thead>
-                                <tr className="bg-[#F8F9FB] border-b border-slate-200 text-xs text-slate-500">
+                                <tr className="bg-[#F8F9FB] dark:bg-[#0E121B] border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
                                   <th className="py-2.5 px-6 font-medium">Artifact</th>
                                   <th className="py-2.5 px-4 font-medium">Platform</th>
                                   <th className="py-2.5 px-4 font-medium text-right">Size</th>
@@ -680,21 +747,21 @@ export default function RepoDetailView({
                                   <th className="py-2.5 px-6 font-medium text-right">Action</th>
                                 </tr>
                               </thead>
-                              <tbody className="divide-y divide-slate-100 text-sm">
+                              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-sm">
                                 {rel.assets.slice(0, 12).map((asset) => {
                                   const dlUrl = toSafeExternalUrl(asset.browser_download_url);
                                   return (
-                                    <tr key={asset.id} className="hover:bg-[#F8F9FB]/70 transition-colors">
-                                      <td className="py-3 px-6 font-mono text-xs text-[#111318] max-w-[260px] truncate">
+                                    <tr key={asset.id} className="hover:bg-[#F8F9FB]/70 dark:hover:bg-[#181E2B]/70 transition-colors">
+                                      <td className="py-3 px-6 font-mono text-xs text-[#111318] dark:text-slate-100 max-w-[260px] truncate">
                                         {asset.name}
                                       </td>
-                                      <td className="py-3 px-4 text-xs text-slate-600 whitespace-nowrap">
+                                      <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap">
                                         {detectAssetPlatform(asset.name)}
                                       </td>
-                                      <td className="py-3 px-4 text-xs font-mono text-slate-600 text-right tabular-nums whitespace-nowrap">
+                                      <td className="py-3 px-4 text-xs font-mono text-slate-600 dark:text-slate-400 text-right tabular-nums whitespace-nowrap">
                                         {formatBytes(asset.size)}
                                       </td>
-                                      <td className="py-3 px-4 text-xs font-mono text-slate-500 text-right tabular-nums whitespace-nowrap">
+                                      <td className="py-3 px-4 text-xs font-mono text-slate-500 dark:text-slate-400 text-right tabular-nums whitespace-nowrap">
                                         {formatCompactNumber(asset.download_count)}
                                       </td>
                                       <td className="py-3 px-6 text-right whitespace-nowrap">
@@ -702,7 +769,7 @@ export default function RepoDetailView({
                                           <a
                                             href={dlUrl}
                                             rel="noopener noreferrer"
-                                            className="inline-flex items-center gap-1 text-xs font-medium text-[#1D4ED8] hover:underline underline-offset-2"
+                                            className="inline-flex items-center gap-1 text-xs font-medium text-[#1D4ED8] dark:text-[#60A5FA] hover:underline underline-offset-2"
                                           >
                                             <Download className="w-3.5 h-3.5" />
                                             <span>Download</span>
@@ -718,7 +785,7 @@ export default function RepoDetailView({
                         )}
 
                         {rel.body && (
-                          <div className="px-6 py-5 border-t border-slate-100 bg-[#FAFBFD]">
+                          <div className="px-6 py-5 border-t border-slate-100 dark:border-slate-800/80 bg-[#FAFBFD] dark:bg-[#0E121B]">
                             <SafeMarkdown
                               content={rel.body.slice(0, 2200)}
                               owner={owner}
@@ -734,16 +801,16 @@ export default function RepoDetailView({
               )}
 
               {activeTab === 'files' && (
-                <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+                <div className="bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
                   {/* Path bar */}
-                  <div className="px-5 py-3.5 bg-[#F8F9FB] border-b border-slate-200 flex items-center gap-1.5 text-xs font-mono overflow-x-auto">
+                  <div className="px-5 py-3.5 bg-[#F8F9FB] dark:bg-[#0E121B] border-b border-slate-200 dark:border-slate-800 flex items-center gap-1.5 text-xs font-mono overflow-x-auto">
                     <button
                       type="button"
                       onClick={() => {
                         setCurrentPath('');
                         setSelectedFile(null);
                       }}
-                      className="text-[#1D4ED8] hover:underline whitespace-nowrap cursor-pointer"
+                      className="text-[#1D4ED8] dark:text-[#60A5FA] hover:underline whitespace-nowrap cursor-pointer"
                     >
                       {repo}
                     </button>
@@ -751,14 +818,14 @@ export default function RepoDetailView({
                       const target = pathBreadcrumbs.slice(0, idx + 1).join('/');
                       return (
                         <span key={target} className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                          <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                          <ChevronRight className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
                           <button
                             type="button"
                             onClick={() => {
                               setCurrentPath(target);
                               setSelectedFile(null);
                             }}
-                            className="text-slate-700 hover:text-[#1D4ED8] hover:underline cursor-pointer"
+                            className="text-slate-700 dark:text-slate-300 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] hover:underline cursor-pointer"
                           >
                             {seg}
                           </button>
@@ -767,20 +834,20 @@ export default function RepoDetailView({
                     })}
                     {selectedFile && (
                       <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                        <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
-                        <span className="text-[#111318] font-medium">{selectedFile.name}</span>
+                        <ChevronRight className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+                        <span className="text-[#111318] dark:text-slate-100 font-medium">{selectedFile.name}</span>
                       </span>
                     )}
                   </div>
 
                   {selectedFile ? (
                     <div>
-                      <div className="px-5 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-                        <div className="flex items-center gap-3 text-xs text-slate-600 font-mono tabular-nums">
+                      <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-3 text-xs text-slate-600 dark:text-slate-400 font-mono tabular-nums">
                           <button
                             type="button"
                             onClick={() => setSelectedFile(null)}
-                            className="inline-flex items-center gap-1 font-sans font-medium text-slate-700 hover:text-[#1D4ED8] cursor-pointer"
+                            className="inline-flex items-center gap-1 font-sans font-medium text-slate-700 dark:text-slate-200 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] cursor-pointer"
                           >
                             <ArrowLeft className="w-3.5 h-3.5" />
                             <span>Back to directory</span>
@@ -793,10 +860,10 @@ export default function RepoDetailView({
                             <button
                               type="button"
                               onClick={handleCopyFileContent}
-                              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-[#111318] cursor-pointer"
+                              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100 cursor-pointer"
                             >
                               {copiedFile ? (
-                                <Check className="w-3.5 h-3.5 text-emerald-700" />
+                                <Check className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
                               ) : (
                                 <Copy className="w-3.5 h-3.5" />
                               )}
@@ -808,7 +875,7 @@ export default function RepoDetailView({
                               href={toSafeExternalUrl(selectedFile.download_url)!}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 text-xs font-medium text-[#1D4ED8] hover:underline"
+                              className="inline-flex items-center gap-1 text-xs font-medium text-[#1D4ED8] dark:text-[#60A5FA] hover:underline"
                             >
                               <Download className="w-3.5 h-3.5" />
                               <span>Raw file</span>
@@ -819,7 +886,7 @@ export default function RepoDetailView({
 
                       {selectedFile.binary || selectedFile.truncated ? (
                         <div className="p-8 text-center">
-                          <p className="text-sm font-medium text-[#111318]">
+                          <p className="text-sm font-medium text-[#111318] dark:text-slate-100">
                             {selectedFile.binary
                               ? 'Binary file preview is not supported in browser.'
                               : 'File exceeds the 200 KB inline preview limit.'}
@@ -829,7 +896,7 @@ export default function RepoDetailView({
                               href={toSafeExternalUrl(selectedFile.download_url || selectedFile.html_url)!}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-[#111318] text-white hover:bg-[#1D4ED8] transition-colors"
+                              className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-[#111318] dark:bg-slate-100 text-white dark:text-[#0B0E14] hover:bg-[#1D4ED8] dark:hover:bg-[#3B82F6] dark:hover:text-white transition-colors"
                             >
                               <Download className="w-3.5 h-3.5" />
                               <span>Open Raw File</span>
@@ -837,20 +904,20 @@ export default function RepoDetailView({
                           )}
                         </div>
                       ) : (
-                        <pre className="p-5 overflow-x-auto font-mono text-[13px] leading-relaxed text-[#111318] bg-[#FAFBFD] max-h-[600px]">
+                        <pre className="p-5 overflow-x-auto font-mono text-[13px] leading-relaxed text-[#111318] dark:text-slate-100 bg-[#FAFBFD] dark:bg-[#0E121B] max-h-[600px]">
                           <code>{selectedFile.content}</code>
                         </pre>
                       )}
                     </div>
                   ) : filesLoading || fileLoading ? (
-                    <div className="p-8 flex items-center gap-3 text-sm text-slate-500">
+                    <div className="p-8 flex items-center gap-3 text-sm text-slate-500 dark:text-slate-400">
                       <Loader2 className="w-4 h-4 animate-spin" />
                       <span>{fileLoading ? 'Loading file content...' : 'Loading directory...'}</span>
                     </div>
                   ) : filesError ? (
-                    <div className="p-8 text-sm text-red-600">{filesError}</div>
+                    <div className="p-8 text-sm text-red-600 dark:text-red-400">{filesError}</div>
                   ) : (
-                    <div className="divide-y divide-slate-100">
+                    <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
                       {currentPath && (
                         <button
                           type="button"
@@ -858,9 +925,9 @@ export default function RepoDetailView({
                             const parent = pathBreadcrumbs.slice(0, -1).join('/');
                             setCurrentPath(parent);
                           }}
-                          className="w-full px-5 py-2.5 flex items-center gap-3 text-left text-sm font-mono text-slate-600 hover:bg-[#F8F9FB] transition-colors cursor-pointer"
+                          className="w-full px-5 py-2.5 flex items-center gap-3 text-left text-sm font-mono text-slate-600 dark:text-slate-400 hover:bg-[#F8F9FB] dark:hover:bg-[#181E2B] transition-colors cursor-pointer"
                         >
-                          <Folder className="w-4 h-4 text-slate-400 shrink-0" />
+                          <Folder className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />
                           <span>..</span>
                         </button>
                       )}
@@ -875,19 +942,19 @@ export default function RepoDetailView({
                               handleOpenFile(entry);
                             }
                           }}
-                          className="w-full px-5 py-2.5 flex items-center justify-between gap-4 text-left hover:bg-[#F8F9FB] transition-colors cursor-pointer"
+                          className="w-full px-5 py-2.5 flex items-center justify-between gap-4 text-left hover:bg-[#F8F9FB] dark:hover:bg-[#181E2B] transition-colors cursor-pointer"
                         >
                           <span className="flex items-center gap-3 min-w-0">
                             {entry.type === 'dir' ? (
-                              <Folder className="w-4 h-4 text-[#1D4ED8] shrink-0" />
+                              <Folder className="w-4 h-4 text-[#1D4ED8] dark:text-[#60A5FA] shrink-0" />
                             ) : (
-                              <FileCode2 className="w-4 h-4 text-slate-400 shrink-0" />
+                              <FileCode2 className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />
                             )}
-                            <span className="text-sm text-[#111318] truncate font-mono text-[13px]">
+                            <span className="text-sm text-[#111318] dark:text-slate-100 truncate font-mono text-[13px]">
                               {entry.name}
                             </span>
                           </span>
-                          <span className="text-xs font-mono text-slate-400 tabular-nums shrink-0">
+                          <span className="text-xs font-mono text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
                             {entry.type === 'file' ? formatBytes(entry.size) : 'Folder'}
                           </span>
                         </button>
@@ -898,14 +965,79 @@ export default function RepoDetailView({
               )}
 
               {activeTab === 'details' && (
-                <div className="bg-white rounded-xl border border-slate-200 p-6 sm:p-8 space-y-8">
+                <div className="bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 p-6 sm:p-8 space-y-8">
+                  {/* Latest Commit Activity */}
                   <div>
-                    <h2 className="font-display text-lg font-semibold text-[#111318]">
-                      Language Composition
-                    </h2>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h2 className="font-display text-lg font-semibold text-[#111318] dark:text-slate-100">
+                        Latest Commit
+                      </h2>
+                      {safeCommitUrl && latestCommit && (
+                        <a
+                          href={safeCommitUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 font-mono text-xs text-[#1D4ED8] dark:text-[#60A5FA] hover:underline"
+                        >
+                          <span>{latestCommit.shortSha}</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                    </div>
+
+                    {latestCommit ? (
+                      <div className="mt-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-[#F8F9FB] dark:bg-[#0E121B] p-4">
+                        <p className="text-sm font-medium text-[#111318] dark:text-slate-100 leading-snug">
+                          {latestCommit.message}
+                        </p>
+                        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600 dark:text-slate-400">
+                          <div className="flex items-center gap-2 min-w-0">
+                            {safeCommitAvatarUrl && (
+                              <img
+                                src={safeCommitAvatarUrl}
+                                alt={`${latestCommit.authorName} avatar`}
+                                referrerPolicy="no-referrer"
+                                className="w-5 h-5 rounded-full border border-slate-200 dark:border-slate-700 object-cover shrink-0"
+                              />
+                            )}
+                            <span className="font-medium text-[#111318] dark:text-slate-100 truncate">
+                              {latestCommit.authorName}
+                            </span>
+                            {latestCommit.authorLogin && (
+                              <span className="font-mono text-slate-500 dark:text-slate-400">
+                                @{latestCommit.authorLogin}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2 font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                            <span>{formatRelativeDate(latestCommit.timestamp)}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>{formatFullDateTime(latestCommit.timestamp)}</span>
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="mt-2 text-sm text-slate-500 dark:text-slate-400 tabular-nums">
+                        Last repository activity: {formatFullDateTime(lastCommitTimestamp)}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Language Composition */}
+                  <div className="pt-6 border-t border-slate-100 dark:border-slate-800/80">
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                      <h2 className="font-display text-lg font-semibold text-[#111318] dark:text-slate-100">
+                        Language Breakdown
+                      </h2>
+                      {totalLanguageBytes > 0 && (
+                        <span className="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                          {formatBytes(totalLanguageBytes)} analyzed
+                        </span>
+                      )}
+                    </div>
                     {languageEntries.length > 0 ? (
                       <div className="mt-4">
-                        <div className="h-2.5 w-full rounded-full overflow-hidden flex bg-slate-100">
+                        <div className="h-2.5 w-full rounded-full overflow-hidden flex bg-slate-100 dark:bg-slate-800">
                           {languageEntries.map((lang) => (
                             <div
                               key={lang.name}
@@ -913,58 +1045,138 @@ export default function RepoDetailView({
                                 width: `${Math.max(lang.pct, 1.5)}%`,
                                 backgroundColor: LANGUAGE_COLORS[lang.name] || '#64748B',
                               }}
-                              title={`${lang.name}: ${lang.pct.toFixed(1)}%`}
+                              title={`${lang.name}: ${lang.pct.toFixed(1)}% (${formatBytes(lang.bytes)})`}
                             />
                           ))}
                         </div>
-                        <div className="mt-4 grid grid-cols-2 sm:grid-cols-3 gap-3">
+                        <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2">
                           {languageEntries.map((lang) => (
                             <div
                               key={lang.name}
-                              className="flex items-center justify-between text-xs py-1.5 border-b border-slate-100"
+                              className="flex items-center justify-between text-xs py-1.5 border-b border-slate-100 dark:border-slate-800/80 gap-3"
                             >
-                              <span className="font-medium text-[#111318]">{lang.name}</span>
-                              <span className="font-mono text-slate-500 tabular-nums">
-                                {lang.pct.toFixed(1)}%
+                              <span className="inline-flex items-center gap-2 font-medium text-[#111318] dark:text-slate-100 min-w-0">
+                                <span
+                                  className="w-2.5 h-2.5 rounded-full shrink-0"
+                                  style={{
+                                    backgroundColor: LANGUAGE_COLORS[lang.name] || '#64748B',
+                                  }}
+                                />
+                                <span className="truncate">{lang.name}</span>
+                              </span>
+                              <span className="font-mono text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+                                {lang.pct.toFixed(1)}% · {formatBytes(lang.bytes)}
                               </span>
                             </div>
                           ))}
                         </div>
                       </div>
                     ) : (
-                      <p className="mt-2 text-sm text-slate-500">
+                      <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">
                         Primary language: {primaryLanguage}
                       </p>
                     )}
                   </div>
 
-                  <div className="pt-6 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 gap-6 text-sm">
+                  {/* License Information */}
+                  <div className="pt-6 border-t border-slate-100 dark:border-slate-800/80">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h2 className="font-display text-lg font-semibold text-[#111318] dark:text-slate-100">
+                        License Information
+                      </h2>
+                      {safeLicenseUrl && (
+                        <a
+                          href={safeLicenseUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-xs font-medium text-[#1D4ED8] dark:text-[#60A5FA] hover:underline"
+                        >
+                          <span>{licenseDetails?.fileName || 'LICENSE'}</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                    </div>
+
+                    <div className="mt-4 grid grid-cols-1 sm:grid-cols-3 gap-4 text-sm">
+                      <div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400">License Name</div>
+                        <div className="mt-1 font-medium text-[#111318] dark:text-slate-100">{licenseFullName}</div>
+                      </div>
+                      <div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400">SPDX Identifier</div>
+                        <div className="mt-1 font-mono text-[#111318] dark:text-slate-100">
+                          {licenseSpdx || 'Custom / Unspecified'}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400">Source File</div>
+                        <div className="mt-1 font-mono text-[#111318] dark:text-slate-100">
+                          {licenseDetails?.path || 'Not detected'}
+                        </div>
+                      </div>
+                    </div>
+
+                    {licenseDetails?.content && (
+                      <div className="mt-4">
+                        <button
+                          type="button"
+                          onClick={() => setShowLicenseText((prev) => !prev)}
+                          className="text-xs font-medium text-[#1D4ED8] dark:text-[#60A5FA] hover:underline cursor-pointer"
+                        >
+                          {showLicenseText ? 'Hide license text' : 'View license text'}
+                        </button>
+                        {showLicenseText && (
+                          <pre className="mt-3 p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-[#FAFBFD] dark:bg-[#0E121B] font-mono text-xs leading-relaxed text-slate-700 dark:text-slate-300 overflow-x-auto max-h-72 whitespace-pre-wrap">
+                            {licenseDetails.content}
+                            {licenseDetails.truncated ? '\n\n[License preview truncated — open file on GitHub for full text]' : ''}
+                          </pre>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Additional Repository Specifications */}
+                  <div className="pt-6 border-t border-slate-100 dark:border-slate-800/80 grid grid-cols-2 sm:grid-cols-3 gap-6 text-sm">
                     <div>
-                      <div className="text-xs text-slate-500">Default Branch</div>
-                      <div className="mt-1 font-mono text-[#111318]">{defaultBranch}</div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400">Default Branch</div>
+                      <div className="mt-1 font-mono text-[#111318] dark:text-slate-100">{defaultBranch}</div>
                     </div>
                     <div>
-                      <div className="text-xs text-slate-500">Open Issues</div>
-                      <div className="mt-1 font-mono text-[#111318] tabular-nums">
+                      <div className="text-xs text-slate-500 dark:text-slate-400">Open Issues</div>
+                      <div className="mt-1 font-mono text-[#111318] dark:text-slate-100 tabular-nums">
                         {formatCompactNumber(openIssues)}
                       </div>
                     </div>
                     <div>
-                      <div className="text-xs text-slate-500">License</div>
-                      <div className="mt-1 text-[#111318]">{repoData?.license?.name || license}</div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400">Watchers</div>
+                      <div className="mt-1 font-mono text-[#111318] dark:text-slate-100 tabular-nums">
+                        {formatCompactNumber(repoData?.subscribers_count ?? repoData?.watchers_count ?? 0)}
+                      </div>
                     </div>
                     <div>
-                      <div className="text-xs text-slate-500">Repository Size</div>
-                      <div className="mt-1 font-mono text-[#111318] tabular-nums">
+                      <div className="text-xs text-slate-500 dark:text-slate-400">Repository Size</div>
+                      <div className="mt-1 font-mono text-[#111318] dark:text-slate-100 tabular-nums">
                         {repoData?.size ? formatBytes(repoData.size * 1024) : 'Live on GitHub'}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400">Created</div>
+                      <div className="mt-1 font-mono text-[#111318] dark:text-slate-100 tabular-nums">
+                        {formatShortDate(repoData?.created_at)}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400">Last Push</div>
+                      <div className="mt-1 font-mono text-[#111318] dark:text-slate-100 tabular-nums">
+                        {formatShortDate(repoData?.pushed_at || updatedAt)}
                       </div>
                     </div>
                   </div>
 
                   {repoData?.topics && repoData.topics.length > 0 && (
-                    <div className="pt-6 border-t border-slate-100">
-                      <div className="text-xs text-slate-500 mb-2">Topics</div>
-                      <div className="text-sm text-slate-700 leading-relaxed">
+                    <div className="pt-6 border-t border-slate-100 dark:border-slate-800/80">
+                      <div className="text-xs text-slate-500 dark:text-slate-400 mb-2">Topics</div>
+                      <div className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
                         {repoData.topics.join(' · ')}
                       </div>
                     </div>
@@ -974,27 +1186,27 @@ export default function RepoDetailView({
             </div>
           </div>
 
-          {/* Right Sticky Contiguous Download & Install Module (4 cols) */}
-          <aside className="lg:col-span-4 lg:sticky lg:top-24">
-            <div className="bg-white rounded-xl border border-slate-200 p-6">
+          {/* Right Sticky Contiguous Download & Metadata Modules (4 cols) */}
+          <aside className="lg:col-span-4 lg:sticky lg:top-24 space-y-5">
+            <div className="bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 p-6">
               <div className="flex items-baseline justify-between gap-3">
-                <h2 className="font-display text-lg font-semibold text-[#111318]">
+                <h2 className="font-display text-lg font-semibold text-[#111318] dark:text-slate-100">
                   Get {displayName}
                 </h2>
-                <span className="font-mono text-xs text-slate-500 tabular-nums">
+                <span className="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                   {latestRelease?.tag_name || initialApp?.latestVersion || defaultBranch}
                 </span>
               </div>
 
-              <p className="mt-1 text-xs text-slate-500">
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                 Direct download from official GitHub releases and archives.
               </p>
 
               {/* OS Platform Selector when binary assets exist */}
               {availablePlatforms.length > 0 && (
                 <div className="mt-5">
-                  <div className="text-xs font-medium text-slate-700 mb-2">Platform</div>
-                  <div className="flex flex-wrap gap-1 p-1 bg-[#F1F3F7] rounded-lg">
+                  <div className="text-xs font-medium text-slate-700 dark:text-slate-300 mb-2">Platform</div>
+                  <div className="flex flex-wrap gap-1 p-1 bg-[#F1F3F7] dark:bg-[#1B2230] rounded-lg">
                     {availablePlatforms.map((platform) => (
                       <button
                         key={platform}
@@ -1006,8 +1218,8 @@ export default function RepoDetailView({
                         }}
                         className={`flex-1 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                           selectedPlatform === platform
-                            ? 'bg-white text-[#111318] shadow-xs'
-                            : 'text-slate-600 hover:text-[#111318]'
+                            ? 'bg-white dark:bg-[#242C3D] text-[#111318] dark:text-slate-100 shadow-xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100'
                         }`}
                       >
                         {platform}
@@ -1017,7 +1229,7 @@ export default function RepoDetailView({
 
                   {/* Specific file selector if multiple builds exist for selected platform */}
                   <div className="mt-3">
-                    <label htmlFor="asset-select" className="block text-xs text-slate-500 mb-1.5">
+                    <label htmlFor="asset-select" className="block text-xs text-slate-500 dark:text-slate-400 mb-1.5">
                       Build artifact
                     </label>
                     <select
@@ -1031,7 +1243,7 @@ export default function RepoDetailView({
                           setSelectedAssetId(Number(val));
                         }
                       }}
-                      className="w-full px-3 py-2 text-xs font-mono rounded-lg border border-slate-200 bg-white text-[#111318] focus:border-[#1D4ED8] focus:outline-none"
+                      className="w-full px-3 py-2 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0E121B] text-[#111318] dark:text-slate-100 focus:border-[#1D4ED8] dark:focus:border-[#60A5FA] focus:outline-none"
                     >
                       {groupedLatestAssets[selectedPlatform].map((asset) => (
                         <option key={asset.id} value={asset.id}>
@@ -1048,15 +1260,15 @@ export default function RepoDetailView({
               {/* Source archive switcher if no binary releases exist */}
               {availablePlatforms.length === 0 && (
                 <div className="mt-5">
-                  <div className="text-xs font-medium text-slate-700 mb-2">Source Package</div>
-                  <div className="grid grid-cols-2 gap-1 p-1 bg-[#F1F3F7] rounded-lg">
+                  <div className="text-xs font-medium text-slate-700 dark:text-slate-300 mb-2">Source Package</div>
+                  <div className="grid grid-cols-2 gap-1 p-1 bg-[#F1F3F7] dark:bg-[#1B2230] rounded-lg">
                     <button
                       type="button"
                       onClick={() => setSelectedAssetId('source-zip')}
                       className={`py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                         selectedAssetId === 'source-zip'
-                          ? 'bg-white text-[#111318] shadow-xs'
-                          : 'text-slate-600 hover:text-[#111318]'
+                          ? 'bg-white dark:bg-[#242C3D] text-[#111318] dark:text-slate-100 shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100'
                       }`}
                     >
                       ZIP Archive
@@ -1066,8 +1278,8 @@ export default function RepoDetailView({
                       onClick={() => setSelectedAssetId('source-tar')}
                       className={`py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                         selectedAssetId === 'source-tar'
-                          ? 'bg-white text-[#111318] shadow-xs'
-                          : 'text-slate-600 hover:text-[#111318]'
+                          ? 'bg-white dark:bg-[#242C3D] text-[#111318] dark:text-slate-100 shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100'
                       }`}
                     >
                       TAR.GZ Archive
@@ -1080,7 +1292,7 @@ export default function RepoDetailView({
               <a
                 href={activeDownloadUrl}
                 rel="noopener noreferrer"
-                className="mt-5 w-full py-3 px-4 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+                className="mt-5 w-full py-3 px-4 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] dark:bg-[#2563EB] dark:hover:bg-[#3B82F6] text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
               >
                 <Download className="w-4 h-4 shrink-0" />
                 <span className="truncate">{activeDownloadLabel}</span>
@@ -1093,8 +1305,8 @@ export default function RepoDetailView({
                   onClick={() => onToggleSave(currentStoreApp)}
                   className={`flex-1 py-2.5 px-4 rounded-lg border text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
                     isSaved
-                      ? 'border-[#1D4ED8]/30 bg-[#1D4ED8]/8 text-[#1D4ED8]'
-                      : 'border-slate-200 bg-white text-[#111318] hover:border-slate-300'
+                      ? 'border-[#1D4ED8]/30 bg-[#1D4ED8]/8 text-[#1D4ED8] dark:border-[#60A5FA]/40 dark:bg-[#3B82F6]/15 dark:text-[#60A5FA]'
+                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] text-[#111318] dark:text-slate-100 hover:border-slate-300 dark:hover:border-slate-600'
                   }`}
                 >
                   {isSaved ? <Check className="w-4 h-4 shrink-0" /> : <Bookmark className="w-4 h-4 shrink-0" />}
@@ -1107,8 +1319,8 @@ export default function RepoDetailView({
                   aria-label={`Share ${displayName} repository URL`}
                   className={`py-2.5 px-4 rounded-lg border text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     shareStatus !== 'idle'
-                      ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                      : 'border-slate-200 bg-white text-[#111318] hover:border-slate-300'
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-400'
+                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] text-[#111318] dark:text-slate-100 hover:border-slate-300 dark:hover:border-slate-600'
                   }`}
                 >
                   {shareStatus !== 'idle' ? (
@@ -1127,9 +1339,9 @@ export default function RepoDetailView({
               </div>
 
               {/* Quick CLI Install / Clone Block */}
-              <div className="mt-6 pt-6 border-t border-slate-100">
+              <div className="mt-6 pt-6 border-t border-slate-100 dark:border-slate-800/80">
                 <div className="flex items-center justify-between gap-2 mb-2.5">
-                  <span className="text-xs font-medium text-slate-700">Install via Terminal</span>
+                  <span className="text-xs font-medium text-slate-700 dark:text-slate-300">Install via Terminal</span>
                   <div className="flex items-center gap-2 text-xs">
                     {initialApp?.installHint && (
                       <button
@@ -1137,8 +1349,8 @@ export default function RepoDetailView({
                         onClick={() => setInstallMethod('hint')}
                         className={`cursor-pointer transition-colors ${
                           installMethod === 'hint'
-                            ? 'text-[#1D4ED8] font-medium'
-                            : 'text-slate-500 hover:text-[#111318]'
+                            ? 'text-[#1D4ED8] dark:text-[#60A5FA] font-medium'
+                            : 'text-slate-500 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100'
                         }`}
                       >
                         {initialApp.installHint.label}
@@ -1149,8 +1361,8 @@ export default function RepoDetailView({
                       onClick={() => setInstallMethod('git')}
                       className={`cursor-pointer transition-colors ${
                         installMethod === 'git'
-                          ? 'text-[#1D4ED8] font-medium'
-                          : 'text-slate-500 hover:text-[#111318]'
+                          ? 'text-[#1D4ED8] dark:text-[#60A5FA] font-medium'
+                          : 'text-slate-500 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100'
                       }`}
                     >
                       Git
@@ -1160,8 +1372,8 @@ export default function RepoDetailView({
                       onClick={() => setInstallMethod('gh')}
                       className={`cursor-pointer transition-colors ${
                         installMethod === 'gh'
-                          ? 'text-[#1D4ED8] font-medium'
-                          : 'text-slate-500 hover:text-[#111318]'
+                          ? 'text-[#1D4ED8] dark:text-[#60A5FA] font-medium'
+                          : 'text-slate-500 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100'
                       }`}
                     >
                       GitHub CLI
@@ -1169,18 +1381,18 @@ export default function RepoDetailView({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-[#F8F9FB] px-3 py-2.5">
-                  <code className="flex-1 font-mono text-xs text-[#111318] truncate">
+                <div className="flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-[#F8F9FB] dark:bg-[#0E121B] px-3 py-2.5">
+                  <code className="flex-1 font-mono text-xs text-[#111318] dark:text-slate-100 truncate">
                     {activeInstallCommand}
                   </code>
                   <button
                     type="button"
                     onClick={handleCopyCommand}
                     aria-label="Copy install command"
-                    className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-[#1D4ED8] shrink-0 cursor-pointer"
+                    className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] shrink-0 cursor-pointer"
                   >
                     {copiedCmd ? (
-                      <Check className="w-3.5 h-3.5 text-emerald-700" />
+                      <Check className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
                     ) : (
                       <Copy className="w-3.5 h-3.5" />
                     )}
@@ -1189,18 +1401,18 @@ export default function RepoDetailView({
               </div>
 
               {/* Quick direct links */}
-              <div className="mt-5 pt-4 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
+              <div className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
                 <a
                   href={getSourceZipUrl(owner, repo, defaultBranch)}
                   rel="noopener noreferrer"
-                  className="hover:text-[#1D4ED8] transition-colors"
+                  className="hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] transition-colors"
                 >
                   Source ZIP
                 </a>
                 <a
                   href={getSourceTarUrl(owner, repo, defaultBranch)}
                   rel="noopener noreferrer"
-                  className="hover:text-[#1D4ED8] transition-colors"
+                  className="hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] transition-colors"
                 >
                   Source TAR.GZ
                 </a>
@@ -1208,10 +1420,156 @@ export default function RepoDetailView({
                   href={`${safeGitHubUrl}/releases`}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="hover:text-[#1D4ED8] transition-colors"
+                  className="hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] transition-colors"
                 >
                   All Releases
                 </a>
+              </div>
+            </div>
+
+            {/* Repository Metadata Summary Card (License, Last Commit Timestamp, Language Breakdown) */}
+            <div className="bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 p-6 space-y-5">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="font-display text-sm font-semibold text-[#111318] dark:text-slate-100">
+                  Repository Metadata
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('details')}
+                  className="text-xs font-medium text-[#1D4ED8] dark:text-[#60A5FA] hover:underline cursor-pointer"
+                >
+                  Full details
+                </button>
+              </div>
+
+              {/* Last Commit Timestamp & Summary */}
+              <div className="pt-4 border-t border-slate-100 dark:border-slate-800/80">
+                <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+                  <span className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-300">
+                    <Clock className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+                    <span>Last Commit</span>
+                  </span>
+                  <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                    {formatRelativeDate(lastCommitTimestamp)}
+                  </span>
+                </div>
+                <div className="mt-1.5 font-mono text-xs text-[#111318] dark:text-slate-100 tabular-nums">
+                  {loading && !lastCommitTimestamp
+                    ? 'Loading commit timestamp...'
+                    : formatFullDateTime(lastCommitTimestamp)}
+                </div>
+                {latestCommit && (
+                  <div className="mt-2 rounded-lg bg-[#F8F9FB] dark:bg-[#0E121B] border border-slate-100 dark:border-slate-800/80 px-3 py-2">
+                    <p className="text-xs text-[#111318] dark:text-slate-100 line-clamp-2 leading-relaxed">
+                      {latestCommit.message}
+                    </p>
+                    <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                      <span className="truncate">{latestCommit.authorName}</span>
+                      {safeCommitUrl ? (
+                        <a
+                          href={safeCommitUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 font-mono text-[#1D4ED8] dark:text-[#60A5FA] hover:underline shrink-0"
+                        >
+                          <GitCommitHorizontal className="w-3 h-3" />
+                          <span>{latestCommit.shortSha}</span>
+                        </a>
+                      ) : (
+                        <span className="font-mono shrink-0">{latestCommit.shortSha}</span>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* License Information */}
+              <div className="pt-4 border-t border-slate-100 dark:border-slate-800/80">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-300">
+                    <Scale className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+                    <span>License</span>
+                  </span>
+                  {licenseSpdx && (
+                    <span className="font-mono text-slate-500 dark:text-slate-400">{licenseSpdx}</span>
+                  )}
+                </div>
+                <div className="mt-1.5 flex items-center justify-between gap-2 text-xs">
+                  <span className="text-[#111318] dark:text-slate-100 font-medium truncate">
+                    {licenseFullName}
+                  </span>
+                  {safeLicenseUrl && (
+                    <a
+                      href={safeLicenseUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[#1D4ED8] dark:text-[#60A5FA] hover:underline whitespace-nowrap shrink-0"
+                    >
+                      <span>{licenseDetails?.fileName || 'LICENSE'}</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                </div>
+              </div>
+
+              {/* Language Breakdown */}
+              <div className="pt-4 border-t border-slate-100 dark:border-slate-800/80">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-medium text-slate-700 dark:text-slate-300">Languages</span>
+                  {languageEntries.length > 0 && (
+                    <span className="font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                      {Object.keys(languages).length}{' '}
+                      {Object.keys(languages).length === 1 ? 'language' : 'languages'}
+                    </span>
+                  )}
+                </div>
+
+                {loading && languageEntries.length === 0 ? (
+                  <div className="mt-2.5 space-y-2 animate-pulse">
+                    <div className="h-2 w-full rounded-full bg-slate-100 dark:bg-slate-800" />
+                    <div className="h-3 w-2/3 rounded bg-slate-100 dark:bg-slate-800" />
+                  </div>
+                ) : languageEntries.length > 0 ? (
+                  <div className="mt-2.5">
+                    <div className="h-2 w-full rounded-full overflow-hidden flex bg-slate-100 dark:bg-slate-800">
+                      {languageEntries.map((lang) => (
+                        <div
+                          key={lang.name}
+                          style={{
+                            width: `${Math.max(lang.pct, 2)}%`,
+                            backgroundColor: LANGUAGE_COLORS[lang.name] || '#64748B',
+                          }}
+                          title={`${lang.name}: ${lang.pct.toFixed(1)}%`}
+                        />
+                      ))}
+                    </div>
+                    <div className="mt-3 grid grid-cols-2 gap-x-3 gap-y-1.5">
+                      {languageEntries.slice(0, 6).map((lang) => (
+                        <div
+                          key={lang.name}
+                          className="flex items-center justify-between gap-1.5 text-xs min-w-0"
+                        >
+                          <span className="inline-flex items-center gap-1.5 text-slate-700 dark:text-slate-300 min-w-0">
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{
+                                backgroundColor: LANGUAGE_COLORS[lang.name] || '#64748B',
+                              }}
+                            />
+                            <span className="truncate">{lang.name}</span>
+                          </span>
+                          <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+                            {lang.pct.toFixed(1)}%
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
+                    Primary language: <span className="text-[#111318] dark:text-slate-100 font-medium">{primaryLanguage}</span>
+                  </div>
+                )}
               </div>
             </div>
           </aside>

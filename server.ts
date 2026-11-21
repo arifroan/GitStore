@@ -35,7 +35,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`GitShelf server running on http://localhost:${PORT}`);
+    console.log(`GitiStore/GitiHub server running on http://localhost:${PORT}`);
   });
 }
 

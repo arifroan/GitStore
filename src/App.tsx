@@ -1,9 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpRight,
   Download,
-  Search,
-  X,
 } from 'lucide-react';
 import {
   CURATED_APPS,
@@ -12,7 +10,6 @@ import {
 } from './data/curatedApps';
 import {
   formatCompactNumber,
-  formatRelativeDate,
   getSourceZipUrl,
   mapGitHubRepoToStoreApp,
   parseRepoInput,
@@ -31,6 +28,8 @@ import RepoDetailView from './components/RepoDetailView';
 import LibraryDrawer from './components/LibraryDrawer';
 import OpenRepoModal from './components/OpenRepoModal';
 import AuthModal from './components/AuthModal';
+import TopRankingsSection from './components/TopRankingsSection';
+import SearchAutocomplete from './components/SearchAutocomplete';
 import { useFirebaseAuth } from './contexts/FirebaseAuthContext';
 import {
   clearSavedRepositories,
@@ -41,6 +40,8 @@ import {
 } from './lib/firebase';
 
 const LIBRARY_STORAGE_KEY = 'gitshelf_library_v1';
+const SEARCH_HISTORY_STORAGE_KEY = 'gitistore_search_history_v1';
+const MAX_SEARCH_HISTORY = 12;
 
 function loadLibrary(): LibraryItem[] {
   try {
@@ -48,6 +49,20 @@ function loadLibrary(): LibraryItem[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function loadSearchHistory(): string[] {
+  try {
+    const raw = localStorage.getItem(SEARCH_HISTORY_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      .slice(0, MAX_SEARCH_HISTORY);
   } catch {
     return [];
   }
@@ -66,8 +81,9 @@ export default function App() {
   const [platform, setPlatform] = useState<PlatformId>('all');
   const [sortBy, setSortBy] = useState<SortOption>('featured');
 
-  // Live GitHub Search State
+  // Live GitHub Search State & Persistent Search History
   const [searchInput, setSearchInput] = useState('');
+  const [searchHistory, setSearchHistory] = useState<string[]>(loadSearchHistory);
   const [activeSearchQuery, setActiveSearchQuery] = useState('');
   const [searchSort, setSearchSort] = useState<'stars' | 'updated' | 'best-match'>('stars');
   const [searchResults, setSearchResults] = useState<StoreApp[]>([]);
@@ -111,6 +127,37 @@ export default function App() {
       }
     }
   }, [library, canSyncCloud]);
+
+  // Persist search history to localStorage
+  useEffect(() => {
+    try {
+      localStorage.setItem(SEARCH_HISTORY_STORAGE_KEY, JSON.stringify(searchHistory));
+    } catch {
+      // Storage quota or restricted iframe
+    }
+  }, [searchHistory]);
+
+  const recordSearchHistory = (term: string) => {
+    const clean = term.trim();
+    if (!clean) return;
+    setSearchHistory((prev) => {
+      const next = [
+        clean,
+        ...prev.filter((item) => item.toLowerCase() !== clean.toLowerCase()),
+      ];
+      return next.slice(0, MAX_SEARCH_HISTORY);
+    });
+  };
+
+  const handleRemoveSearchHistoryItem = (term: string) => {
+    setSearchHistory((prev) =>
+      prev.filter((item) => item.toLowerCase() !== term.toLowerCase())
+    );
+  };
+
+  const handleClearSearchHistory = () => {
+    setSearchHistory([]);
+  };
 
   // Synchronize saved library with Firestore when signed in
   useEffect(() => {
@@ -274,7 +321,8 @@ export default function App() {
   const runGitHubSearch = async (
     query: string,
     sort: 'stars' | 'updated' | 'best-match' = searchSort,
-    page = 1
+    page = 1,
+    saveToHistory = true
   ) => {
     const trimmed = query.trim();
     if (!trimmed) {
@@ -282,6 +330,10 @@ export default function App() {
       setSearchResults([]);
       setSearchError(null);
       return;
+    }
+
+    if (saveToHistory) {
+      recordSearchHistory(trimmed);
     }
 
     // If the user pasted a direct GitHub URL or owner/repo slug, open it right away
@@ -313,13 +365,22 @@ export default function App() {
     }
   };
 
-  const handleSearchSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    runGitHubSearch(searchInput, searchSort, 1);
+  const handleExecuteSearch = (rawQuery: string) => {
+    setSearchInput(rawQuery);
+    runGitHubSearch(rawQuery, searchSort, 1, true);
     const catalogEl = document.getElementById('catalog');
-    if (catalogEl && !parseRepoInput(searchInput)) {
+    if (catalogEl && rawQuery.trim() && !parseRepoInput(rawQuery)) {
       catalogEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
+  };
+
+  const handleSelectSuggestedRepo = (
+    owner: string,
+    repo: string,
+    initialApp?: StoreApp | null
+  ) => {
+    recordSearchHistory(`${owner}/${repo}`);
+    openRepository(owner, repo, initialApp);
   };
 
   const clearSearch = () => {
@@ -364,7 +425,7 @@ export default function App() {
   const spotlightApp = CURATED_APPS[0];
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#F8F9FB] text-[#111318]">
+    <div className="min-h-screen flex flex-col bg-[#F8F9FB] dark:bg-[#0B0E14] text-[#111318] dark:text-slate-100 transition-colors">
       <Header
         libraryCount={library.length}
         isSignedIn={Boolean(user)}
@@ -392,57 +453,37 @@ export default function App() {
         ) : (
           <>
             {/* Section 1: Storefront Hero (Balanced 2-column split, items-stretch) */}
-            <section className="border-b border-slate-200/80 bg-white">
+            <section className="border-b border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#0E121B]">
               <div className="max-w-[1280px] mx-auto px-6 py-12 lg:py-16">
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-stretch">
                   {/* Left: Editorial Headline + Live GitHub Search & Repo URL Bar */}
                   <div className="lg:col-span-7 flex flex-col justify-between py-1">
                     <div>
-                      <p className="text-xs font-medium text-[#1D4ED8] tracking-wide">
+                      <p className="text-xs font-medium text-[#1D4ED8] dark:text-[#60A5FA] tracking-wide">
                         Open-Source Software Directory
                       </p>
-                      <h1 className="mt-3 font-display text-[clamp(2.25rem,4vw,3.5rem)] font-bold leading-[1.08] tracking-tight text-[#111318] text-balance max-w-2xl">
+                      <h1 className="mt-3 font-display text-[clamp(2.25rem,4vw,3.5rem)] font-bold leading-[1.08] tracking-tight text-[#111318] dark:text-slate-100 text-balance max-w-2xl">
                         Open-source software, ready to install.
                       </h1>
-                      <p className="mt-4 text-base text-slate-600 leading-relaxed max-w-xl">
+                      <p className="mt-4 text-base text-slate-600 dark:text-slate-400 leading-relaxed max-w-xl">
                         Search every public repository on GitHub, inspect documentation and source trees, and download official macOS, Windows, Linux, or archive builds in one place.
                       </p>
 
-                      {/* Unified Live Search + Direct Repo Input */}
-                      <form onSubmit={handleSearchSubmit} className="mt-7 max-w-xl">
-                        <div className="flex flex-col sm:flex-row gap-2.5">
-                          <div className="relative flex-1">
-                            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                            <input
-                              type="text"
-                              value={searchInput}
-                              onChange={(e) => setSearchInput(e.target.value)}
-                              placeholder="Search GitHub apps or paste owner/repo..."
-                              aria-label="Search GitHub repositories or paste owner/repo"
-                              className="w-full pl-10 pr-9 py-3 text-sm rounded-lg border border-slate-300 bg-white text-[#111318] placeholder:text-slate-400 focus:border-[#1D4ED8] focus:outline-none"
-                            />
-                            {searchInput && (
-                              <button
-                                type="button"
-                                onClick={clearSearch}
-                                aria-label="Clear search"
-                                className="absolute right-2.5 top-1/2 -translate-y-1/2 w-6 h-6 inline-flex items-center justify-center rounded text-slate-400 hover:text-slate-700 cursor-pointer"
-                              >
-                                <X className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                          </div>
-                          <button
-                            type="submit"
-                            className="px-5 py-3 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                          >
-                            Search GitHub
-                          </button>
-                        </div>
-                      </form>
+                      {/* Unified Live Search with History & Google/YouTube-style Word Suggestions */}
+                      <SearchAutocomplete
+                        value={searchInput}
+                        onChange={setSearchInput}
+                        onSubmitSearch={handleExecuteSearch}
+                        onSelectRepo={handleSelectSuggestedRepo}
+                        onClear={clearSearch}
+                        history={searchHistory}
+                        onRemoveHistoryItem={handleRemoveSearchHistoryItem}
+                        onClearHistory={handleClearSearchHistory}
+                        curatedApps={CURATED_APPS}
+                      />
 
                       {/* Quiet quick-search text links (no pill spam) */}
-                      <div className="mt-3.5 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-slate-500">
+                      <div className="mt-3.5 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-slate-500 dark:text-slate-400">
                         <span>Popular searches:</span>
                         {['markdown editor', 'local llm', 'terminal emulator', 'video editor'].map(
                           (term, idx) => (
@@ -457,7 +498,7 @@ export default function App() {
                                     .getElementById('catalog')
                                     ?.scrollIntoView({ behavior: 'smooth' });
                                 }}
-                                className="text-slate-700 hover:text-[#1D4ED8] hover:underline underline-offset-2 transition-colors cursor-pointer"
+                                className="text-slate-700 dark:text-slate-300 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] hover:underline underline-offset-2 transition-colors cursor-pointer"
                               >
                                 {term}
                               </button>
@@ -468,31 +509,31 @@ export default function App() {
                     </div>
 
                     {/* Clean quantitative proof strip below copy */}
-                    <div className="mt-10 pt-6 border-t border-slate-100 grid grid-cols-3 gap-6 max-w-lg">
+                    <div className="mt-10 pt-6 border-t border-slate-100 dark:border-slate-800/80 grid grid-cols-3 gap-6 max-w-lg">
                       <div>
-                        <div className="font-mono text-lg font-semibold text-[#111318] tabular-nums">
+                        <div className="font-mono text-lg font-semibold text-[#111318] dark:text-slate-100 tabular-nums">
                           100%
                         </div>
-                        <div className="text-xs text-slate-500 mt-0.5">Official GitHub binaries</div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Official GitHub binaries</div>
                       </div>
                       <div>
-                        <div className="font-mono text-lg font-semibold text-[#111318] tabular-nums">
+                        <div className="font-mono text-lg font-semibold text-[#111318] dark:text-slate-100 tabular-nums">
                           Direct
                         </div>
-                        <div className="text-xs text-slate-500 mt-0.5">ZIP, TAR & OS installers</div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">ZIP, TAR & OS installers</div>
                       </div>
                       <div>
-                        <div className="font-mono text-lg font-semibold text-[#111318] tabular-nums">
+                        <div className="font-mono text-lg font-semibold text-[#111318] dark:text-slate-100 tabular-nums">
                           Live API
                         </div>
-                        <div className="text-xs text-slate-500 mt-0.5">README & source explorer</div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">README & source explorer</div>
                       </div>
                     </div>
                   </div>
 
                   {/* Right: Featured Release Spotlight Card */}
                   <div className="lg:col-span-5 flex">
-                    <div className="relative w-full min-h-[320px] lg:h-full rounded-xl overflow-hidden border border-slate-200 bg-[#ECEFF4] group">
+                    <div className="relative w-full min-h-[320px] lg:h-full rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-[#ECEFF4] dark:bg-[#191F2C] group">
                       <img
                         src={HERO_SHOWCASE_IMAGE}
                         alt="Featured open-source workstation showcase"
@@ -553,21 +594,21 @@ export default function App() {
               {activeSearchQuery ? (
                 <>
                   {/* Live Search Header & Controls */}
-                  <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-6 border-b border-slate-200">
+                  <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-6 border-b border-slate-200 dark:border-slate-800">
                     <div>
-                      <div className="text-xs text-slate-500">Live GitHub Search</div>
-                      <h2 className="mt-1 font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#111318]">
+                      <div className="text-xs text-slate-500 dark:text-slate-400">Live GitHub Search</div>
+                      <h2 className="mt-1 font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#111318] dark:text-slate-100">
                         Results for “{activeSearchQuery}”
                       </h2>
                       {!searchLoading && !searchError && (
-                        <p className="mt-1 text-sm text-slate-500 tabular-nums">
+                        <p className="mt-1 text-sm text-slate-500 dark:text-slate-400 tabular-nums">
                           {searchTotalCount.toLocaleString('en-US')} matching repositories on GitHub
                         </p>
                       )}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-3">
-                      <div className="flex items-center gap-1 p-1 bg-[#ECEFF4] rounded-lg">
+                      <div className="flex items-center gap-1 p-1 bg-[#ECEFF4] dark:bg-[#191F2C] rounded-lg">
                         {(
                           [
                             { id: 'stars', label: 'Most Stars' },
@@ -584,8 +625,8 @@ export default function App() {
                             }}
                             className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                               searchSort === opt.id
-                                ? 'bg-white text-[#111318] shadow-xs'
-                                : 'text-slate-600 hover:text-[#111318]'
+                                ? 'bg-white dark:bg-[#242C3D] text-[#111318] dark:text-slate-100 shadow-xs'
+                                : 'text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100'
                             }`}
                           >
                             {opt.label}
@@ -596,7 +637,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={clearSearch}
-                        className="px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-700 hover:border-slate-300 transition-colors whitespace-nowrap cursor-pointer"
+                        className="px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700 transition-colors whitespace-nowrap cursor-pointer"
                       >
                         Back to Curated
                       </button>
@@ -608,54 +649,54 @@ export default function App() {
                       {Array.from({ length: 6 }).map((_, idx) => (
                         <div
                           key={idx}
-                          className="rounded-xl border border-slate-200 bg-white overflow-hidden animate-pulse"
+                          className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] overflow-hidden animate-pulse"
                         >
-                          <div className="aspect-[4/3] bg-slate-100" />
+                          <div className="aspect-[4/3] bg-slate-100 dark:bg-slate-800" />
                           <div className="p-5 space-y-3">
-                            <div className="h-3 bg-slate-100 rounded w-1/2" />
-                            <div className="h-5 bg-slate-100 rounded w-2/3" />
-                            <div className="h-4 bg-slate-100 rounded w-full" />
+                            <div className="h-3 bg-slate-100 dark:bg-slate-800 rounded w-1/2" />
+                            <div className="h-5 bg-slate-100 dark:bg-slate-800 rounded w-2/3" />
+                            <div className="h-4 bg-slate-100 dark:bg-slate-800 rounded w-full" />
                           </div>
                         </div>
                       ))}
                     </div>
                   ) : searchError ? (
-                    <div className="mt-8 rounded-xl border border-slate-200 bg-white p-10 text-center">
-                      <p className="font-display text-lg font-semibold text-[#111318]">
+                    <div className="mt-8 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] p-10 text-center">
+                      <p className="font-display text-lg font-semibold text-[#111318] dark:text-slate-100">
                         Search temporarily unavailable
                       </p>
-                      <p className="mt-1.5 text-sm text-slate-600 max-w-md mx-auto">
+                      <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400 max-w-md mx-auto">
                         {searchError}
                       </p>
                       <div className="mt-5 flex items-center justify-center gap-3">
                         <button
                           type="button"
                           onClick={() => runGitHubSearch(activeSearchQuery, searchSort, searchPage)}
-                          className="px-4 py-2 text-xs font-medium rounded-lg bg-[#1D4ED8] text-white hover:bg-[#1E40AF] transition-colors cursor-pointer"
+                          className="px-4 py-2 text-xs font-medium rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] dark:bg-[#2563EB] dark:hover:bg-[#3B82F6] text-white transition-colors cursor-pointer"
                         >
                           Retry Search
                         </button>
                         <button
                           type="button"
                           onClick={clearSearch}
-                          className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 text-slate-700 hover:border-slate-300 transition-colors cursor-pointer"
+                          className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-600 transition-colors cursor-pointer"
                         >
                           Browse Curated Apps
                         </button>
                       </div>
                     </div>
                   ) : searchResults.length === 0 ? (
-                    <div className="mt-8 rounded-xl border border-slate-200 bg-white p-10 text-center">
-                      <p className="font-display text-lg font-semibold text-[#111318]">
+                    <div className="mt-8 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] p-10 text-center">
+                      <p className="font-display text-lg font-semibold text-[#111318] dark:text-slate-100">
                         No repositories found
                       </p>
-                      <p className="mt-1.5 text-sm text-slate-600">
+                      <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
                         Try a broader keyword or open a repository directly by its owner/repo slug.
                       </p>
                       <button
                         type="button"
                         onClick={clearSearch}
-                        className="mt-5 px-4 py-2 text-xs font-medium rounded-lg bg-[#111318] text-white hover:bg-[#1D4ED8] transition-colors cursor-pointer"
+                        className="mt-5 px-4 py-2 text-xs font-medium rounded-lg bg-[#111318] hover:bg-[#1D4ED8] dark:bg-slate-100 dark:text-[#0B0E14] dark:hover:bg-[#3B82F6] dark:hover:text-white text-white transition-colors cursor-pointer"
                       >
                         Reset Search
                       </button>
@@ -684,11 +725,11 @@ export default function App() {
                           onClick={() =>
                             runGitHubSearch(activeSearchQuery, searchSort, searchPage - 1)
                           }
-                          className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-700 hover:border-slate-300 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                          className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                         >
                           Previous Page
                         </button>
-                        <span className="font-mono text-xs text-slate-500 tabular-nums">
+                        <span className="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                           Page {searchPage}
                         </span>
                         <button
@@ -697,7 +738,7 @@ export default function App() {
                           onClick={() =>
                             runGitHubSearch(activeSearchQuery, searchSort, searchPage + 1)
                           }
-                          className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-700 hover:border-slate-300 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                          className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                         >
                           Next Page
                         </button>
@@ -710,10 +751,10 @@ export default function App() {
                   {/* Curated Catalog Heading + Category / Platform / Sort Controls */}
                   <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
                     <div>
-                      <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#111318]">
+                      <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#111318] dark:text-slate-100">
                         Curated Open-Source Apps
                       </h2>
-                      <p className="mt-1 text-sm text-slate-600">
+                      <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
                         Verified flagship repositories with live release assets, READMEs, and source inspection.
                       </p>
                     </div>
@@ -723,7 +764,7 @@ export default function App() {
                         aria-label="Filter by operating system"
                         value={platform}
                         onChange={(e) => setPlatform(e.target.value as PlatformId)}
-                        className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-700 focus:border-[#1D4ED8] focus:outline-none cursor-pointer"
+                        className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] text-slate-700 dark:text-slate-200 focus:border-[#1D4ED8] dark:focus:border-[#60A5FA] focus:outline-none cursor-pointer"
                       >
                         <option value="all">All Platforms</option>
                         <option value="macos">macOS</option>
@@ -737,7 +778,7 @@ export default function App() {
                         aria-label="Sort catalog"
                         value={sortBy}
                         onChange={(e) => setSortBy(e.target.value as SortOption)}
-                        className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-700 focus:border-[#1D4ED8] focus:outline-none cursor-pointer"
+                        className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] text-slate-700 dark:text-slate-200 focus:border-[#1D4ED8] dark:focus:border-[#60A5FA] focus:outline-none cursor-pointer"
                       >
                         <option value="featured">Sort: Featured</option>
                         <option value="stars">Sort: Most Stars</option>
@@ -750,7 +791,7 @@ export default function App() {
                   <div
                     role="tablist"
                     aria-label="App categories"
-                    className="mt-6 flex items-center gap-1 p-1 bg-[#ECEFF4] rounded-lg overflow-x-auto"
+                    className="mt-6 flex items-center gap-1 p-1 bg-[#ECEFF4] dark:bg-[#191F2C] rounded-lg overflow-x-auto"
                   >
                     {STORE_CATEGORIES.map((cat) => (
                       <button
@@ -761,8 +802,8 @@ export default function App() {
                         onClick={() => setCategory(cat)}
                         className={`px-3.5 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                           category === cat
-                            ? 'bg-white text-[#111318] shadow-xs'
-                            : 'text-slate-600 hover:text-[#111318]'
+                            ? 'bg-white dark:bg-[#242C3D] text-[#111318] dark:text-slate-100 shadow-xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100'
                         }`}
                       >
                         {cat}
@@ -772,8 +813,8 @@ export default function App() {
 
                   {/* 3-Column Uniform Product Grid */}
                   {filteredCuratedApps.length === 0 ? (
-                    <div className="mt-8 rounded-xl border border-slate-200 bg-white p-12 text-center">
-                      <p className="font-display text-base font-semibold text-[#111318]">
+                    <div className="mt-8 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] p-12 text-center">
+                      <p className="font-display text-base font-semibold text-[#111318] dark:text-slate-100">
                         No apps match the selected filters
                       </p>
                       <button
@@ -782,7 +823,7 @@ export default function App() {
                           setCategory('All Apps');
                           setPlatform('all');
                         }}
-                        className="mt-4 px-4 py-2 text-xs font-medium rounded-lg bg-[#111318] text-white hover:bg-[#1D4ED8] transition-colors cursor-pointer"
+                        className="mt-4 px-4 py-2 text-xs font-medium rounded-lg bg-[#111318] hover:bg-[#1D4ED8] dark:bg-slate-100 dark:text-[#0B0E14] dark:hover:bg-[#3B82F6] dark:hover:text-white text-white transition-colors cursor-pointer"
                       >
                         Reset Filters
                       </button>
@@ -806,114 +847,24 @@ export default function App() {
               )}
             </section>
 
-            {/* Section 3: High-Density Releases & Quick Download Index */}
-            <section
-              id="releases"
-              className="border-t border-slate-200/80 bg-white"
-            >
-              <div className="max-w-[1280px] mx-auto px-6 py-14">
-                <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-6">
-                  <div>
-                    <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#111318]">
-                      Release Directory
-                    </h2>
-                    <p className="mt-1 text-sm text-slate-600">
-                      Quick-access version index with direct source archives and live GitHub inspection.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setOpenRepoModalOpen(true)}
-                    className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 text-[#111318] hover:border-[#1D4ED8] hover:text-[#1D4ED8] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    Inspect Any Repository
-                  </button>
-                </div>
-
-                <div className="overflow-x-auto rounded-xl border border-slate-200">
-                  <table className="w-full text-left border-collapse">
-                    <thead>
-                      <tr className="bg-[#F8F9FB] border-b border-slate-200 text-xs text-slate-500">
-                        <th className="py-3 px-5 font-medium">Application</th>
-                        <th className="py-3 px-4 font-medium">Category</th>
-                        <th className="py-3 px-4 font-medium">Version</th>
-                        <th className="py-3 px-4 font-medium">License</th>
-                        <th className="py-3 px-4 font-medium text-right">Stars</th>
-                        <th className="py-3 px-4 font-medium text-right">Updated</th>
-                        <th className="py-3 px-5 font-medium text-right">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 text-sm bg-white">
-                      {CURATED_APPS.map((app) => (
-                        <tr
-                          key={app.id}
-                          className="hover:bg-[#F8F9FB] transition-colors"
-                        >
-                          <td className="py-3.5 px-5">
-                            <button
-                              type="button"
-                              onClick={() => openRepository(app.owner, app.repo, app)}
-                              className="text-left group cursor-pointer"
-                            >
-                              <div className="font-medium text-[#111318] group-hover:text-[#1D4ED8] transition-colors">
-                                {app.name}
-                              </div>
-                              <div className="font-mono text-xs text-slate-500">
-                                {app.owner}/{app.repo}
-                              </div>
-                            </button>
-                          </td>
-                          <td className="py-3.5 px-4 text-xs text-slate-600 whitespace-nowrap">
-                            {app.category}
-                          </td>
-                          <td className="py-3.5 px-4 font-mono text-xs text-[#111318] tabular-nums whitespace-nowrap">
-                            {app.latestVersion}
-                          </td>
-                          <td className="py-3.5 px-4 text-xs text-slate-600 whitespace-nowrap">
-                            {app.license}
-                          </td>
-                          <td className="py-3.5 px-4 font-mono text-xs text-slate-700 text-right tabular-nums whitespace-nowrap">
-                            {formatCompactNumber(app.stars)}
-                          </td>
-                          <td className="py-3.5 px-4 font-mono text-xs text-slate-500 text-right tabular-nums whitespace-nowrap">
-                            {formatRelativeDate(app.updatedAt)}
-                          </td>
-                          <td className="py-3.5 px-5 text-right whitespace-nowrap">
-                            <div className="inline-flex items-center gap-4 text-xs font-medium">
-                              <a
-                                href={getSourceZipUrl(app.owner, app.repo, app.defaultBranch)}
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 text-slate-600 hover:text-[#111318]"
-                              >
-                                <Download className="w-3.5 h-3.5" />
-                                <span>ZIP</span>
-                              </a>
-                              <button
-                                type="button"
-                                onClick={() => openRepository(app.owner, app.repo, app)}
-                                className="inline-flex items-center gap-1 text-[#1D4ED8] hover:underline underline-offset-2 cursor-pointer"
-                              >
-                                <span>Releases</span>
-                                <ArrowUpRight className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </section>
+            {/* Section 3: Live Top 100 Most Starred & Top 100 Most Popular Repositories */}
+            <TopRankingsSection
+              savedSet={savedSet}
+              onSelectApp={(selected) =>
+                openRepository(selected.owner, selected.repo, selected)
+              }
+              onToggleSave={handleToggleSave}
+              onOpenRepoModal={() => setOpenRepoModalOpen(true)}
+            />
           </>
         )}
       </main>
 
       {/* Minimal Clean Footer */}
-      <footer className="border-t border-slate-200/80 bg-[#F8F9FB]">
-        <div className="max-w-[1280px] mx-auto px-6 py-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
+      <footer className="border-t border-slate-200/80 dark:border-slate-800/80 bg-[#F8F9FB] dark:bg-[#0B0E14]">
+        <div className="max-w-[1280px] mx-auto px-6 py-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
           <div>
-            <span className="font-display font-semibold text-[#111318]">GitShelf</span>
+            <span className="font-display font-semibold text-[#111318] dark:text-slate-100">GitiStore/GitiHub</span>
             <span className="mx-2" aria-hidden="true">·</span>
             <span>Open-source repository storefront powered by the GitHub REST API.</span>
           </div>
@@ -921,7 +872,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => (user ? setLibraryOpen(true) : setAuthModalOpen(true))}
-              className="hover:text-[#111318] transition-colors cursor-pointer"
+              className="hover:text-[#111318] dark:hover:text-slate-100 transition-colors cursor-pointer"
             >
               {user
                 ? githubUsername
@@ -932,14 +883,14 @@ export default function App() {
             <button
               type="button"
               onClick={() => setOpenRepoModalOpen(true)}
-              className="hover:text-[#111318] transition-colors cursor-pointer"
+              className="hover:text-[#111318] dark:hover:text-slate-100 transition-colors cursor-pointer"
             >
               Open Any Repo
             </button>
             <button
               type="button"
               onClick={() => setLibraryOpen(true)}
-              className="hover:text-[#111318] transition-colors cursor-pointer tabular-nums"
+              className="hover:text-[#111318] dark:hover:text-slate-100 transition-colors cursor-pointer tabular-nums"
             >
               Library ({library.length})
             </button>
@@ -947,7 +898,7 @@ export default function App() {
               href="https://github.com/explore"
               target="_blank"
               rel="noopener noreferrer"
-              className="hover:text-[#111318] transition-colors"
+              className="hover:text-[#111318] dark:hover:text-slate-100 transition-colors"
             >
               GitHub Explore
             </a>

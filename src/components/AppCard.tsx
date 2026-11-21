@@ -19,12 +19,12 @@ export default function AppCard({
   const [imgError, setImgError] = useState(false);
 
   return (
-    <article className="group flex flex-col bg-white border border-slate-200/90 rounded-xl overflow-hidden transition-transform duration-150 ease-out hover:-translate-y-0.5 hover:border-slate-300">
+    <article className="group flex flex-col bg-white dark:bg-[#121620] border border-slate-200/90 dark:border-slate-800 rounded-xl overflow-hidden transition-transform duration-150 ease-out hover:-translate-y-0.5 hover:border-slate-300 dark:hover:border-slate-700">
       {/* 4:3 visual lead */}
       <button
         type="button"
         onClick={() => onSelect(app)}
-        className="relative aspect-[4/3] w-full bg-[#ECEFF4] overflow-hidden text-left cursor-pointer"
+        className="relative aspect-[4/3] w-full bg-[#ECEFF4] dark:bg-[#191F2C] overflow-hidden text-left cursor-pointer"
       >
         {!imgError && app.coverImage ? (
           <img
@@ -36,9 +36,9 @@ export default function AppCard({
             className="w-full h-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.02]"
           />
         ) : (
-          <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-slate-100 to-slate-200 text-slate-500 p-6">
+          <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-slate-100 to-slate-200 dark:from-slate-800 dark:to-slate-900 text-slate-500 dark:text-slate-400 p-6">
             <Package className="w-8 h-8 mb-2 stroke-[1.5]" />
-            <span className="font-display text-sm font-semibold text-slate-700">{app.name}</span>
+            <span className="font-display text-sm font-semibold text-slate-700 dark:text-slate-200">{app.name}</span>
           </div>
         )}
         <div
@@ -53,7 +53,7 @@ export default function AppCard({
 
       {/* Card body: uniform field order & clean unboxed metadata */}
       <div className="flex flex-col flex-1 p-5">
-        <div className="flex items-center gap-1.5 text-xs text-slate-500 mb-1.5 truncate">
+        <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 mb-1.5 truncate">
           <span>{app.category}</span>
           <span aria-hidden="true">·</span>
           <span>{app.language}</span>
@@ -66,18 +66,18 @@ export default function AppCard({
           onClick={() => onSelect(app)}
           className="text-left group/title cursor-pointer"
         >
-          <h3 className="font-display text-lg font-semibold text-[#111318] group-hover/title:text-[#1D4ED8] transition-colors truncate">
+          <h3 className="font-display text-lg font-semibold text-[#111318] dark:text-slate-100 group-hover/title:text-[#1D4ED8] dark:group-hover/title:text-[#60A5FA] transition-colors truncate">
             {app.name}
           </h3>
         </button>
 
-        <p className="mt-1.5 text-sm text-slate-600 leading-relaxed line-clamp-2 flex-1">
+        <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400 leading-relaxed line-clamp-2 flex-1">
           {app.tagline}
         </p>
 
         {/* Bottom baseline metrics + working actions */}
-        <div className="mt-5 pt-4 border-t border-slate-100 flex items-center justify-between gap-3">
-          <div className="font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap">
+        <div className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-3">
+          <div className="font-mono text-xs text-slate-600 dark:text-slate-400 tabular-nums whitespace-nowrap">
             {formatCompactNumber(app.stars)} stars
           </div>
 
@@ -88,8 +88,8 @@ export default function AppCard({
               aria-label={isSaved ? `Remove ${app.name} from library` : `Save ${app.name} to library`}
               className={`inline-flex items-center justify-center w-9 h-9 rounded-lg border transition-colors cursor-pointer ${
                 isSaved
-                  ? 'border-[#1D4ED8]/30 bg-[#1D4ED8]/8 text-[#1D4ED8]'
-                  : 'border-slate-200 text-slate-600 hover:text-[#111318] hover:border-slate-300'
+                  ? 'border-[#1D4ED8]/30 bg-[#1D4ED8]/8 text-[#1D4ED8] dark:border-[#60A5FA]/40 dark:bg-[#3B82F6]/15 dark:text-[#60A5FA]'
+                  : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-700'
               }`}
               title={isSaved ? 'Saved in Library' : 'Save to Library'}
             >
@@ -101,7 +101,7 @@ export default function AppCard({
               rel="noopener noreferrer"
               aria-label={`Download ${app.name} source zip`}
               title="Download source ZIP"
-              className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-slate-200 text-slate-600 hover:text-[#111318] hover:border-slate-300 transition-colors"
+              className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-700 transition-colors"
             >
               <Download className="w-4 h-4" />
             </a>
@@ -109,7 +109,7 @@ export default function AppCard({
             <button
               type="button"
               onClick={() => onSelect(app)}
-              className="inline-flex items-center gap-1 px-3.5 py-2 text-xs font-medium text-[#111318] bg-[#F1F3F7] hover:bg-[#1D4ED8] hover:text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1 px-3.5 py-2 text-xs font-medium text-[#111318] dark:text-slate-100 bg-[#F1F3F7] dark:bg-[#1B2230] hover:bg-[#1D4ED8] dark:hover:bg-[#2563EB] hover:text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <span>View</span>
               <ArrowUpRight className="w-3.5 h-3.5" />
