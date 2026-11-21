@@ -12,6 +12,7 @@ import {
   Globe,
   Loader2,
   Package,
+  Share2,
 } from 'lucide-react';
 import type {
   GitHubContentEntry,
@@ -100,6 +101,7 @@ export default function RepoDetailView({
     initialApp?.installHint ? 'hint' : 'git'
   );
   const [copiedCmd, setCopiedCmd] = useState(false);
+  const [shareStatus, setShareStatus] = useState<'idle' | 'shared' | 'copied'>('idle');
 
   // Interactive File Explorer state
   const [currentPath, setCurrentPath] = useState('');
@@ -304,6 +306,50 @@ export default function RepoDetailView({
       setTimeout(() => setCopiedCmd(false), 1800);
     } catch {
       // Clipboard blocked
+    }
+  };
+
+  const handleShare = async () => {
+    const shareData: ShareData = {
+      title: `${displayName} (${owner}/${repo})`,
+      text: displayDesc,
+      url: safeGitHubUrl,
+    };
+
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share(shareData);
+        setShareStatus('shared');
+        setTimeout(() => setShareStatus('idle'), 2000);
+        return;
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return;
+        }
+        // Fall through to clipboard copy if Web Share is disallowed in iframe/desktop context
+      }
+    }
+
+    try {
+      await navigator.clipboard.writeText(safeGitHubUrl);
+      setShareStatus('copied');
+      setTimeout(() => setShareStatus('idle'), 2000);
+    } catch {
+      // Fallback for restricted clipboard contexts
+      const textarea = document.createElement('textarea');
+      textarea.value = safeGitHubUrl;
+      textarea.setAttribute('readonly', '');
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      try {
+        document.execCommand('copy');
+        setShareStatus('copied');
+        setTimeout(() => setShareStatus('idle'), 2000);
+      } finally {
+        textarea.remove();
+      }
     }
   };
 
@@ -1040,19 +1086,45 @@ export default function RepoDetailView({
                 <span className="truncate">{activeDownloadLabel}</span>
               </a>
 
-              {/* Secondary Save to Library button */}
-              <button
-                type="button"
-                onClick={() => onToggleSave(currentStoreApp)}
-                className={`mt-2.5 w-full py-2.5 px-4 rounded-lg border text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
-                  isSaved
-                    ? 'border-[#1D4ED8]/30 bg-[#1D4ED8]/8 text-[#1D4ED8]'
-                    : 'border-slate-200 bg-white text-[#111318] hover:border-slate-300'
-                }`}
-              >
-                {isSaved ? <Check className="w-4 h-4" /> : <Bookmark className="w-4 h-4" />}
-                <span>{isSaved ? 'Saved in Library' : 'Save to Library'}</span>
-              </button>
+              {/* Secondary Save to Library & Share buttons */}
+              <div className="mt-2.5 flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => onToggleSave(currentStoreApp)}
+                  className={`flex-1 py-2.5 px-4 rounded-lg border text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
+                    isSaved
+                      ? 'border-[#1D4ED8]/30 bg-[#1D4ED8]/8 text-[#1D4ED8]'
+                      : 'border-slate-200 bg-white text-[#111318] hover:border-slate-300'
+                  }`}
+                >
+                  {isSaved ? <Check className="w-4 h-4 shrink-0" /> : <Bookmark className="w-4 h-4 shrink-0" />}
+                  <span>{isSaved ? 'Saved' : 'Save'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleShare}
+                  aria-label={`Share ${displayName} repository URL`}
+                  className={`py-2.5 px-4 rounded-lg border text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    shareStatus !== 'idle'
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                      : 'border-slate-200 bg-white text-[#111318] hover:border-slate-300'
+                  }`}
+                >
+                  {shareStatus !== 'idle' ? (
+                    <Check className="w-4 h-4 shrink-0" />
+                  ) : (
+                    <Share2 className="w-4 h-4 shrink-0" />
+                  )}
+                  <span>
+                    {shareStatus === 'shared'
+                      ? 'Shared'
+                      : shareStatus === 'copied'
+                        ? 'Copied'
+                        : 'Share'}
+                  </span>
+                </button>
+              </div>
 
               {/* Quick CLI Install / Clone Block */}
               <div className="mt-6 pt-6 border-t border-slate-100">
