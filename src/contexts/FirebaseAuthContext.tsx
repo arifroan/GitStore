@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import {
+  getAdditionalUserInfo,
   onAuthStateChanged,
   sendEmailVerification,
   signInWithPopup,
@@ -11,15 +12,41 @@ import {
   FIREBASE_PROJECT_ID,
   githubProvider,
   googleProvider,
+  sanitizeGitHubUsername,
 } from '../lib/firebase';
+
+const GITHUB_USERNAME_STORAGE_PREFIX = 'gitshelf_gh_username_';
+
+function loadCachedGitHubUsername(uid: string): string | null {
+  try {
+    return sanitizeGitHubUsername(localStorage.getItem(`${GITHUB_USERNAME_STORAGE_PREFIX}${uid}`));
+  } catch {
+    return null;
+  }
+}
+
+function saveCachedGitHubUsername(uid: string, username: string | null): void {
+  try {
+    const key = `${GITHUB_USERNAME_STORAGE_PREFIX}${uid}`;
+    if (username) {
+      localStorage.setItem(key, username);
+    } else {
+      localStorage.removeItem(key);
+    }
+  } catch {
+    // Storage unavailable
+  }
+}
 
 interface FirebaseAuthContextValue {
   user: User | null;
+  githubUsername: string | null;
   authReady: boolean;
   authLoading: boolean;
   authError: string | null;
   verificationSent: boolean;
   clearAuthError: () => void;
+  setSyncedGitHubUsername: (username: string | null) => void;
   signInWithGitHub: () => Promise<boolean>;
   signInWithGoogle: () => Promise<boolean>;
   signOutUser: () => Promise<void>;
@@ -39,7 +66,7 @@ function mapFirebaseAuthError(error: unknown): string {
     return '';
   }
   if (code === 'auth/operation-not-allowed') {
-    return `GitHub sign-in is not yet enabled in Firebase project "${FIREBASE_PROJECT_ID}". Enable GitHub under Authentication -> Sign-in method in the Firebase Console, or sign in with Google below.`;
+    return `GitHub sign-in is not yet enabled in Firebase project "${FIREBASE_PROJECT_ID}". Enable the GitHub provider in Firebase Console using the callback URL below, or tap Continue with Google above to sync immediately.`;
   }
   if (code === 'auth/account-exists-with-different-credential') {
     return 'An account already exists with the same email address using a different sign-in provider. Please sign in with your original provider.';
@@ -55,6 +82,7 @@ function mapFirebaseAuthError(error: unknown): string {
 
 export function FirebaseAuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
+  const [githubUsername, setGithubUsername] = useState<string | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -64,18 +92,36 @@ export function FirebaseAuthProvider({ children }: { children: React.ReactNode }
     const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
       setUser(nextUser);
       setAuthReady(true);
-      if (!nextUser) {
+      if (nextUser) {
+        const cached = loadCachedGitHubUsername(nextUser.uid);
+        setGithubUsername((prev) => prev ?? cached);
+      } else {
+        setGithubUsername(null);
         setVerificationSent(false);
       }
     });
     return () => unsubscribe();
   }, []);
 
+  const setSyncedGitHubUsername = (username: string | null) => {
+    const clean = sanitizeGitHubUsername(username);
+    setGithubUsername(clean);
+    if (auth.currentUser && clean) {
+      saveCachedGitHubUsername(auth.currentUser.uid, clean);
+    }
+  };
+
   const signInWithGitHub = async (): Promise<boolean> => {
     setAuthLoading(true);
     setAuthError(null);
     try {
-      await signInWithPopup(auth, githubProvider);
+      const credential = await signInWithPopup(auth, githubProvider);
+      const additionalInfo = getAdditionalUserInfo(credential);
+      const capturedUsername = sanitizeGitHubUsername(additionalInfo?.username);
+      if (capturedUsername) {
+        setGithubUsername(capturedUsername);
+        saveCachedGitHubUsername(credential.user.uid, capturedUsername);
+      }
       return true;
     } catch (error) {
       const msg = mapFirebaseAuthError(error);
@@ -106,6 +152,7 @@ export function FirebaseAuthProvider({ children }: { children: React.ReactNode }
     setAuthError(null);
     try {
       await signOut(auth);
+      setGithubUsername(null);
     } catch (error) {
       setAuthError(mapFirebaseAuthError(error));
     } finally {
@@ -145,11 +192,13 @@ export function FirebaseAuthProvider({ children }: { children: React.ReactNode }
     <FirebaseAuthContext.Provider
       value={{
         user,
+        githubUsername,
         authReady,
         authLoading,
         authError,
         verificationSent,
         clearAuthError: () => setAuthError(null),
+        setSyncedGitHubUsername,
         signInWithGitHub,
         signInWithGoogle,
         signOutUser,

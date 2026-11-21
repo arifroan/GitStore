@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Check, Copy, Loader2, X } from 'lucide-react';
 import { useFirebaseAuth } from '../contexts/FirebaseAuthContext';
-import { FIREBASE_AUTH_CALLBACK_URL } from '../lib/firebase';
+import { FIREBASE_AUTH_CALLBACK_URL, FIREBASE_PROJECT_ID } from '../lib/firebase';
 
 interface AuthModalProps {
   open: boolean;
@@ -73,7 +73,7 @@ export default function AuthModal({
               Sign in to sync your library
             </h2>
             <p className="mt-1 text-sm text-slate-600 leading-relaxed">
-              Keep your saved GitHub repositories synchronized in real time across every browser and device.
+              Connect your GitHub account to personalize your library with your GitHub username and keep saved repositories synced across devices.
             </p>
           </div>
           <button
@@ -111,7 +111,7 @@ export default function AuthModal({
                 <path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0 0 24 12c0-6.63-5.37-12-12-12Z" />
               </svg>
             )}
-            <span>Continue with GitHub</span>
+            <span>Sign in with GitHub</span>
           </button>
 
           <button
@@ -149,26 +149,47 @@ export default function AuthModal({
           >
             <p>{authError}</p>
             {showGitHubSetupHint && (
-              <div className="mt-2.5 pt-2.5 border-t border-red-200/70">
-                <p className="text-[11px] font-medium text-red-800 mb-1">
-                  GitHub OAuth Callback URL:
-                </p>
-                <div className="flex items-center gap-2 bg-white rounded border border-red-200 px-2.5 py-1.5">
-                  <code className="flex-1 font-mono text-[11px] text-[#111318] truncate">
-                    {FIREBASE_AUTH_CALLBACK_URL}
-                  </code>
-                  <button
-                    type="button"
-                    onClick={handleCopyCallback}
-                    className="text-slate-600 hover:text-[#111318] shrink-0 cursor-pointer"
-                    aria-label="Copy callback URL"
+              <div className="mt-2.5 pt-2.5 border-t border-red-200/70 space-y-2.5">
+                <div>
+                  <p className="text-[11px] font-medium text-red-800 mb-1">
+                    GitHub OAuth Callback URL:
+                  </p>
+                  <div className="flex items-center gap-2 bg-white rounded border border-red-200 px-2.5 py-1.5">
+                    <code className="flex-1 font-mono text-[11px] text-[#111318] truncate">
+                      {FIREBASE_AUTH_CALLBACK_URL}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={handleCopyCallback}
+                      className="text-slate-600 hover:text-[#111318] shrink-0 cursor-pointer"
+                      aria-label="Copy callback URL"
+                    >
+                      {copiedCallback ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-700" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-medium">
+                  <a
+                    href="https://github.com/settings/developers"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-red-800 underline underline-offset-2 hover:text-red-950"
                   >
-                    {copiedCallback ? (
-                      <Check className="w-3.5 h-3.5 text-emerald-700" />
-                    ) : (
-                      <Copy className="w-3.5 h-3.5" />
-                    )}
-                  </button>
+                    1. Create GitHub OAuth App
+                  </a>
+                  <span aria-hidden="true">·</span>
+                  <a
+                    href={`https://console.firebase.google.com/project/${encodeURIComponent(FIREBASE_PROJECT_ID)}/authentication/providers`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-red-800 underline underline-offset-2 hover:text-red-950"
+                  >
+                    2. Enable in Firebase Console
+                  </a>
                 </div>
               </div>
             )}

@@ -105,11 +105,20 @@ export function handleFirestoreError(
 // --- Blueprint-Synchronized Sanitization Helpers ---
 const VALID_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
 const SLUG_SEGMENT_REGEX = /^[A-Za-z0-9_.-]+$/;
+const GITHUB_USERNAME_REGEX = /^[A-Za-z0-9-]+$/;
 
 function clampString(value: string | null | undefined, maxLength: number, fallback = ''): string {
   const trimmed = (value ?? '').trim();
   const safe = trimmed.length > 0 ? trimmed : fallback;
   return safe.slice(0, maxLength);
+}
+
+export function sanitizeGitHubUsername(value: string | null | undefined): string | null {
+  const cleaned = (value ?? '').trim().replace(/^@+/, '').slice(0, 39);
+  if (!cleaned || !GITHUB_USERNAME_REGEX.test(cleaned)) {
+    return null;
+  }
+  return cleaned;
 }
 
 /**
@@ -130,16 +139,25 @@ function getProviderLabel(user: User): 'github.com' | 'google.com' | 'other' {
 }
 
 /**
- * Creates or refreshes /users/{user.uid} (Master Gate parent document for private library).
+ * Creates or refreshes /users/{user.uid} (Master Gate parent document for private library)
+ * and returns the persisted GitHub username if available.
  */
-export async function ensureUserProfile(user: User): Promise<void> {
+export async function ensureUserProfile(
+  user: User,
+  githubUsername?: string | null
+): Promise<{ githubUsername: string | null }> {
   if (!VALID_ID_REGEX.test(user.uid)) {
     throw new Error('Invalid user UID format.');
   }
 
   const userPath = `users/${user.uid}`;
   const userRef = doc(db, 'users', user.uid);
-  const displayName = clampString(user.displayName || user.email?.split('@')[0], 120, 'GitShelf User');
+  const safeGithubUsername = sanitizeGitHubUsername(githubUsername);
+  const displayName = clampString(
+    user.displayName || safeGithubUsername || user.email?.split('@')[0],
+    120,
+    'GitShelf User'
+  );
   const photoUrl = clampString(user.photoURL, 500, '');
   const provider = getProviderLabel(user);
 
@@ -153,20 +171,34 @@ export async function ensureUserProfile(user: User): Promise<void> {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
+      if (safeGithubUsername) {
+        payload.githubUsername = safeGithubUsername;
+      }
       if (photoUrl) {
         payload.photoUrl = photoUrl;
       }
       await setDoc(userRef, payload);
+      return { githubUsername: safeGithubUsername };
     } else {
+      const existingData = snap.data();
+      const persistedUsername =
+        safeGithubUsername ??
+        sanitizeGitHubUsername(
+          typeof existingData.githubUsername === 'string' ? existingData.githubUsername : null
+        );
       const updatePayload: Record<string, unknown> = {
         displayName,
         provider,
         updatedAt: serverTimestamp(),
       };
+      if (safeGithubUsername) {
+        updatePayload.githubUsername = safeGithubUsername;
+      }
       if (photoUrl) {
         updatePayload.photoUrl = photoUrl;
       }
       await updateDoc(userRef, updatePayload);
+      return { githubUsername: persistedUsername };
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, userPath);

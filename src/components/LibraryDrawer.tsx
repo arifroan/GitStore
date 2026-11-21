@@ -23,6 +23,7 @@ interface LibraryDrawerProps {
   open: boolean;
   items: LibraryItem[];
   user: User | null;
+  githubUsername: string | null;
   syncStatus: 'local' | 'syncing' | 'synced' | 'unverified' | 'error';
   syncError: string | null;
   verificationSent: boolean;
@@ -41,6 +42,7 @@ export default function LibraryDrawer({
   open,
   items,
   user,
+  githubUsername,
   syncStatus,
   syncError,
   verificationSent,
@@ -96,12 +98,12 @@ export default function LibraryDrawer({
       >
         {/* Header */}
         <div className="px-6 py-5 border-b border-slate-200 flex items-center justify-between gap-4">
-          <div>
+          <div className="min-w-0">
             <h2
               id="library-drawer-title"
-              className="font-display text-lg font-semibold text-[#111318]"
+              className="font-display text-lg font-semibold text-[#111318] truncate"
             >
-              Download Library
+              {githubUsername ? `@${githubUsername}'s Library` : 'Download Library'}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
               {items.length} {items.length === 1 ? 'repository' : 'repositories'} saved
@@ -111,7 +113,7 @@ export default function LibraryDrawer({
             type="button"
             onClick={onClose}
             aria-label="Close library"
-            className="w-9 h-9 inline-flex items-center justify-center rounded-lg text-slate-500 hover:text-[#111318] hover:bg-slate-100 transition-colors cursor-pointer"
+            className="w-9 h-9 inline-flex items-center justify-center rounded-lg text-slate-500 hover:text-[#111318] hover:bg-slate-100 transition-colors shrink-0 cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -126,7 +128,7 @@ export default function LibraryDrawer({
                   {user.photoURL ? (
                     <img
                       src={user.photoURL}
-                      alt={user.displayName || 'Account avatar'}
+                      alt={githubUsername ? `@${githubUsername}` : user.displayName || 'Account avatar'}
                       referrerPolicy="no-referrer"
                       className="w-9 h-9 rounded-lg border border-slate-200 object-cover shrink-0"
                     />
@@ -137,17 +139,32 @@ export default function LibraryDrawer({
                   )}
                   <div className="min-w-0">
                     <p className="text-sm font-semibold text-[#111318] truncate">
-                      {user.displayName || user.email || 'Signed-in account'}
+                      {user.displayName || (githubUsername ? `@${githubUsername}` : user.email) || 'Signed-in account'}
                     </p>
-                    <p className="text-xs text-slate-500 truncate">
-                      {syncStatus === 'synced'
-                        ? 'Synced across devices'
-                        : syncStatus === 'syncing'
-                          ? 'Syncing with cloud...'
-                          : syncStatus === 'unverified'
-                            ? 'Verify email to enable cloud sync'
-                            : 'Cloud sync error'}
-                    </p>
+                    <div className="flex items-center gap-1.5 text-xs text-slate-500 truncate">
+                      {githubUsername && (
+                        <>
+                          <a
+                            href={`https://github.com/${encodeURIComponent(githubUsername)}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="font-mono text-[#1D4ED8] hover:underline underline-offset-2 truncate"
+                          >
+                            @{githubUsername}
+                          </a>
+                          <span aria-hidden="true">·</span>
+                        </>
+                      )}
+                      <span className="truncate">
+                        {syncStatus === 'synced'
+                          ? 'Synced across devices'
+                          : syncStatus === 'syncing'
+                            ? 'Syncing with cloud...'
+                            : syncStatus === 'unverified'
+                              ? 'Verify email to enable cloud sync'
+                              : 'Cloud sync error'}
+                      </span>
+                    </div>
                   </div>
                 </div>
                 <button

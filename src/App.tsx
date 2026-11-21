@@ -79,9 +79,11 @@ export default function App() {
   // Firebase Auth & Sync State
   const {
     user,
+    githubUsername,
     authReady,
     authLoading,
     verificationSent,
+    setSyncedGitHubUsername,
     signOutUser,
     sendVerification,
     refreshAuthUser,
@@ -137,8 +139,11 @@ export default function App() {
       if (!user) return;
       try {
         // Ensure Master Gate parent /users/{uid} exists before reading/writing subcollection
-        await ensureUserProfile(user);
+        const profile = await ensureUserProfile(user, githubUsername);
         if (cancelled) return;
+        if (profile.githubUsername && profile.githubUsername !== githubUsername) {
+          setSyncedGitHubUsername(profile.githubUsername);
+        }
 
         // Merge any locally saved repositories into Firestore once on sign-in
         const localItems = loadLibrary();
@@ -221,7 +226,7 @@ export default function App() {
 
     setLibrary((prev) => [next, ...prev]);
     if (canSyncCloud && user) {
-      void ensureUserProfile(user)
+      void ensureUserProfile(user, githubUsername)
         .then(() => upsertSavedRepository(user, next))
         .catch((err) => {
           setSyncStatus('error');
@@ -918,7 +923,11 @@ export default function App() {
               onClick={() => (user ? setLibraryOpen(true) : setAuthModalOpen(true))}
               className="hover:text-[#111318] transition-colors cursor-pointer"
             >
-              {user ? `Account (${user.displayName || 'Synced'})` : 'Sign in to Sync'}
+              {user
+                ? githubUsername
+                  ? `@${githubUsername}`
+                  : `Account (${user.displayName || 'Synced'})`
+                : 'Sign in with GitHub'}
             </button>
             <button
               type="button"
@@ -951,6 +960,7 @@ export default function App() {
         open={libraryOpen}
         items={library}
         user={user}
+        githubUsername={githubUsername}
         syncStatus={syncStatus}
         syncError={syncError}
         verificationSent={verificationSent}

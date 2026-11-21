@@ -18,6 +18,13 @@
           "minLength": 1,
           "description": "User display name from the authentication provider."
         },
+        "githubUsername": {
+          "type": "string",
+          "maxLength": 39,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9-]+$",
+          "description": "Optional GitHub username captured during GitHub OAuth sign-in."
+        },
         "photoUrl": {
           "type": "string",
           "maxLength": 500,
