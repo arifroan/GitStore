@@ -6,6 +6,7 @@ import {
   Download,
   GitCompareArrows,
   Package,
+  Scale,
 } from 'lucide-react';
 import type { StoreApp } from '../types/store';
 import { formatCompactNumber, getSourceZipUrl } from '../lib/githubApi';
@@ -15,9 +16,60 @@ interface AppCardProps {
   app: StoreApp;
   isSaved: boolean;
   isCompared?: boolean;
+  showLicenseChip?: boolean;
+  activeLicenseFilter?: string;
+  onFilterByLicense?: (licenseKey: string) => void;
   onSelect: (app: StoreApp) => void;
   onToggleSave: (app: StoreApp) => void;
   onToggleCompare?: (app: StoreApp) => void;
+}
+
+const PERMISSIVE_LICENSE_KEYS = new Set([
+  'mit',
+  'apache-2.0',
+  'bsd-3-clause',
+  'bsd-2-clause',
+  'isc',
+  'unlicense',
+  'cc0-1.0',
+  'bsl-1.0',
+  'zlib',
+]);
+
+const WEAK_COPYLEFT_KEYS = new Set(['mpl-2.0', 'lgpl-3.0', 'lgpl-2.1', 'epl-2.0']);
+const STRONG_COPYLEFT_KEYS = new Set(['gpl-3.0', 'gpl-2.0', 'agpl-3.0']);
+
+function getLicenseChipClasses(
+  licenseKey: string | null | undefined,
+  isActive: boolean,
+  isInteractive: boolean
+): string {
+  const base =
+    'inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-mono text-[11px] font-medium leading-tight whitespace-nowrap shrink-0 max-w-[144px] transition-colors';
+
+  if (isActive) {
+    return `${base} border-[#1D4ED8]/45 bg-[#1D4ED8]/10 text-[#1D4ED8] dark:border-[#60A5FA]/55 dark:bg-[#3B82F6]/20 dark:text-[#93C5FD] ${
+      isInteractive ? 'cursor-pointer hover:bg-[#1D4ED8]/15 dark:hover:bg-[#3B82F6]/30' : ''
+    }`;
+  }
+
+  const key = (licenseKey || '').toLowerCase();
+  if (PERMISSIVE_LICENSE_KEYS.has(key)) {
+    return `${base} border-emerald-200/90 bg-emerald-50/75 text-emerald-800 dark:border-emerald-800/70 dark:bg-emerald-950/45 dark:text-emerald-300 ${
+      isInteractive ? 'cursor-pointer hover:border-emerald-300 dark:hover:border-emerald-700' : ''
+    }`;
+  }
+  if (WEAK_COPYLEFT_KEYS.has(key)) {
+    return `${base} border-sky-200/90 bg-sky-50/75 text-sky-800 dark:border-sky-800/70 dark:bg-sky-950/45 dark:text-sky-300 ${
+      isInteractive ? 'cursor-pointer hover:border-sky-300 dark:hover:border-sky-700' : ''
+    }`;
+  }
+  if (STRONG_COPYLEFT_KEYS.has(key)) {
+    return `${base} border-amber-200/90 bg-amber-50/75 text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/45 dark:text-amber-300 ${
+      isInteractive ? 'cursor-pointer hover:border-amber-300 dark:hover:border-amber-700' : ''
+    }`;
+  }
+  return `${base} border-slate-200 dark:border-slate-700/80 bg-[#F8F9FB] dark:bg-[#161C29] text-slate-600 dark:text-slate-400`;
 }
 
 const HEALTH_TONE_STYLES: Record<
@@ -55,11 +107,22 @@ export default function AppCard({
   app,
   isSaved,
   isCompared = false,
+  showLicenseChip = false,
+  activeLicenseFilter = '',
+  onFilterByLicense,
   onSelect,
   onToggleSave,
   onToggleCompare,
 }: AppCardProps) {
   const [imgError, setImgError] = useState(false);
+
+  const normalizedLicenseKey = app.licenseKey?.toLowerCase() ?? null;
+  const isLicenseFilterable = Boolean(normalizedLicenseKey && onFilterByLicense);
+  const isLicenseActive = Boolean(
+    normalizedLicenseKey &&
+      activeLicenseFilter &&
+      activeLicenseFilter.toLowerCase() === normalizedLicenseKey
+  );
 
   const health = useMemo(() => computeRepoHealth(app), [app]);
   const toneStyle = HEALTH_TONE_STYLES[health.tone];
@@ -101,13 +164,53 @@ export default function AppCard({
 
       {/* Card body: uniform field order & clean unboxed metadata */}
       <div className="flex flex-col flex-1 p-5">
-        <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 mb-1.5 truncate">
-          <span>{app.category}</span>
-          <span aria-hidden="true">·</span>
-          <span>{app.language}</span>
-          <span aria-hidden="true">·</span>
-          <span>{app.license}</span>
-        </div>
+        {showLicenseChip ? (
+          <div className="flex items-center justify-between gap-2 mb-2 min-w-0">
+            <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 min-w-0 truncate">
+              <span className="truncate">{app.category}</span>
+              <span aria-hidden="true">·</span>
+              <span className="truncate">{app.language}</span>
+            </div>
+
+            {isLicenseFilterable && normalizedLicenseKey ? (
+              <button
+                type="button"
+                onClick={() => onFilterByLicense?.(normalizedLicenseKey)}
+                aria-pressed={isLicenseActive}
+                aria-label={
+                  isLicenseActive
+                    ? `Clear ${app.license} license filter`
+                    : `Filter search results by ${app.license} license`
+                }
+                title={
+                  isLicenseActive
+                    ? `Filtered by ${app.licenseName || app.license} — click to clear`
+                    : `${app.licenseName || app.license} — click to filter by this license`
+                }
+                className={getLicenseChipClasses(normalizedLicenseKey, isLicenseActive, true)}
+              >
+                <Scale className="w-3 h-3 shrink-0" aria-hidden="true" />
+                <span className="truncate">{app.license}</span>
+              </button>
+            ) : (
+              <span
+                title={app.licenseName || app.license}
+                className={getLicenseChipClasses(normalizedLicenseKey, false, false)}
+              >
+                <Scale className="w-3 h-3 shrink-0" aria-hidden="true" />
+                <span className="truncate">{app.license}</span>
+              </span>
+            )}
+          </div>
+        ) : (
+          <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 mb-1.5 truncate">
+            <span>{app.category}</span>
+            <span aria-hidden="true">·</span>
+            <span>{app.language}</span>
+            <span aria-hidden="true">·</span>
+            <span>{app.license}</span>
+          </div>
+        )}
 
         <button
           type="button"

@@ -1237,6 +1237,18 @@ export default function App() {
                             app={app}
                             isSaved={savedSet.has(app.id)}
                             isCompared={comparedSet.has(app.id)}
+                            showLicenseChip
+                            activeLicenseFilter={searchFilters.license}
+                            onFilterByLicense={(licenseKey) => {
+                              const nextLicense =
+                                searchFilters.license.toLowerCase() === licenseKey.toLowerCase()
+                                  ? ''
+                                  : licenseKey;
+                              handleApplyFilters({
+                                ...searchFilters,
+                                license: nextLicense,
+                              });
+                            }}
                             onSelect={(selected) =>
                               openRepository(selected.owner, selected.repo, selected)
                             }

@@ -15,12 +15,19 @@ const ALLOWED_SEARCH_LICENSES = new Set([
   'mit',
   'apache-2.0',
   'gpl-3.0',
+  'gpl-2.0',
   'bsd-3-clause',
   'bsd-2-clause',
   'mpl-2.0',
   'lgpl-3.0',
+  'lgpl-2.1',
   'agpl-3.0',
+  'isc',
   'unlicense',
+  'cc0-1.0',
+  'epl-2.0',
+  'bsl-1.0',
+  'zlib',
 ]);
 const ALLOWED_MIN_STARS = new Set([100, 500, 1000, 5000, 10000, 25000, 50000]);
 

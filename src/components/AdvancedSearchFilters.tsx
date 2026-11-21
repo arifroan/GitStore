@@ -26,10 +26,20 @@ export const FILTER_LICENSES = [
   { value: '', label: 'Any License' },
   { value: 'mit', label: 'MIT' },
   { value: 'apache-2.0', label: 'Apache 2.0' },
-  { value: 'gpl-3.0', label: 'GPL v3' },
+  { value: 'gpl-3.0', label: 'GPL 3.0' },
+  { value: 'gpl-2.0', label: 'GPL 2.0' },
   { value: 'bsd-3-clause', label: 'BSD 3-Clause' },
+  { value: 'bsd-2-clause', label: 'BSD 2-Clause' },
   { value: 'mpl-2.0', label: 'MPL 2.0' },
-  { value: 'agpl-3.0', label: 'AGPL v3' },
+  { value: 'lgpl-3.0', label: 'LGPL 3.0' },
+  { value: 'lgpl-2.1', label: 'LGPL 2.1' },
+  { value: 'agpl-3.0', label: 'AGPL 3.0' },
+  { value: 'isc', label: 'ISC' },
+  { value: 'unlicense', label: 'Unlicense' },
+  { value: 'cc0-1.0', label: 'CC0 1.0' },
+  { value: 'epl-2.0', label: 'EPL 2.0' },
+  { value: 'bsl-1.0', label: 'BSL 1.0' },
+  { value: 'zlib', label: 'Zlib' },
 ];
 
 export const FILTER_MIN_STARS = [

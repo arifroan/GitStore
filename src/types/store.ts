@@ -26,6 +26,8 @@ export interface StoreApp {
   platforms: Exclude<PlatformId, 'all'>[];
   language: string;
   license: string;
+  licenseKey?: string | null;
+  licenseName?: string;
   stars: number;
   forks?: number;
   openIssues?: number;

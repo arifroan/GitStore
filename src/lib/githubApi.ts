@@ -262,8 +262,82 @@ export function inferCategoryFromRepo(repo: GitHubRepoResponse): Exclude<StoreCa
   return 'Developer Tools';
 }
 
+export const FILTERABLE_GITHUB_LICENSE_KEYS = new Set([
+  'mit',
+  'apache-2.0',
+  'gpl-3.0',
+  'gpl-2.0',
+  'bsd-3-clause',
+  'bsd-2-clause',
+  'mpl-2.0',
+  'lgpl-3.0',
+  'lgpl-2.1',
+  'agpl-3.0',
+  'isc',
+  'unlicense',
+  'cc0-1.0',
+  'epl-2.0',
+  'bsl-1.0',
+  'zlib',
+]);
+
+const LICENSE_DISPLAY_LABELS: Record<string, string> = {
+  mit: 'MIT',
+  'apache-2.0': 'Apache 2.0',
+  'gpl-3.0': 'GPL 3.0',
+  'gpl-2.0': 'GPL 2.0',
+  'agpl-3.0': 'AGPL 3.0',
+  'lgpl-3.0': 'LGPL 3.0',
+  'lgpl-2.1': 'LGPL 2.1',
+  'bsd-3-clause': 'BSD 3-Clause',
+  'bsd-2-clause': 'BSD 2-Clause',
+  'mpl-2.0': 'MPL 2.0',
+  isc: 'ISC',
+  unlicense: 'Unlicense',
+  'cc0-1.0': 'CC0 1.0',
+  'epl-2.0': 'EPL 2.0',
+  'bsl-1.0': 'BSL 1.0',
+  zlib: 'Zlib',
+};
+
+export function formatGitHubLicense(
+  license: GitHubRepoResponse['license']
+): { label: string; key: string | null; fullName: string } {
+  if (!license) {
+    return {
+      label: 'No License',
+      key: null,
+      fullName: 'No license detected on GitHub',
+    };
+  }
+
+  const rawKey = (license.key || '').trim().toLowerCase();
+  const rawSpdx = (license.spdx_id || '').trim();
+  const rawName = (license.name || '').trim();
+
+  if (rawSpdx === 'NOASSERTION' || rawKey === 'other') {
+    return {
+      label: 'Custom License',
+      key: null,
+      fullName: rawName && rawName.toLowerCase() !== 'other' ? rawName : 'Custom or non-standard license',
+    };
+  }
+
+  const normalizedKey = rawKey || rawSpdx.toLowerCase();
+  const label =
+    LICENSE_DISPLAY_LABELS[normalizedKey] ||
+    (rawSpdx ? rawSpdx.replace(/-/g, ' ') : rawName || 'Custom License');
+
+  return {
+    label,
+    key: FILTERABLE_GITHUB_LICENSE_KEYS.has(normalizedKey) ? normalizedKey : null,
+    fullName: rawName || label,
+  };
+}
+
 export function mapGitHubRepoToStoreApp(repo: GitHubRepoResponse): StoreApp {
   const category = inferCategoryFromRepo(repo);
+  const parsedLicense = formatGitHubLicense(repo.license);
   return {
     id: repo.full_name,
     owner: repo.owner.login,
@@ -274,7 +348,9 @@ export function mapGitHubRepoToStoreApp(repo: GitHubRepoResponse): StoreApp {
     category,
     platforms: ['macos', 'windows', 'linux'],
     language: repo.language || 'Multi-language',
-    license: repo.license?.spdx_id && repo.license.spdx_id !== 'NOASSERTION' ? repo.license.spdx_id : 'Open Source',
+    license: parsedLicense.label,
+    licenseKey: parsedLicense.key,
+    licenseName: parsedLicense.fullName,
     stars: repo.stargazers_count,
     forks: repo.forks_count,
     openIssues: repo.open_issues_count,
