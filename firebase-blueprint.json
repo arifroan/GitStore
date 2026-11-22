@@ -203,6 +203,102 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "ConnectedOrganization": {
+      "title": "ConnectedOrganization",
+      "description": "A public GitHub Organization connected to a user's library for importing and tracking its repositories inside a linked collection.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 39,
+          "minLength": 1,
+          "pattern": "^[a-z0-9-]+$",
+          "description": "Normalized lowercase GitHub organization login matching the document ID."
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID matching the parent user document."
+        },
+        "login": {
+          "type": "string",
+          "maxLength": 39,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9-]+$",
+          "description": "Canonical GitHub organization handle."
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 100,
+          "minLength": 1,
+          "description": "Display name of the GitHub organization."
+        },
+        "avatarUrl": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional organization avatar URL."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Optional short organization bio."
+        },
+        "collectionId": {
+          "type": "string",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Linked LibraryCollection ID where imported organization repositories are grouped."
+        },
+        "publicReposCount": {
+          "type": "number",
+          "description": "Total public repositories reported by GitHub for the organization."
+        },
+        "importedCount": {
+          "type": "number",
+          "description": "Number of organization repositories imported on the last sync."
+        },
+        "includeForks": {
+          "type": "boolean",
+          "description": "Whether forked repositories are included when syncing this organization."
+        },
+        "includeArchived": {
+          "type": "boolean",
+          "description": "Whether archived repositories are included when syncing this organization."
+        },
+        "lastSyncedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the organization repositories were last synced."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the organization was connected."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the organization record was last updated."
+        }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "login",
+        "name",
+        "collectionId",
+        "publicReposCount",
+        "importedCount",
+        "includeForks",
+        "includeArchived",
+        "lastSyncedAt",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -217,6 +313,10 @@
     "/users/{userId}/library/{itemId}": {
       "schema": { "$ref": "#/entities/SavedRepository" },
       "description": "Per-user synchronized collection of saved GitHub repositories with optional collection assignment, notes, and tags."
+    },
+    "/users/{userId}/organizations/{orgId}": {
+      "schema": { "$ref": "#/entities/ConnectedOrganization" },
+      "description": "Per-user connected GitHub Organizations tracked and synced into library collections."
     }
   }
 }

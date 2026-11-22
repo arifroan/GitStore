@@ -1,17 +1,18 @@
-import { useEffect, useState } from 'react';
-import {
-  ArrowUpRight,
-  Bookmark,
-  Check,
-  GitCompareArrows,
-  RefreshCw,
-} from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { RefreshCw } from 'lucide-react';
 import {
   fetchGitHubTrending,
-  formatCompactNumber,
+  fetchStarSparklines,
+  getCachedStarSparklines,
   mapTrendingItemToStoreApp,
 } from '../lib/githubApi';
-import type { StoreApp, TrendingRepoItem, TrendingSince } from '../types/store';
+import type {
+  StarSparklineSeries,
+  StoreApp,
+  TrendingRepoItem,
+  TrendingSince,
+} from '../types/store';
+import AppCard from './AppCard';
 
 interface TrendingReposSectionProps {
   savedSet: Set<string>;
@@ -58,6 +59,12 @@ export default function TrendingReposSection({
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
+  const [sparklines, setSparklines] = useState<
+    Record<string, StarSparklineSeries | null>
+  >({});
+  const [loadingSparklines, setLoadingSparklines] = useState<Set<string>>(
+    () => new Set()
+  );
 
   const activePeriod =
     TRENDING_PERIODS.find((p) => p.id === since) ?? TRENDING_PERIODS[0];
@@ -97,7 +104,64 @@ export default function TrendingReposSection({
     void loadTrending(since, selectedLanguage, false);
   }, [since, selectedLanguage]);
 
-  const visibleItems = showAll ? items : items.slice(0, INITIAL_VISIBLE_COUNT);
+  const visibleItems = useMemo(
+    () => (showAll ? items : items.slice(0, INITIAL_VISIBLE_COUNT)),
+    [items, showAll]
+  );
+
+  const visibleFullNames = useMemo(
+    () => visibleItems.map((item) => item.fullName),
+    [visibleItems]
+  );
+  const visibleFullNamesKey = visibleFullNames.join('|');
+
+  useEffect(() => {
+    if (visibleFullNames.length === 0) return;
+
+    let cancelled = false;
+    const cached = getCachedStarSparklines(visibleFullNames);
+    if (Object.keys(cached).length > 0) {
+      setSparklines((prev) => ({ ...prev, ...cached }));
+    }
+
+    const missing = visibleFullNames.filter((name) => !(name in cached));
+    if (missing.length === 0) return;
+
+    setLoadingSparklines((prev) => {
+      const next = new Set(prev);
+      for (const name of missing) next.add(name);
+      return next;
+    });
+
+    void fetchStarSparklines(missing)
+      .then((fetched) => {
+        if (cancelled) return;
+        setSparklines((prev) => ({ ...prev, ...fetched }));
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setSparklines((prev) => {
+          const next = { ...prev };
+          for (const name of missing) {
+            if (!(name in next)) next[name] = null;
+          }
+          return next;
+        });
+      })
+      .finally(() => {
+        if (cancelled) return;
+        setLoadingSparklines((prev) => {
+          const next = new Set(prev);
+          for (const name of missing) next.delete(name);
+          return next;
+        });
+      });
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visibleFullNamesKey]);
 
   return (
     <section
@@ -207,7 +271,7 @@ export default function TrendingReposSection({
               {Array.from({ length: 6 }).map((_, idx) => (
                 <div
                   key={idx}
-                  className="rounded-xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#121620] p-5 flex flex-col justify-between min-h-[196px] animate-pulse"
+                  className="rounded-xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#121620] p-5 flex flex-col justify-between min-h-[272px] animate-pulse"
                 >
                   <div>
                     <div className="flex items-center justify-between gap-3">
@@ -217,8 +281,15 @@ export default function TrendingReposSection({
                     <div className="mt-3 h-5 w-2/3 bg-slate-100 dark:bg-slate-800 rounded" />
                     <div className="mt-2.5 h-3.5 w-full bg-slate-100 dark:bg-slate-800 rounded" />
                     <div className="mt-1.5 h-3.5 w-4/5 bg-slate-100 dark:bg-slate-800 rounded" />
+                    <div className="mt-3.5 pt-3 border-t border-slate-100 dark:border-slate-800/80">
+                      <div className="flex items-center justify-between mb-1.5">
+                        <div className="h-3 w-20 bg-slate-100 dark:bg-slate-800 rounded" />
+                        <div className="h-3 w-10 bg-slate-100 dark:bg-slate-800 rounded" />
+                      </div>
+                      <div className="h-11 w-full bg-slate-100 dark:bg-slate-800/80 rounded-md" />
+                    </div>
                   </div>
-                  <div className="mt-5 pt-3.5 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between">
+                  <div className="mt-4 pt-3.5 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between">
                     <div className="h-3.5 w-28 bg-slate-100 dark:bg-slate-800 rounded" />
                     <div className="h-8 w-24 bg-slate-100 dark:bg-slate-800 rounded-lg" />
                   </div>
@@ -266,113 +337,30 @@ export default function TrendingReposSection({
                 const storeApp = mapTrendingItemToStoreApp(item);
                 const isSaved = savedSet.has(item.fullName);
                 const isCompared = comparedSet.has(item.fullName);
+                const sparklineData = sparklines[item.fullName];
+                const isSparklineLoading =
+                  loadingSparklines.has(item.fullName) &&
+                  sparklineData === undefined;
 
                 return (
-                  <article
+                  <AppCard
                     key={`${since}-${item.fullName}`}
-                    className="group flex flex-col justify-between rounded-xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#121620] p-5 transition-transform duration-150 ease-out hover:-translate-y-0.5 hover:border-slate-300 dark:hover:border-slate-700"
-                  >
-                    <div>
-                      {/* Top unboxed metadata row: Rank, Language, Star Gain */}
-                      <div className="flex items-center justify-between gap-3 text-xs">
-                        <div className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400 min-w-0 truncate">
-                          <span className="font-mono font-medium text-slate-400 dark:text-slate-500 tabular-nums">
-                            #{item.rank}
-                          </span>
-                          <span aria-hidden="true">·</span>
-                          <span className="truncate">{item.language}</span>
-                        </div>
-
-                        {typeof item.starsToday === 'number' && item.starsToday > 0 && (
-                          <span className="font-mono font-medium text-emerald-700 dark:text-emerald-400 tabular-nums whitespace-nowrap shrink-0">
-                            +{item.starsToday.toLocaleString('en-US')} {activePeriod.suffix}
-                          </span>
-                        )}
-                      </div>
-
-                      {/* Owner / Repository Name */}
-                      <button
-                        type="button"
-                        onClick={() => onSelectRepo(storeApp)}
-                        className="mt-2.5 text-left group/title block w-full cursor-pointer"
-                      >
-                        <div className="font-mono text-xs text-slate-500 dark:text-slate-400 truncate">
-                          {item.owner}
-                        </div>
-                        <h3 className="mt-0.5 font-display text-lg font-semibold text-[#111318] dark:text-slate-100 group-hover/title:text-[#1D4ED8] dark:group-hover/title:text-[#60A5FA] transition-colors truncate">
-                          {item.repo}
-                        </h3>
-                      </button>
-
-                      {/* Repository Description */}
-                      <p className="mt-2 text-sm text-slate-600 dark:text-slate-400 leading-relaxed line-clamp-2 min-h-[2.625rem]">
-                        {item.description || 'No description provided on GitHub.'}
-                      </p>
-                    </div>
-
-                    {/* Footer Metrics + Compare / Save / View Details */}
-                    <div className="mt-4 pt-3.5 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 font-mono text-xs text-slate-600 dark:text-slate-400 tabular-nums min-w-0 truncate">
-                        <span>{formatCompactNumber(item.stars)} stars</span>
-                        <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
-                          ·
-                        </span>
-                        <span>{formatCompactNumber(item.forks)} forks</span>
-                      </div>
-
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => onToggleCompare(storeApp)}
-                          aria-pressed={isCompared}
-                          aria-label={
-                            isCompared
-                              ? `Remove ${item.fullName} from comparison`
-                              : `Select ${item.fullName} to compare`
-                          }
-                          title={isCompared ? 'Selected for comparison' : 'Compare repository'}
-                          className={`inline-flex items-center justify-center w-8 h-8 rounded-lg border transition-colors cursor-pointer ${
-                            isCompared
-                              ? 'border-[#1D4ED8]/30 bg-[#1D4ED8]/8 text-[#1D4ED8] dark:border-[#60A5FA]/40 dark:bg-[#3B82F6]/15 dark:text-[#60A5FA]'
-                              : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-700'
-                          }`}
-                        >
-                          <GitCompareArrows className="w-3.5 h-3.5" />
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => onToggleSave(storeApp)}
-                          aria-label={
-                            isSaved
-                              ? `Remove ${item.fullName} from library`
-                              : `Save ${item.fullName} to library`
-                          }
-                          title={isSaved ? 'Saved in Library' : 'Save to Library'}
-                          className={`inline-flex items-center justify-center w-8 h-8 rounded-lg border transition-colors cursor-pointer ${
-                            isSaved
-                              ? 'border-[#1D4ED8]/30 bg-[#1D4ED8]/8 text-[#1D4ED8] dark:border-[#60A5FA]/40 dark:bg-[#3B82F6]/15 dark:text-[#60A5FA]'
-                              : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-700'
-                          }`}
-                        >
-                          {isSaved ? (
-                            <Check className="w-3.5 h-3.5" />
-                          ) : (
-                            <Bookmark className="w-3.5 h-3.5" />
-                          )}
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => onSelectRepo(storeApp)}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-[#111318] dark:text-slate-100 bg-[#F1F3F7] dark:bg-[#1B2230] hover:bg-[#1D4ED8] dark:hover:bg-[#2563EB] hover:text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                        >
-                          <span>View Details</span>
-                          <ArrowUpRight className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  </article>
+                    app={storeApp}
+                    variant="trending"
+                    trendingMeta={{
+                      rank: item.rank,
+                      starsDelta: item.starsToday,
+                      periodSuffix: activePeriod.suffix,
+                    }}
+                    showStarSparkline
+                    sparklineData={sparklineData}
+                    sparklineLoading={isSparklineLoading}
+                    isSaved={isSaved}
+                    isCompared={isCompared}
+                    onSelect={onSelectRepo}
+                    onToggleSave={onToggleSave}
+                    onToggleCompare={onToggleCompare}
+                  />
                 );
               })}
             </div>

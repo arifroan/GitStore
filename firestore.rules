@@ -35,6 +35,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidOrgId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 39 && id.matches('^[a-z0-9-]+$');
+    }
+
     function isValidTag(tag) {
       return tag is string && tag.size() >= 1 && tag.size() <= 24;
     }
@@ -93,6 +97,69 @@ service cloud.firestore {
         && data.name.size() <= 40
         && data.color is string
         && data.color in ['blue', 'emerald', 'amber', 'violet', 'rose', 'slate']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Validation Blueprint: ConnectedOrganization ---
+    function isValidConnectedOrganization(data, userId, orgId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerUid',
+          'login',
+          'name',
+          'collectionId',
+          'publicReposCount',
+          'importedCount',
+          'includeForks',
+          'includeArchived',
+          'lastSyncedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerUid',
+          'login',
+          'name',
+          'avatarUrl',
+          'description',
+          'collectionId',
+          'publicReposCount',
+          'importedCount',
+          'includeForks',
+          'includeArchived',
+          'lastSyncedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidOrgId(data.id)
+        && data.id == orgId
+        && data.ownerUid is string
+        && data.ownerUid.size() >= 1
+        && data.ownerUid.size() <= 128
+        && data.ownerUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerUid == userId
+        && data.ownerUid == request.auth.uid
+        && data.login is string
+        && data.login.size() >= 1
+        && data.login.size() <= 39
+        && data.login.matches('^[A-Za-z0-9-]+$')
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 100
+        && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 500))
+        && (!('description' in data) || (data.description is string && data.description.size() <= 300))
+        && isValidCollectionId(data.collectionId)
+        && data.publicReposCount is number
+        && data.publicReposCount >= 0
+        && data.publicReposCount <= 100000
+        && data.importedCount is number
+        && data.importedCount >= 0
+        && data.importedCount <= 1000
+        && data.includeForks is bool
+        && data.includeArchived is bool
+        && data.lastSyncedAt is timestamp
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -234,6 +301,60 @@ service cloud.firestore {
           && isOwner(userId)
           && isValidId(userId)
           && isValidCollectionId(collectionId)
+          && exists(/databases/$(database)/documents/users/$(userId));
+      }
+
+      // --- Subcollection: /users/{userId}/organizations/{orgId} ---
+      match /organizations/{orgId} {
+        allow get: if isOwner(userId)
+          && isValidId(userId)
+          && isValidOrgId(orgId)
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        // Pillar 8: Secure List Query — validates resource.data without get()/exists()
+        allow list: if isOwner(userId)
+          && isValidId(userId)
+          && resource.data.ownerUid == request.auth.uid;
+
+        allow create: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidOrgId(orgId)
+          && isValidConnectedOrganization(incoming(), userId, orgId)
+          && incoming().lastSyncedAt == request.time
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidOrgId(orgId)
+          && isValidConnectedOrganization(incoming(), userId, orgId)
+          && incoming().id == existing().id
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().login == existing().login
+          && incoming().createdAt == existing().createdAt
+          && incoming().lastSyncedAt == request.time
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name',
+            'avatarUrl',
+            'description',
+            'collectionId',
+            'publicReposCount',
+            'importedCount',
+            'includeForks',
+            'includeArchived',
+            'lastSyncedAt',
+            'updatedAt'
+          ])
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow delete: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidOrgId(orgId)
           && exists(/databases/$(database)/documents/users/$(userId));
       }
 

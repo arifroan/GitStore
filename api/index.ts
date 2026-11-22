@@ -577,6 +577,178 @@ apiRouter.get('/github/repo/:owner/:repo', async (req: Request, res: Response) =
   res.status(result.status).json(result.data);
 });
 
+const GITHUB_ORG_LOGIN_REGEX = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
+const ORG_REPOS_CACHE_TTL_MS = 5 * 60 * 1000;
+
+interface RawGitHubOrg {
+  login?: unknown;
+  name?: unknown;
+  avatar_url?: unknown;
+  description?: unknown;
+  html_url?: unknown;
+  public_repos?: unknown;
+}
+
+interface RawGitHubOrgRepo {
+  full_name?: unknown;
+  name?: unknown;
+  description?: unknown;
+  language?: unknown;
+  stargazers_count?: unknown;
+  forks_count?: unknown;
+  default_branch?: unknown;
+  archived?: unknown;
+  fork?: unknown;
+  updated_at?: unknown;
+  pushed_at?: unknown;
+  html_url?: unknown;
+  owner?: { login?: unknown };
+}
+
+apiRouter.get('/github/org/:org/repos', async (req: Request, res: Response) => {
+  const rawOrg = String(req.params.org ?? '').trim().replace(/^@+/, '');
+  if (!rawOrg || !GITHUB_ORG_LOGIN_REGEX.test(rawOrg)) {
+    res.status(400).json({
+      error: 'Invalid GitHub organization handle. Use letters, numbers, and hyphens only.',
+    });
+    return;
+  }
+
+  const includeForks = req.query.includeForks === '1' || req.query.includeForks === 'true';
+  const includeArchived =
+    req.query.includeArchived === '1' || req.query.includeArchived === 'true';
+  const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+  const rawLimit = Number.parseInt(String(req.query.limit ?? '100'), 10);
+  const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 100) : 100;
+
+  const cacheKey = `org-repos::${rawOrg.toLowerCase()}::f=${includeForks ? 1 : 0}::a=${includeArchived ? 1 : 0}::l=${limit}`;
+  if (!forceRefresh) {
+    const cached = getCached(cacheKey);
+    if (cached) {
+      res.status(cached.status).json(cached.data);
+      return;
+    }
+  }
+
+  const encodedOrg = encodeURIComponent(rawOrg);
+  const [orgRes, reposRes] = await Promise.all([
+    fetchGitHubJson(`/orgs/${encodedOrg}`),
+    fetchGitHubJson(
+      `/orgs/${encodedOrg}/repos?type=public&sort=updated&direction=desc&per_page=100&page=1`
+    ),
+  ]);
+
+  if (orgRes.status === 404) {
+    res.status(404).json({
+      error: `GitHub organization "${rawOrg}" was not found. Enter a public organization handle (for example, vercel or supabase).`,
+    });
+    return;
+  }
+
+  if (orgRes.status !== 200 || !orgRes.data || typeof orgRes.data !== 'object') {
+    const message =
+      orgRes.status === 403
+        ? 'GitHub API rate limit reached while looking up this organization. Try again shortly.'
+        : 'Unable to load this GitHub organization right now.';
+    res.status(orgRes.status).json({ error: message });
+    return;
+  }
+
+  if (reposRes.status !== 200 || !Array.isArray(reposRes.data)) {
+    const message =
+      reposRes.status === 403
+        ? 'GitHub API rate limit reached while listing organization repositories. Try again shortly.'
+        : 'Unable to fetch repositories for this GitHub organization right now.';
+    res.status(reposRes.status).json({ error: message });
+    return;
+  }
+
+  const orgObj = orgRes.data as RawGitHubOrg;
+  const login =
+    typeof orgObj.login === 'string' && orgObj.login.trim() ? orgObj.login.trim() : rawOrg;
+  const displayName =
+    typeof orgObj.name === 'string' && orgObj.name.trim() ? orgObj.name.trim() : login;
+  const publicRepos = Math.max(0, Number(orgObj.public_repos ?? 0));
+
+  const filtered = (reposRes.data as RawGitHubOrgRepo[])
+    .filter((item) => {
+      if (!item || typeof item !== 'object') return false;
+      const isFork = item.fork === true;
+      const isArchived = item.archived === true;
+      if (!includeForks && isFork) return false;
+      if (!includeArchived && isArchived) return false;
+      return typeof item.name === 'string' && item.name.trim().length > 0;
+    })
+    .map((item) => {
+      const repoName = String(item.name ?? '').trim();
+      const repoOwner =
+        typeof item.owner?.login === 'string' && item.owner.login.trim()
+          ? item.owner.login.trim()
+          : login;
+      const fullName =
+        typeof item.full_name === 'string' && item.full_name.includes('/')
+          ? item.full_name.trim()
+          : `${repoOwner}/${repoName}`;
+      return {
+        fullName,
+        owner: repoOwner,
+        repo: repoName,
+        name: repoName,
+        description:
+          typeof item.description === 'string' ? item.description.trim().slice(0, 500) : '',
+        language:
+          typeof item.language === 'string' && item.language.trim()
+            ? item.language.trim().slice(0, 60)
+            : 'Multi-language',
+        stars: Math.max(0, Number(item.stargazers_count ?? 0)),
+        forks: Math.max(0, Number(item.forks_count ?? 0)),
+        defaultBranch:
+          typeof item.default_branch === 'string' && item.default_branch.trim()
+            ? item.default_branch.trim().slice(0, 100)
+            : 'main',
+        archived: item.archived === true,
+        fork: item.fork === true,
+        updatedAt:
+          typeof item.pushed_at === 'string' && item.pushed_at
+            ? item.pushed_at
+            : typeof item.updated_at === 'string' && item.updated_at
+              ? item.updated_at
+              : new Date().toISOString(),
+        htmlUrl:
+          typeof item.html_url === 'string' && item.html_url.startsWith('https://github.com/')
+            ? item.html_url
+            : `https://github.com/${encodeURIComponent(repoOwner)}/${encodeURIComponent(repoName)}`,
+      };
+    })
+    .sort((a, b) => b.stars - a.stars);
+
+  const limitedRepos = filtered.slice(0, limit);
+  const payload = {
+    org: {
+      login,
+      name: displayName.slice(0, 100),
+      avatarUrl:
+        typeof orgObj.avatar_url === 'string' && orgObj.avatar_url.startsWith('https://')
+          ? orgObj.avatar_url.slice(0, 500)
+          : null,
+      description:
+        typeof orgObj.description === 'string' ? orgObj.description.trim().slice(0, 300) : '',
+      htmlUrl:
+        typeof orgObj.html_url === 'string' && orgObj.html_url.startsWith('https://github.com/')
+          ? orgObj.html_url
+          : `https://github.com/${encodeURIComponent(login)}`,
+      publicRepos,
+    },
+    repos: limitedRepos,
+    totalMatched: filtered.length,
+    truncated: publicRepos > reposRes.data.length || filtered.length > limitedRepos.length,
+    fetchedAt: new Date().toISOString(),
+  };
+
+  setCached(cacheKey, 200, payload, null, ORG_REPOS_CACHE_TTL_MS);
+  res.json(payload);
+});
+
 apiRouter.get('/github/repo/:owner/:repo/releases', async (req: Request, res: Response) => {
   const { owner, repo } = req.params;
   if (!isValidSegment(owner) || !isValidSegment(repo)) {
@@ -699,39 +871,124 @@ apiRouter.post('/github/releases/latest-batch', async (req: Request, res: Respon
   res.json({ releases });
 });
 
+const MAX_README_BYTES = 1024 * 1024; // 1 MB safety cap
+const RAW_README_CANDIDATES = [
+  'README.md',
+  'readme.md',
+  'README.MD',
+  'Readme.md',
+  'README.markdown',
+  'README',
+];
+
+async function fetchRawReadmeFallback(
+  owner: string,
+  repo: string
+): Promise<{ name: string; path: string; html_url: string; markdown: string } | null> {
+  const safeOwner = encodeURIComponent(owner);
+  const safeRepo = encodeURIComponent(repo);
+
+  for (const filename of RAW_README_CANDIDATES) {
+    const rawUrl = `https://raw.githubusercontent.com/${safeOwner}/${safeRepo}/HEAD/${encodeURIComponent(filename)}`;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 7000);
+    try {
+      const response = await fetch(rawUrl, {
+        headers: {
+          'User-Agent': 'GitStore-App',
+          Accept: 'text/plain, text/markdown;q=0.9',
+        },
+        signal: controller.signal,
+      });
+      if (!response.ok) continue;
+
+      const contentLength = Number(response.headers.get('content-length') || 0);
+      if (contentLength > MAX_README_BYTES) continue;
+
+      const text = await response.text();
+      if (!text || text.length > MAX_README_BYTES) continue;
+
+      return {
+        name: filename,
+        path: filename,
+        html_url: `https://github.com/${safeOwner}/${safeRepo}/blob/HEAD/${encodeURIComponent(filename)}`,
+        markdown: text,
+      };
+    } catch {
+      // Try next candidate
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  return null;
+}
+
 apiRouter.get('/github/repo/:owner/:repo/readme', async (req: Request, res: Response) => {
   const { owner, repo } = req.params;
   if (!isValidSegment(owner) || !isValidSegment(repo)) {
     res.status(400).json({ error: 'Invalid repository owner or name.' });
     return;
   }
-  const result = await fetchGitHubJson(
-    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/readme`
-  );
-  if (result.status !== 200 || !result.data || typeof result.data !== 'object') {
-    res.status(result.status).json(result.data);
+
+  const cacheKey = `readme:${owner.toLowerCase()}/${repo.toLowerCase()}`;
+  const cached = getCached(cacheKey);
+  if (cached) {
+    res.status(cached.status).json(cached.data);
     return;
   }
 
-  const payload = result.data as {
-    content?: string;
-    encoding?: string;
-    name?: string;
-    path?: string;
-    html_url?: string;
-  };
+  const result = await fetchGitHubJson(
+    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/readme`
+  );
 
-  let markdown = '';
-  if (payload.content && payload.encoding === 'base64') {
-    markdown = Buffer.from(payload.content.replace(/\n/g, ''), 'base64').toString('utf-8');
+  if (result.status === 200 && result.data && typeof result.data === 'object') {
+    const payload = result.data as {
+      content?: string;
+      encoding?: string;
+      name?: string;
+      path?: string;
+      html_url?: string;
+    };
+
+    let markdown = '';
+    if (payload.content && payload.encoding === 'base64') {
+      markdown = Buffer.from(payload.content.replace(/\n/g, ''), 'base64').toString('utf-8');
+    }
+
+    if (markdown) {
+      const responseBody = {
+        name: payload.name ?? 'README.md',
+        path: payload.path ?? 'README.md',
+        html_url: payload.html_url ?? `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}#readme`,
+        markdown,
+      };
+      setCached(cacheKey, 200, responseBody, null, CACHE_TTL_MS);
+      res.json(responseBody);
+      return;
+    }
   }
 
-  res.json({
-    name: payload.name ?? 'README.md',
-    path: payload.path ?? 'README.md',
-    html_url: payload.html_url ?? '',
-    markdown,
-  });
+  // Fallback to raw.githubusercontent.com when REST API is rate-limited, unavailable, or returns empty
+  const rawFallback = await fetchRawReadmeFallback(owner, repo);
+  if (rawFallback) {
+    setCached(cacheKey, 200, rawFallback, null, CACHE_TTL_MS);
+    res.json(rawFallback);
+    return;
+  }
+
+  if (result.status === 404) {
+    const notFoundBody = { error: 'No README file was found in this repository.' };
+    setCached(cacheKey, 404, notFoundBody, null, 2 * 60 * 1000);
+    res.status(404).json(notFoundBody);
+    return;
+  }
+
+  res.status(result.status >= 400 ? result.status : 502).json(
+    result.data && typeof result.data === 'object'
+      ? result.data
+      : { error: 'Unable to load README documentation right now.' }
+  );
 });
 
 apiRouter.get('/github/repo/:owner/:repo/languages', async (req: Request, res: Response) => {
@@ -744,6 +1001,403 @@ apiRouter.get('/github/repo/:owner/:repo/languages', async (req: Request, res: R
     `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/languages`
   );
   res.status(result.status).json(result.data);
+});
+
+const CONTRIBUTORS_CACHE_TTL_MS = 15 * 60 * 1000;
+
+async function fetchContributorsCountFromHtml(
+  owner: string,
+  repo: string
+): Promise<{ count: number; isApproximate: boolean } | null> {
+  const safeOwner = encodeURIComponent(owner);
+  const safeRepo = encodeURIComponent(repo);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 6500);
+  try {
+    const response = await fetch(`${GITHUB_WEB_ORIGIN}/${safeOwner}/${safeRepo}`, {
+      headers: {
+        'User-Agent': 'GitStore-App',
+        Accept: 'text/html,application/xhtml+xml',
+      },
+      signal: controller.signal,
+    });
+    if (!response.ok) return null;
+    const html = await response.text();
+    const match = html.match(
+      /href="\/[^"]+\/graphs\/contributors"[^>]*>[\s\S]*?<span[^>]*class="[^"]*Counter[^"]*"[^>]*title="([^"]+)"/i
+    );
+    const rawCounter = match?.[1] ?? html.match(
+      /href="\/[^"]+\/graphs\/contributors"[^>]*>[\s\S]*?<span[^>]*class="[^"]*Counter[^"]*"[^>]*>([^<]+)</i
+    )?.[1];
+    if (!rawCounter) return null;
+    const cleaned = rawCounter.replace(/,/g, '').trim();
+    const hasPlus = cleaned.endsWith('+');
+    const numeric = Number.parseInt(cleaned.replace(/\+$/, ''), 10);
+    if (!Number.isFinite(numeric) || numeric < 0) return null;
+    return { count: numeric, isApproximate: hasPlus };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+apiRouter.get('/github/repo/:owner/:repo/contributors', async (req: Request, res: Response) => {
+  const { owner, repo } = req.params;
+  if (!isValidSegment(owner) || !isValidSegment(repo)) {
+    res.status(400).json({ error: 'Invalid repository owner or name.' });
+    return;
+  }
+
+  const cacheKey = `contributors:${owner.toLowerCase()}/${repo.toLowerCase()}`;
+  const cached = getCached(cacheKey);
+  if (cached) {
+    res.status(cached.status).json(cached.data);
+    return;
+  }
+
+  const htmlUrl = `${GITHUB_WEB_ORIGIN}/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/graphs/contributors`;
+  const result = await fetchGitHubResponse(
+    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contributors?per_page=1&anon=false`
+  );
+
+  if (result.status === 204) {
+    const payload = { count: 0, isApproximate: false, htmlUrl };
+    setCached(cacheKey, 200, payload, null, CONTRIBUTORS_CACHE_TTL_MS);
+    res.json(payload);
+    return;
+  }
+
+  if (result.status === 200 && Array.isArray(result.data)) {
+    const lastPage = parseLastPageFromLink(result.linkHeader);
+    const count = lastPage ?? result.data.length;
+    const payload = { count, isApproximate: false, htmlUrl };
+    setCached(cacheKey, 200, payload, null, CONTRIBUTORS_CACHE_TTL_MS);
+    res.json(payload);
+    return;
+  }
+
+  // Fallback to GitHub repository HTML counter when REST is rate-limited or contributor list is too large
+  const htmlFallback = await fetchContributorsCountFromHtml(owner, repo);
+  if (htmlFallback) {
+    const payload = {
+      count: htmlFallback.count,
+      isApproximate: htmlFallback.isApproximate,
+      htmlUrl,
+    };
+    setCached(cacheKey, 200, payload, null, CONTRIBUTORS_CACHE_TTL_MS);
+    res.json(payload);
+    return;
+  }
+
+  if (result.status === 404) {
+    res.status(404).json({ error: 'Repository not found.' });
+    return;
+  }
+
+  res.json({ count: null, isApproximate: false, htmlUrl });
+});
+
+const TOPIC_SLUG_REGEX = /^[a-z0-9][a-z0-9-]{0,49}$/;
+const SIMILAR_CACHE_TTL_MS = 15 * 60 * 1000;
+const GENERIC_GITHUB_TOPICS = new Set([
+  'awesome',
+  'awesome-list',
+  'open-source',
+  'opensource',
+  'github',
+  'hacktoberfest',
+  'library',
+  'framework',
+  'tool',
+  'tools',
+  'app',
+  'application',
+  'software',
+  'project',
+  'utility',
+  'utilities',
+  'cross-platform',
+  'free',
+  'mit',
+  'apache',
+  'gpl',
+]);
+
+interface RawGitHubSearchRepo {
+  id: number;
+  name: string;
+  full_name: string;
+  description: string | null;
+  html_url: string;
+  homepage: string | null;
+  stargazers_count: number;
+  forks_count: number;
+  open_issues_count: number;
+  language: string | null;
+  topics?: string[];
+  default_branch: string;
+  pushed_at: string;
+  updated_at: string;
+  created_at: string;
+  archived?: boolean;
+  fork?: boolean;
+  license?: {
+    key?: string;
+    name?: string;
+    spdx_id?: string | null;
+  } | null;
+  owner: {
+    login: string;
+    avatar_url?: string;
+  };
+}
+
+function formatSimilarLicenseLabel(
+  license: RawGitHubSearchRepo['license']
+): { label: string; key: string | null; fullName: string } {
+  if (!license) {
+    return { label: 'No License', key: null, fullName: 'No license detected' };
+  }
+  const spdx = (license.spdx_id || '').trim();
+  const key = (license.key || '').trim().toLowerCase();
+  const name = (license.name || '').trim();
+  if (spdx === 'NOASSERTION' || key === 'other') {
+    return {
+      label: 'Custom License',
+      key: null,
+      fullName: name && name.toLowerCase() !== 'other' ? name : 'Custom License',
+    };
+  }
+  const label = spdx ? spdx.replace(/-/g, ' ') : name || 'Custom License';
+  return {
+    label,
+    key: key && ALLOWED_SEARCH_LICENSES.has(key) ? key : null,
+    fullName: name || label,
+  };
+}
+
+function rankRepoTopics(topics: string[], repoName: string, language: string | null): string[] {
+  const repoLower = repoName.toLowerCase();
+  const langLower = (language || '').toLowerCase();
+  const seen = new Set<string>();
+  const valid: string[] = [];
+
+  for (const raw of topics) {
+    const t = raw.trim().toLowerCase();
+    if (!TOPIC_SLUG_REGEX.test(t) || seen.has(t)) continue;
+    seen.add(t);
+    valid.push(t);
+  }
+
+  return valid.sort((a, b) => {
+    const score = (topic: string) => {
+      let s = 0;
+      if (topic === repoLower) s -= 4; // Avoid searching by the repo's own brand name first
+      if (GENERIC_GITHUB_TOPICS.has(topic)) s -= 3;
+      if (langLower && topic === langLower) s -= 1; // Language can be combined separately
+      return s;
+    };
+    return score(b) - score(a);
+  });
+}
+
+function extractFallbackKeywords(description: string | null, repoName: string): string[] {
+  const stopWords = new Set([
+    'a', 'an', 'the', 'and', 'or', 'for', 'with', 'that', 'this', 'from', 'into',
+    'your', 'using', 'built', 'open', 'source', 'free', 'fast', 'simple', 'modern',
+    'based', 'written', 'powered', 'tool', 'tools', 'library', 'framework', 'app',
+  ]);
+  const raw = `${description || ''} ${repoName.replace(/[-_]/g, ' ')}`
+    .toLowerCase()
+    .replace(/[^a-z0-9\s-]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 3 && w.length <= 24 && !stopWords.has(w));
+  return Array.from(new Set(raw)).slice(0, 3);
+}
+
+apiRouter.get('/github/repo/:owner/:repo/similar', async (req: Request, res: Response) => {
+  const { owner, repo } = req.params;
+  if (!isValidSegment(owner) || !isValidSegment(repo)) {
+    res.status(400).json({ error: 'Invalid repository owner or name.' });
+    return;
+  }
+
+  const rawTopic = typeof req.query.topic === 'string' ? req.query.topic.trim().toLowerCase() : '';
+  if (rawTopic && !TOPIC_SLUG_REGEX.test(rawTopic)) {
+    res.status(400).json({ error: 'Invalid GitHub topic tag.' });
+    return;
+  }
+
+  const limit = Math.min(Math.max(Number.parseInt(String(req.query.limit ?? '6'), 10) || 6, 1), 9);
+  const targetSlug = `${owner.toLowerCase()}/${repo.toLowerCase()}`;
+  const cacheKey = `similar:${targetSlug}:${rawTopic || 'all'}:${limit}`;
+  const cached = getCached(cacheKey);
+  if (cached) {
+    res.status(cached.status).json(cached.data);
+    return;
+  }
+
+  const repoResult = await fetchGitHubJson(
+    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`
+  );
+  if (repoResult.status !== 200 || !repoResult.data || typeof repoResult.data !== 'object') {
+    res.status(repoResult.status >= 400 ? repoResult.status : 502).json(
+      repoResult.data && typeof repoResult.data === 'object'
+        ? repoResult.data
+        : { error: 'Could not inspect repository topics.' }
+    );
+    return;
+  }
+
+  const sourceRepo = repoResult.data as RawGitHubSearchRepo;
+  const sourceLanguage = sourceRepo.language && TRENDING_LANGUAGE_REGEX.test(sourceRepo.language)
+    ? sourceRepo.language
+    : null;
+  const rawSourceTopics = Array.isArray(sourceRepo.topics) ? sourceRepo.topics : [];
+  const rankedTopics = rankRepoTopics(rawSourceTopics, sourceRepo.name || repo, sourceLanguage);
+  const sourceTopicSet = new Set(rankedTopics);
+
+  const candidatesMap = new Map<string, RawGitHubSearchRepo>();
+  const activeTopics: string[] = [];
+  let strategy: 'topics' | 'language-fallback' = 'topics';
+  let lastErrorStatus = 200;
+  let lastErrorData: unknown = null;
+
+  const runSearch = async (query: string, perPage: number) => {
+    const params = new URLSearchParams({
+      q: query,
+      sort: 'stars',
+      order: 'desc',
+      per_page: String(perPage),
+    });
+    const searchRes = await fetchGitHubJson(`/search/repositories?${params.toString()}`);
+    if (searchRes.status === 200 && searchRes.data && typeof searchRes.data === 'object') {
+      const items = (searchRes.data as { items?: RawGitHubSearchRepo[] }).items;
+      if (Array.isArray(items)) {
+        for (const item of items) {
+          if (!item?.full_name || item.archived || item.fork) continue;
+          const lowerFull = item.full_name.toLowerCase();
+          if (lowerFull === targetSlug) continue;
+          if (!candidatesMap.has(lowerFull)) {
+            candidatesMap.set(lowerFull, item);
+          }
+        }
+      }
+    } else {
+      lastErrorStatus = searchRes.status;
+      lastErrorData = searchRes.data;
+    }
+  };
+
+  if (rawTopic) {
+    activeTopics.push(rawTopic);
+    await runSearch(`topic:${rawTopic} archived:false fork:false`, Math.min(limit + 8, 20));
+  } else if (rankedTopics.length > 0) {
+    const primary = rankedTopics[0];
+    const secondary = rankedTopics[1];
+
+    if (secondary) {
+      activeTopics.push(primary, secondary);
+      await runSearch(
+        `topic:${primary} topic:${secondary} archived:false fork:false`,
+        Math.min(limit + 6, 18)
+      );
+    }
+
+    if (candidatesMap.size < limit) {
+      if (!activeTopics.includes(primary)) activeTopics.push(primary);
+      const langClause =
+        sourceLanguage && sourceLanguage.toLowerCase() !== primary
+          ? ` language:${sourceLanguage}`
+          : '';
+      await runSearch(
+        `topic:${primary}${langClause} archived:false fork:false`,
+        Math.min(limit + 8, 20)
+      );
+    }
+
+    if (candidatesMap.size < Math.min(limit, 3) && sourceLanguage && sourceLanguage.toLowerCase() !== primary) {
+      await runSearch(`topic:${primary} archived:false fork:false`, Math.min(limit + 8, 20));
+    }
+  } else {
+    strategy = 'language-fallback';
+    const keywords = extractFallbackKeywords(sourceRepo.description, sourceRepo.name || repo);
+    const parts: string[] = [];
+    if (keywords.length > 0) parts.push(keywords.slice(0, 2).join(' '));
+    if (sourceLanguage) parts.push(`language:${sourceLanguage}`);
+    parts.push('archived:false', 'fork:false', 'stars:>=100');
+    await runSearch(parts.join(' '), Math.min(limit + 8, 20));
+  }
+
+  if (candidatesMap.size === 0 && lastErrorStatus >= 400) {
+    res.status(lastErrorStatus).json(
+      lastErrorData && typeof lastErrorData === 'object'
+        ? lastErrorData
+        : { error: 'GitHub search is temporarily unavailable.' }
+    );
+    return;
+  }
+
+  const scored = Array.from(candidatesMap.values()).map((item) => {
+    const itemTopics = Array.isArray(item.topics)
+      ? item.topics.map((t) => t.toLowerCase()).filter((t) => TOPIC_SLUG_REGEX.test(t))
+      : [];
+    const sharedTopics = rawTopic
+      ? itemTopics.filter((t) => t === rawTopic || sourceTopicSet.has(t))
+      : itemTopics.filter((t) => sourceTopicSet.has(t));
+
+    // Prioritize higher shared-topic overlap, matching language, and strong community adoption
+    const sameLangBonus =
+      sourceLanguage && item.language && item.language.toLowerCase() === sourceLanguage.toLowerCase()
+        ? 1.5
+        : 0;
+    const starLog = Math.log10(Math.max(10, item.stargazers_count || 10));
+    const score = sharedTopics.length * 4 + sameLangBonus + starLog;
+    const parsedLicense = formatSimilarLicenseLabel(item.license);
+
+    return {
+      score,
+      item: {
+        id: item.id,
+        owner: item.owner?.login || item.full_name.split('/')[0] || '',
+        repo: item.name,
+        fullName: item.full_name,
+        description:
+          item.description?.trim() || 'Open-source repository on GitHub.',
+        language: item.language || 'Multi-language',
+        stars: item.stargazers_count || 0,
+        forks: item.forks_count || 0,
+        openIssues: item.open_issues_count || 0,
+        license: parsedLicense.label,
+        licenseKey: parsedLicense.key,
+        licenseName: parsedLicense.fullName,
+        defaultBranch: item.default_branch || 'main',
+        updatedAt: item.pushed_at || item.updated_at || new Date().toISOString(),
+        createdAt: item.created_at,
+        homepage: item.homepage || undefined,
+        htmlUrl: item.html_url,
+        avatarUrl: item.owner?.avatar_url,
+        topics: itemTopics.slice(0, 8),
+        sharedTopics: sharedTopics.slice(0, 4),
+      },
+    };
+  });
+
+  scored.sort((a, b) => b.score - a.score || b.item.stars - a.item.stars);
+
+  const responsePayload = {
+    owner: sourceRepo.owner?.login || owner,
+    repo: sourceRepo.name || repo,
+    sourceTopics: rankedTopics.slice(0, 10),
+    activeTopics,
+    selectedTopic: rawTopic || null,
+    strategy,
+    items: scored.slice(0, limit).map((entry) => entry.item),
+  };
+
+  setCached(cacheKey, 200, responsePayload, null, SIMILAR_CACHE_TTL_MS);
+  res.json(responsePayload);
 });
 
 const MAX_LICENSE_PREVIEW_BYTES = 16 * 1024;
@@ -1228,6 +1882,272 @@ async function fetchOssInsightStarHistory(repoId: number): Promise<OssInsightSta
     clearTimeout(timer);
   }
 }
+
+const SPARKLINE_CACHE_TTL_MS = 30 * 60 * 1000;
+const OSSINSIGHT_REPO_ID_TTL_MS = 6 * 60 * 60 * 1000;
+
+interface OssInsightRecentStarRow {
+  idx?: number;
+  current_period_day?: string;
+  current_period_day_stars?: number | string;
+  last_period_day?: string;
+  last_period_day_stars?: number | string;
+}
+
+interface SparklinePoint {
+  date: string;
+  label: string;
+  stars: number;
+  cumulative: number;
+}
+
+interface SparklineSeriesPayload {
+  fullName: string;
+  totalAdded30d: number;
+  peakDay: {
+    label: string;
+    stars: number;
+  } | null;
+  source: 'ossinsight' | 'github';
+  points: SparklinePoint[];
+}
+
+async function fetchOssInsightRepoId(owner: string, repo: string): Promise<number | null> {
+  const cacheKey = `oss-repo-id::${owner.toLowerCase()}/${repo.toLowerCase()}`;
+  const cached = getCached(cacheKey);
+  if (cached) {
+    return typeof cached.data === 'number' && cached.data > 0 ? cached.data : null;
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const response = await fetch(
+      `https://api.ossinsight.io/gh/repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`,
+      {
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': 'GitiStore-App',
+        },
+        signal: controller.signal,
+      }
+    );
+    if (!response.ok) return null;
+    const json = (await response.json()) as { data?: { id?: number | string } };
+    const id = Number(json?.data?.id ?? 0);
+    if (Number.isFinite(id) && id > 0) {
+      setCached(cacheKey, 200, id, null, OSSINSIGHT_REPO_ID_TTL_MS);
+      return id;
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function build30DaySeriesFromDayCounts(
+  fullName: string,
+  countsByDay: Map<string, number>,
+  source: 'ossinsight' | 'github'
+): SparklineSeriesPayload {
+  const nowDate = new Date();
+  const todayUtcMs = Date.UTC(
+    nowDate.getUTCFullYear(),
+    nowDate.getUTCMonth(),
+    nowDate.getUTCDate()
+  );
+  const windowStartMs = todayUtcMs - (STAR_GROWTH_WINDOW_DAYS - 1) * DAY_MS;
+
+  const points: SparklinePoint[] = [];
+  let running = 0;
+  let peakDay: { label: string; stars: number } | null = null;
+
+  for (let i = 0; i < STAR_GROWTH_WINDOW_DAYS; i += 1) {
+    const isoDate = new Date(windowStartMs + i * DAY_MS).toISOString().slice(0, 10);
+    const stars = Math.max(0, Math.round(countsByDay.get(isoDate) ?? 0));
+    running += stars;
+    const label = formatUtcDayLabel(isoDate);
+    points.push({
+      date: isoDate,
+      label,
+      stars,
+      cumulative: running,
+    });
+    if (stars > 0 && (!peakDay || stars > peakDay.stars)) {
+      peakDay = { label, stars };
+    }
+  }
+
+  return {
+    fullName,
+    totalAdded30d: running,
+    peakDay,
+    source,
+    points,
+  };
+}
+
+async function fetchOssInsightRecentStars30d(
+  owner: string,
+  repo: string
+): Promise<SparklineSeriesPayload | null> {
+  const fullName = `${owner}/${repo}`;
+  const repoId = await fetchOssInsightRepoId(owner, repo);
+  if (!repoId) return null;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6500);
+  try {
+    const response = await fetch(
+      `https://api.ossinsight.io/q/analyze-recent-stars?repoId=${encodeURIComponent(String(repoId))}`,
+      {
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': 'GitiStore-App',
+        },
+        signal: controller.signal,
+      }
+    );
+    if (!response.ok) return null;
+    const json = (await response.json()) as { data?: unknown };
+    if (!Array.isArray(json.data) || json.data.length === 0) return null;
+
+    const rows = json.data as OssInsightRecentStarRow[];
+    const countsByDay = new Map<string, number>();
+
+    for (const row of rows) {
+      if (typeof row.current_period_day === 'string' && row.current_period_day.length >= 10) {
+        const dayKey = row.current_period_day.slice(0, 10);
+        const stars = Number(row.current_period_day_stars ?? 0);
+        if (Number.isFinite(stars) && stars >= 0) {
+          countsByDay.set(dayKey, stars);
+        }
+      }
+      if (typeof row.last_period_day === 'string' && row.last_period_day.length >= 10) {
+        const dayKey = row.last_period_day.slice(0, 10);
+        const stars = Number(row.last_period_day_stars ?? 0);
+        if (Number.isFinite(stars) && stars >= 0 && !countsByDay.has(dayKey)) {
+          countsByDay.set(dayKey, stars);
+        }
+      }
+    }
+
+    if (countsByDay.size === 0) return null;
+    return build30DaySeriesFromDayCounts(fullName, countsByDay, 'ossinsight');
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchGitHubEventsSparkline30d(
+  owner: string,
+  repo: string
+): Promise<SparklineSeriesPayload | null> {
+  const fullName = `${owner}/${repo}`;
+  const encodedOwner = encodeURIComponent(owner);
+  const encodedRepo = encodeURIComponent(repo);
+  const evRes = await fetchGitHubResponse(
+    `/repos/${encodedOwner}/${encodedRepo}/events?per_page=100&page=1`
+  );
+  if (evRes.status !== 200 || !Array.isArray(evRes.data)) {
+    return null;
+  }
+
+  const countsByDay = new Map<string, number>();
+  let foundAny = false;
+  for (const ev of evRes.data as RawGitHubEvent[]) {
+    if (ev?.type !== 'WatchEvent' || !ev.created_at) continue;
+    const ms = Date.parse(ev.created_at);
+    if (Number.isNaN(ms)) continue;
+    const dayKey = new Date(ms).toISOString().slice(0, 10);
+    countsByDay.set(dayKey, (countsByDay.get(dayKey) ?? 0) + 1);
+    foundAny = true;
+  }
+
+  if (!foundAny) return null;
+  return build30DaySeriesFromDayCounts(fullName, countsByDay, 'github');
+}
+
+async function resolveStarSparkline30d(
+  owner: string,
+  repo: string
+): Promise<SparklineSeriesPayload | null> {
+  const cacheKey = `star-sparkline-30d::${owner.toLowerCase()}/${repo.toLowerCase()}`;
+  const cached = getCached(cacheKey);
+  if (cached) {
+    return (cached.data as SparklineSeriesPayload | null) ?? null;
+  }
+
+  let series = await fetchOssInsightRecentStars30d(owner, repo);
+
+  // If OSSInsight has not indexed a brand-new repo yet (or returned 0),
+  // attempt a single lightweight GitHub events call as fallback.
+  if (!series || series.totalAdded30d === 0) {
+    const ghFallback = await fetchGitHubEventsSparkline30d(owner, repo);
+    if (ghFallback && ghFallback.totalAdded30d > 0) {
+      series = ghFallback;
+    }
+  }
+
+  if (series) {
+    setCached(cacheKey, 200, series, null, SPARKLINE_CACHE_TTL_MS);
+  }
+  return series;
+}
+
+apiRouter.post('/github/stargazers/sparklines', async (req: Request, res: Response) => {
+  const rawRepos = (req.body as { repos?: unknown } | undefined)?.repos;
+  if (!Array.isArray(rawRepos)) {
+    res.status(400).json({ error: 'Expected "repos" array of owner/repo strings.' });
+    return;
+  }
+
+  const parsedRepos: { fullName: string; owner: string; repo: string }[] = [];
+  const seen = new Set<string>();
+
+  for (const entry of rawRepos) {
+    if (typeof entry !== 'string') continue;
+    const parts = entry.trim().split('/');
+    if (parts.length !== 2) continue;
+    const [owner, repo] = parts;
+    if (!isValidSegment(owner) || !isValidSegment(repo)) continue;
+    const key = `${owner.toLowerCase()}/${repo.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    parsedRepos.push({ fullName: `${owner}/${repo}`, owner, repo });
+    if (parsedRepos.length >= 25) break;
+  }
+
+  const sparklines: Record<string, SparklineSeriesPayload | null> = {};
+  const CONCURRENCY = 5;
+  let cursor = 0;
+
+  const worker = async () => {
+    while (cursor < parsedRepos.length) {
+      const idx = cursor;
+      cursor += 1;
+      const target = parsedRepos[idx];
+      try {
+        sparklines[target.fullName] = await resolveStarSparkline30d(
+          target.owner,
+          target.repo
+        );
+      } catch {
+        sparklines[target.fullName] = null;
+      }
+    }
+  };
+
+  await Promise.all(
+    Array.from({ length: Math.min(CONCURRENCY, parsedRepos.length) }, () => worker())
+  );
+
+  res.json({ sparklines });
+});
 
 apiRouter.get('/github/repo/:owner/:repo/stargazers/history', async (req: Request, res: Response) => {
   const { owner, repo } = req.params;

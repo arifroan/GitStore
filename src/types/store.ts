@@ -148,6 +148,12 @@ export interface GitHubLicenseDetails {
   truncated: boolean;
 }
 
+export interface GitHubContributorsSummary {
+  count: number | null;
+  isApproximate?: boolean;
+  htmlUrl: string;
+}
+
 export interface StarGrowthPoint {
   date: string;
   label: string;
@@ -199,6 +205,24 @@ export interface GitHubStarHistoryResponse {
   points: StarHistoryPoint[];
 }
 
+export interface StarSparklinePoint {
+  date: string;
+  label: string;
+  stars: number;
+  cumulative: number;
+}
+
+export interface StarSparklineSeries {
+  fullName: string;
+  totalAdded30d: number;
+  peakDay: {
+    label: string;
+    stars: number;
+  } | null;
+  source: 'ossinsight' | 'github';
+  points: StarSparklinePoint[];
+}
+
 export type CollectionColor = 'blue' | 'emerald' | 'amber' | 'violet' | 'rose' | 'slate';
 
 export interface LibraryCollection {
@@ -224,6 +248,55 @@ export interface LibraryItem {
   note?: string;
   tags?: string[];
   savedAt: string;
+}
+
+export interface ConnectedOrganization {
+  id: string;
+  login: string;
+  name: string;
+  avatarUrl?: string;
+  description?: string;
+  collectionId: string;
+  publicReposCount: number;
+  importedCount: number;
+  includeForks: boolean;
+  includeArchived: boolean;
+  lastSyncedAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GitHubOrgProfile {
+  login: string;
+  name: string;
+  avatarUrl: string | null;
+  description: string;
+  htmlUrl: string;
+  publicRepos: number;
+}
+
+export interface GitHubOrgRepoSummary {
+  fullName: string;
+  owner: string;
+  repo: string;
+  name: string;
+  description: string;
+  language: string;
+  stars: number;
+  forks: number;
+  defaultBranch: string;
+  archived: boolean;
+  fork: boolean;
+  updatedAt: string;
+  htmlUrl: string;
+}
+
+export interface GitHubOrgReposResponse {
+  org: GitHubOrgProfile;
+  repos: GitHubOrgRepoSummary[];
+  totalMatched: number;
+  truncated: boolean;
+  fetchedAt: string;
 }
 
 export interface SearchFilterOptions {
@@ -335,4 +408,38 @@ export interface LatestReleaseSummary {
   htmlUrl: string;
   prerelease: boolean;
 }
+
+export interface SimilarRepoItem {
+  id: number;
+  owner: string;
+  repo: string;
+  fullName: string;
+  description: string;
+  language: string;
+  stars: number;
+  forks: number;
+  openIssues: number;
+  license: string;
+  licenseKey?: string | null;
+  licenseName?: string;
+  defaultBranch: string;
+  updatedAt: string;
+  createdAt?: string;
+  homepage?: string;
+  htmlUrl: string;
+  avatarUrl?: string;
+  topics: string[];
+  sharedTopics: string[];
+}
+
+export interface GitHubSimilarReposResponse {
+  owner: string;
+  repo: string;
+  sourceTopics: string[];
+  activeTopics: string[];
+  selectedTopic: string | null;
+  strategy: 'topics' | 'language-fallback';
+  items: SimilarRepoItem[];
+}
+
 

@@ -8,14 +8,26 @@ import {
   Package,
   Scale,
 } from 'lucide-react';
-import type { StoreApp } from '../types/store';
+import type { StarSparklineSeries, StoreApp } from '../types/store';
 import { formatCompactNumber, getSourceZipUrl } from '../lib/githubApi';
 import { computeRepoHealth, type HealthTone } from '../lib/repoHealth';
+import StarGrowthSparkline from './StarGrowthSparkline';
+
+export interface AppCardTrendingMeta {
+  rank: number;
+  starsDelta: number | null;
+  periodSuffix: string;
+}
 
 interface AppCardProps {
   app: StoreApp;
   isSaved: boolean;
   isCompared?: boolean;
+  variant?: 'default' | 'trending';
+  trendingMeta?: AppCardTrendingMeta;
+  showStarSparkline?: boolean;
+  sparklineData?: StarSparklineSeries | null;
+  sparklineLoading?: boolean;
   showLicenseChip?: boolean;
   activeLicenseFilter?: string;
   onFilterByLicense?: (licenseKey: string) => void;
@@ -107,6 +119,11 @@ export default function AppCard({
   app,
   isSaved,
   isCompared = false,
+  variant = 'default',
+  trendingMeta,
+  showStarSparkline = false,
+  sparklineData,
+  sparklineLoading = false,
   showLicenseChip = false,
   activeLicenseFilter = '',
   onFilterByLicense,
@@ -128,6 +145,139 @@ export default function AppCard({
   const toneStyle = HEALTH_TONE_STYLES[health.tone];
   const strokeOffset =
     RING_CIRCUMFERENCE - (health.score / 100) * RING_CIRCUMFERENCE;
+
+  if (variant === 'trending') {
+    const fullName = `${app.owner}/${app.repo}`;
+    return (
+      <article className="group flex flex-col justify-between rounded-xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#121620] p-5 transition-transform duration-150 ease-out hover:-translate-y-0.5 hover:border-slate-300 dark:hover:border-slate-700">
+        <div>
+          {/* Top unboxed metadata row: Rank, Language, Star Gain */}
+          <div className="flex items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400 min-w-0 truncate">
+              {trendingMeta && (
+                <>
+                  <span className="font-mono font-medium text-slate-400 dark:text-slate-500 tabular-nums">
+                    #{trendingMeta.rank}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                </>
+              )}
+              <span className="truncate">{app.language}</span>
+            </div>
+
+            {trendingMeta &&
+              typeof trendingMeta.starsDelta === 'number' &&
+              trendingMeta.starsDelta > 0 && (
+                <span className="font-mono font-medium text-emerald-700 dark:text-emerald-400 tabular-nums whitespace-nowrap shrink-0">
+                  +{trendingMeta.starsDelta.toLocaleString('en-US')}{' '}
+                  {trendingMeta.periodSuffix}
+                </span>
+              )}
+          </div>
+
+          {/* Owner / Repository Name */}
+          <button
+            type="button"
+            onClick={() => onSelect(app)}
+            className="mt-2.5 text-left group/title block w-full cursor-pointer"
+          >
+            <div className="font-mono text-xs text-slate-500 dark:text-slate-400 truncate">
+              {app.owner}
+            </div>
+            <h3 className="mt-0.5 font-display text-lg font-semibold text-[#111318] dark:text-slate-100 group-hover/title:text-[#1D4ED8] dark:group-hover/title:text-[#60A5FA] transition-colors truncate">
+              {app.repo}
+            </h3>
+          </button>
+
+          {/* Repository Description */}
+          <p className="mt-2 text-sm text-slate-600 dark:text-slate-400 leading-relaxed line-clamp-2 min-h-[2.625rem]">
+            {app.tagline || 'No description provided on GitHub.'}
+          </p>
+
+          {/* 30-Day Star Growth Sparkline */}
+          {showStarSparkline && (
+            <StarGrowthSparkline
+              repoFullName={fullName}
+              data={sparklineData}
+              loading={sparklineLoading}
+            />
+          )}
+        </div>
+
+        {/* Footer Metrics + Compare / Save / View Details */}
+        <div className="mt-4 pt-3.5 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 font-mono text-xs text-slate-600 dark:text-slate-400 tabular-nums min-w-0 truncate">
+            <span>{formatCompactNumber(app.stars)} stars</span>
+            {typeof app.forks === 'number' && (
+              <>
+                <span
+                  aria-hidden="true"
+                  className="text-slate-300 dark:text-slate-700"
+                >
+                  ·
+                </span>
+                <span>{formatCompactNumber(app.forks)} forks</span>
+              </>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {onToggleCompare && (
+              <button
+                type="button"
+                onClick={() => onToggleCompare(app)}
+                aria-pressed={isCompared}
+                aria-label={
+                  isCompared
+                    ? `Remove ${fullName} from comparison`
+                    : `Select ${fullName} to compare`
+                }
+                title={isCompared ? 'Selected for comparison' : 'Compare repository'}
+                className={`inline-flex items-center justify-center w-8 h-8 rounded-lg border transition-colors cursor-pointer ${
+                  isCompared
+                    ? 'border-[#1D4ED8]/30 bg-[#1D4ED8]/8 text-[#1D4ED8] dark:border-[#60A5FA]/40 dark:bg-[#3B82F6]/15 dark:text-[#60A5FA]'
+                    : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-700'
+                }`}
+              >
+                <GitCompareArrows className="w-3.5 h-3.5" />
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => onToggleSave(app)}
+              aria-label={
+                isSaved
+                  ? `Remove ${fullName} from library`
+                  : `Save ${fullName} to library`
+              }
+              title={isSaved ? 'Saved in Library' : 'Save to Library'}
+              className={`inline-flex items-center justify-center w-8 h-8 rounded-lg border transition-colors cursor-pointer ${
+                isSaved
+                  ? 'border-[#1D4ED8]/30 bg-[#1D4ED8]/8 text-[#1D4ED8] dark:border-[#60A5FA]/40 dark:bg-[#3B82F6]/15 dark:text-[#60A5FA]'
+                  : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-700'
+              }`}
+            >
+              {isSaved ? (
+                <Check className="w-3.5 h-3.5" />
+              ) : (
+                <Bookmark className="w-3.5 h-3.5" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onSelect(app)}
+              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-[#111318] dark:text-slate-100 bg-[#F1F3F7] dark:bg-[#1B2230] hover:bg-[#1D4ED8] dark:hover:bg-[#2563EB] hover:text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <span>View Details</span>
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      </article>
+    );
+  }
 
   return (
     <article className="group flex flex-col bg-white dark:bg-[#121620] border border-slate-200/90 dark:border-slate-800 rounded-xl overflow-hidden transition-transform duration-150 ease-out hover:-translate-y-0.5 hover:border-slate-300 dark:hover:border-slate-700">
@@ -318,6 +468,14 @@ export default function AppCard({
             </div>
           </div>
         </div>
+
+        {showStarSparkline && (
+          <StarGrowthSparkline
+            repoFullName={`${app.owner}/${app.repo}`}
+            data={sparklineData}
+            loading={sparklineLoading}
+          />
+        )}
 
         {/* Bottom baseline metrics + working actions */}
         <div className="mt-4 pt-3.5 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-3">

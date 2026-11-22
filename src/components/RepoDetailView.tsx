@@ -1,25 +1,33 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bookmark,
+  BookOpen,
   Check,
+  ChevronDown,
   ChevronRight,
   Clock,
+  Code2,
   Copy,
   Download,
   ExternalLink,
+  Eye,
   FileCode2,
   Folder,
   GitCommitHorizontal,
   GitCompareArrows,
   Globe,
+  List,
   Loader2,
   Package,
+  RefreshCw,
   Scale,
   Share2,
+  Users,
 } from 'lucide-react';
 import type {
   GitHubContentEntry,
+  GitHubContributorsSummary,
   GitHubFilePreview,
   GitHubLatestCommit,
   GitHubLicenseDetails,
@@ -36,6 +44,7 @@ import type {
 import {
   detectAssetPlatform,
   fetchGitHubContents,
+  fetchGitHubContributors,
   fetchGitHubFilePreview,
   fetchGitHubLanguages,
   fetchGitHubLatestCommit,
@@ -57,10 +66,14 @@ import {
   toSafeExternalUrl,
   type AssetPlatform,
 } from '../lib/githubApi';
-import SafeMarkdown from './SafeMarkdown';
+import SafeMarkdown, {
+  estimateMarkdownReadMinutes,
+  extractMarkdownHeadings,
+} from './SafeMarkdown';
 import StarGrowthSparkline from './StarGrowthSparkline';
 import StarHistoryChart from './StarHistoryChart';
 import AiRepoBriefPanel from './AiRepoBriefPanel';
+import SimilarReposSection from './SimilarReposSection';
 
 interface RepoDetailViewProps {
   owner: string;
@@ -143,9 +156,21 @@ export default function RepoDetailView({
   const [repoData, setRepoData] = useState<GitHubRepoResponse | null>(null);
   const [releases, setReleases] = useState<GitHubRelease[]>([]);
   const [readme, setReadme] = useState<string>('');
+  const [readmeMeta, setReadmeMeta] = useState<{
+    name: string;
+    path: string;
+    htmlUrl: string;
+  } | null>(null);
+  const [readmeLoading, setReadmeLoading] = useState(true);
+  const [readmeError, setReadmeError] = useState<string | null>(null);
+  const [readmeViewMode, setReadmeViewMode] = useState<'rendered' | 'raw'>('rendered');
+  const [copiedReadme, setCopiedReadme] = useState(false);
+  const [tocOpen, setTocOpen] = useState(false);
   const [languages, setLanguages] = useState<Record<string, number>>({});
   const [latestCommit, setLatestCommit] = useState<GitHubLatestCommit | null>(null);
   const [licenseDetails, setLicenseDetails] = useState<GitHubLicenseDetails | null>(null);
+  const [contributors, setContributors] = useState<GitHubContributorsSummary | null>(null);
+  const [contributorsLoading, setContributorsLoading] = useState(true);
   const [starGrowth, setStarGrowth] = useState<GitHubStarGrowthResponse | null>(null);
   const [starGrowthLoading, setStarGrowthLoading] = useState(true);
   const [starGrowthError, setStarGrowthError] = useState<string | null>(null);
@@ -164,6 +189,8 @@ export default function RepoDetailView({
   );
   const [copiedCmd, setCopiedCmd] = useState(false);
   const [shareStatus, setShareStatus] = useState<'idle' | 'shared' | 'copied'>('idle');
+  const [shareToastVisible, setShareToastVisible] = useState(false);
+  const shareToastTimerRef = useRef<number | null>(null);
 
   // Interactive File Explorer state
   const [currentPath, setCurrentPath] = useState('');
@@ -182,8 +209,17 @@ export default function RepoDetailView({
     setCurrentPath('');
     setEntries([]);
     setSelectedFile(null);
+    setReadme('');
+    setReadmeMeta(null);
+    setReadmeLoading(true);
+    setReadmeError(null);
+    setReadmeViewMode('rendered');
+    setCopiedReadme(false);
+    setTocOpen(false);
     setLatestCommit(null);
     setLicenseDetails(null);
+    setContributors(null);
+    setContributorsLoading(true);
     setStarGrowth(null);
     setStarGrowthLoading(true);
     setStarGrowthError(null);
@@ -191,11 +227,17 @@ export default function RepoDetailView({
     setStarHistoryLoading(true);
     setStarHistoryError(null);
     setShowLicenseText(false);
+    setShareStatus('idle');
+    setShareToastVisible(false);
+    if (shareToastTimerRef.current !== null) {
+      window.clearTimeout(shareToastTimerRef.current);
+      shareToastTimerRef.current = null;
+    }
     setInstallMethod(initialApp?.installHint ? 'hint' : 'git');
 
     async function loadAll() {
       try {
-        const [repoRes, releasesRes, readmeRes, langsRes, commitRes, licenseRes] =
+        const [repoRes, releasesRes, readmeRes, langsRes, commitRes, licenseRes, contributorsRes] =
           await Promise.allSettled([
             fetchGitHubRepo(owner, repo),
             fetchGitHubReleases(owner, repo),
@@ -203,6 +245,7 @@ export default function RepoDetailView({
             fetchGitHubLanguages(owner, repo),
             fetchGitHubLatestCommit(owner, repo),
             fetchGitHubLicense(owner, repo),
+            fetchGitHubContributors(owner, repo),
           ]);
 
         if (cancelled) return;
@@ -236,9 +279,24 @@ export default function RepoDetailView({
 
         if (readmeRes.status === 'fulfilled') {
           setReadme(readmeRes.value.markdown || '');
+          setReadmeMeta({
+            name: readmeRes.value.name || 'README.md',
+            path: readmeRes.value.path || 'README.md',
+            htmlUrl: readmeRes.value.html_url || '',
+          });
+          setReadmeError(null);
         } else {
           setReadme('');
+          setReadmeMeta(null);
+          const msg =
+            readmeRes.reason instanceof Error
+              ? readmeRes.reason.message
+              : 'Unable to load README documentation.';
+          if (!/no readme|not found|404/i.test(msg)) {
+            setReadmeError(msg);
+          }
         }
+        setReadmeLoading(false);
 
         if (langsRes.status === 'fulfilled' && langsRes.value) {
           setLanguages(langsRes.value);
@@ -257,8 +315,19 @@ export default function RepoDetailView({
         } else {
           setLicenseDetails(null);
         }
+
+        if (contributorsRes.status === 'fulfilled') {
+          setContributors(contributorsRes.value);
+        } else {
+          setContributors(null);
+        }
+        setContributorsLoading(false);
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) {
+          setLoading(false);
+          setReadmeLoading(false);
+          setContributorsLoading(false);
+        }
       }
     }
 
@@ -322,6 +391,50 @@ export default function RepoDetailView({
       setStarHistoryLoading(false);
     }
   }, [owner, repo]);
+
+  const handleRetryReadme = useCallback(async () => {
+    setReadmeLoading(true);
+    setReadmeError(null);
+    try {
+      const data = await fetchGitHubReadme(owner, repo);
+      setReadme(data.markdown || '');
+      setReadmeMeta({
+        name: data.name || 'README.md',
+        path: data.path || 'README.md',
+        htmlUrl: data.html_url || '',
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to load README documentation.';
+      if (/no readme|not found|404/i.test(msg)) {
+        setReadme('');
+        setReadmeMeta(null);
+      } else {
+        setReadmeError(msg);
+      }
+    } finally {
+      setReadmeLoading(false);
+    }
+  }, [owner, repo]);
+
+  const handleCopyReadme = useCallback(async () => {
+    if (!readme) return;
+    try {
+      await navigator.clipboard.writeText(readme);
+      setCopiedReadme(true);
+      setTimeout(() => setCopiedReadme(false), 1800);
+    } catch {
+      // Clipboard blocked in restricted context
+    }
+  }, [readme]);
+
+  const readmeHeadings = useMemo(() => extractMarkdownHeadings(readme), [readme]);
+  const readmeReadMinutes = useMemo(() => estimateMarkdownReadMinutes(readme), [readme]);
+  const safeReadmeGitHubUrl = useMemo(() => {
+    const candidate =
+      readmeMeta?.htmlUrl ||
+      `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}#readme`;
+    return toSafeExternalUrl(candidate);
+  }, [readmeMeta, owner, repo]);
 
   // Latest release and grouped binary assets
   const latestRelease = useMemo(() => {
@@ -428,6 +541,12 @@ export default function RepoDetailView({
   const safeCommitUrl = toSafeExternalUrl(latestCommit?.htmlUrl);
   const safeCommitAvatarUrl = toSafeExternalUrl(latestCommit?.authorAvatarUrl);
   const safeLicenseUrl = toSafeExternalUrl(licenseDetails?.htmlUrl);
+  const safeContributorsUrl =
+    toSafeExternalUrl(contributors?.htmlUrl) || `${safeGitHubUrl}/graphs/contributors`;
+  const formattedContributorsCount =
+    typeof contributors?.count === 'number'
+      ? `${contributors.count.toLocaleString('en-US')}${contributors.isApproximate ? '+' : ''}`
+      : null;
 
   const selectedAsset: GitHubReleaseAsset | null = useMemo(() => {
     if (typeof selectedAssetId !== 'number' || !latestRelease) return null;
@@ -474,31 +593,31 @@ export default function RepoDetailView({
     }
   };
 
-  const handleShare = async () => {
-    const shareData: ShareData = {
-      title: `${displayName} (${owner}/${repo})`,
-      text: displayDesc,
-      url: safeGitHubUrl,
-    };
-
-    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
-      try {
-        await navigator.share(shareData);
-        setShareStatus('shared');
-        setTimeout(() => setShareStatus('idle'), 2000);
-        return;
-      } catch (err) {
-        if (err instanceof DOMException && err.name === 'AbortError') {
-          return;
-        }
-        // Fall through to clipboard copy if Web Share is disallowed in iframe/desktop context
+  useEffect(() => {
+    return () => {
+      if (shareToastTimerRef.current !== null) {
+        window.clearTimeout(shareToastTimerRef.current);
       }
-    }
+    };
+  }, []);
 
+  const triggerCopiedToast = useCallback(() => {
+    setShareStatus('copied');
+    setShareToastVisible(true);
+    if (shareToastTimerRef.current !== null) {
+      window.clearTimeout(shareToastTimerRef.current);
+    }
+    shareToastTimerRef.current = window.setTimeout(() => {
+      setShareStatus('idle');
+      setShareToastVisible(false);
+      shareToastTimerRef.current = null;
+    }, 2200);
+  }, []);
+
+  const handleShare = async () => {
     try {
       await navigator.clipboard.writeText(safeGitHubUrl);
-      setShareStatus('copied');
-      setTimeout(() => setShareStatus('idle'), 2000);
+      triggerCopiedToast();
     } catch {
       // Fallback for restricted clipboard contexts
       const textarea = document.createElement('textarea');
@@ -510,8 +629,7 @@ export default function RepoDetailView({
       textarea.select();
       try {
         document.execCommand('copy');
-        setShareStatus('copied');
-        setTimeout(() => setShareStatus('idle'), 2000);
+        triggerCopiedToast();
       } finally {
         textarea.remove();
       }
@@ -604,7 +722,7 @@ export default function RepoDetailView({
           </span>
         </div>
 
-        <div className="flex items-center gap-4 text-xs font-medium text-slate-600 dark:text-slate-400 shrink-0">
+        <div className="flex items-center gap-3 text-xs font-medium text-slate-600 dark:text-slate-400 shrink-0">
           {safeHomepage && (
             <a
               href={safeHomepage}
@@ -625,6 +743,23 @@ export default function RepoDetailView({
             <span>View on GitHub</span>
             <ExternalLink className="w-3.5 h-3.5" />
           </a>
+          <button
+            type="button"
+            onClick={handleShare}
+            aria-label={`Copy ${owner}/${repo} GitHub URL to clipboard`}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              shareStatus === 'copied'
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-400'
+                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] text-[#111318] dark:text-slate-100 hover:border-slate-300 dark:hover:border-slate-600'
+            }`}
+          >
+            {shareStatus === 'copied' ? (
+              <Check className="w-3.5 h-3.5 shrink-0" />
+            ) : (
+              <Share2 className="w-3.5 h-3.5 shrink-0" />
+            )}
+            <span>{shareStatus === 'copied' ? 'Copied!' : 'Share'}</span>
+          </button>
         </div>
       </div>
 
@@ -653,6 +788,7 @@ export default function RepoDetailView({
           </div>
         </div>
       ) : (
+        <>
         <div className="mt-8 grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
           {/* Left Content Column (8 cols) */}
           <div className="lg:col-span-8 min-w-0">
@@ -782,31 +918,196 @@ export default function RepoDetailView({
                     defaultRange="all"
                   />
 
-                  <div className="bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 p-6 sm:p-8">
-                    {loading ? (
-                      <div className="space-y-4 animate-pulse">
-                        <div className="h-6 bg-slate-100 dark:bg-slate-800 rounded w-1/3" />
-                        <div className="h-4 bg-slate-100 dark:bg-slate-800 rounded w-full" />
-                        <div className="h-4 bg-slate-100 dark:bg-slate-800 rounded w-5/6" />
-                        <div className="h-32 bg-slate-100 dark:bg-slate-800 rounded w-full mt-4" />
+                  <div className="bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+                    {/* Documentation Header Bar */}
+                    <div className="flex flex-wrap items-center justify-between gap-3 px-5 sm:px-6 py-3 border-b border-slate-200 dark:border-slate-800 bg-[#F8F9FB] dark:bg-[#0E121B]">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <BookOpen className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
+                        <span className="font-mono text-xs font-semibold text-[#111318] dark:text-slate-100 truncate">
+                          {readmeMeta?.name || 'README.md'}
+                        </span>
+                        {!readmeLoading && readme && (
+                          <span className="hidden sm:inline text-xs text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+                            {readmeHeadings.length > 0
+                              ? `${readmeHeadings.length} sections · ${readmeReadMinutes} min read`
+                              : `${readmeReadMinutes} min read`}
+                          </span>
+                        )}
                       </div>
-                    ) : readme ? (
-                      <SafeMarkdown
-                        content={readme}
-                        owner={owner}
-                        repo={repo}
-                        branch={defaultBranch}
-                      />
-                    ) : (
-                      <div className="py-10 text-center">
-                        <p className="font-display text-base font-semibold text-[#111318] dark:text-slate-100">
-                          No README preview available
+
+                      {!readmeLoading && readme && (
+                        <div className="flex items-center gap-2 flex-wrap">
+                          {readmeHeadings.length >= 2 && readmeViewMode === 'rendered' && (
+                            <button
+                              type="button"
+                              onClick={() => setTocOpen((prev) => !prev)}
+                              aria-expanded={tocOpen}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161B26] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-600 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              <List className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                              <span>Contents</span>
+                              <ChevronDown
+                                className={`w-3.5 h-3.5 text-slate-400 transition-transform ${
+                                  tocOpen ? 'rotate-180' : ''
+                                }`}
+                              />
+                            </button>
+                          )}
+
+                          <div
+                            role="group"
+                            aria-label="README display mode"
+                            className="inline-flex items-center p-0.5 rounded-md bg-[#ECEFF4] dark:bg-[#191F2C]"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => setReadmeViewMode('rendered')}
+                              className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                                readmeViewMode === 'rendered'
+                                  ? 'bg-white dark:bg-[#242C3D] text-[#111318] dark:text-slate-100 shadow-xs'
+                                  : 'text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-200'
+                              }`}
+                            >
+                              <Eye className="w-3 h-3" />
+                              <span>Preview</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setReadmeViewMode('raw');
+                                setTocOpen(false);
+                              }}
+                              className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                                readmeViewMode === 'raw'
+                                  ? 'bg-white dark:bg-[#242C3D] text-[#111318] dark:text-slate-100 shadow-xs'
+                                  : 'text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-200'
+                              }`}
+                            >
+                              <Code2 className="w-3 h-3" />
+                              <span>Raw</span>
+                            </button>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={handleCopyReadme}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161B26] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-600 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            {copiedReadme ? (
+                              <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                            )}
+                            <span>{copiedReadme ? 'Copied' : 'Copy'}</span>
+                          </button>
+
+                          {safeReadmeGitHubUrl && (
+                            <a
+                              href={safeReadmeGitHubUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161B26] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-600 transition-colors whitespace-nowrap shrink-0"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                              <span>GitHub</span>
+                            </a>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Collapsible Table of Contents */}
+                    {tocOpen && readmeViewMode === 'rendered' && readmeHeadings.length >= 2 && (
+                      <nav
+                        aria-label="README table of contents"
+                        className="px-5 sm:px-6 py-4 border-b border-slate-200 dark:border-slate-800 bg-[#FAFBFC] dark:bg-[#0D1119]"
+                      >
+                        <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2.5">
+                          On this page
                         </p>
-                        <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400">
-                          You can still download releases, clone the repository, or inspect the source tree directly.
-                        </p>
-                      </div>
+                        <ul className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1">
+                          {readmeHeadings.map((heading) => (
+                            <li
+                              key={heading.slug}
+                              className={
+                                heading.level === 3
+                                  ? 'pl-4'
+                                  : heading.level === 2
+                                    ? 'pl-1.5'
+                                    : ''
+                              }
+                            >
+                              <a
+                                href={`#readme-${heading.slug}`}
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  const el = document.getElementById(`readme-${heading.slug}`);
+                                  if (el) {
+                                    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                                  }
+                                  setTocOpen(false);
+                                }}
+                                className="block py-1 text-xs text-slate-600 dark:text-slate-300 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] truncate transition-colors"
+                              >
+                                {heading.text}
+                              </a>
+                            </li>
+                          ))}
+                        </ul>
+                      </nav>
                     )}
+
+                    {/* Documentation Content */}
+                    <div className="p-6 sm:p-8">
+                      {readmeLoading ? (
+                        <div className="space-y-4 animate-pulse">
+                          <div className="h-6 bg-slate-100 dark:bg-slate-800 rounded w-1/3" />
+                          <div className="h-4 bg-slate-100 dark:bg-slate-800 rounded w-full" />
+                          <div className="h-4 bg-slate-100 dark:bg-slate-800 rounded w-5/6" />
+                          <div className="h-32 bg-slate-100 dark:bg-slate-800 rounded w-full mt-4" />
+                        </div>
+                      ) : readmeError ? (
+                        <div className="py-10 text-center">
+                          <p className="font-display text-base font-semibold text-[#111318] dark:text-slate-100">
+                            Could not load README documentation
+                          </p>
+                          <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+                            {readmeError}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={handleRetryReadme}
+                            className="mt-4 inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161B26] text-[#111318] dark:text-slate-100 hover:border-slate-300 dark:hover:border-slate-600 transition-colors whitespace-nowrap cursor-pointer"
+                          >
+                            <RefreshCw className="w-3.5 h-3.5" />
+                            <span>Retry README</span>
+                          </button>
+                        </div>
+                      ) : readme ? (
+                        readmeViewMode === 'rendered' ? (
+                          <SafeMarkdown
+                            content={readme}
+                            owner={owner}
+                            repo={repo}
+                            branch={defaultBranch}
+                            idPrefix="readme"
+                          />
+                        ) : (
+                          <pre className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-[#F8F9FB] dark:bg-[#0B0E14] overflow-x-auto font-mono text-[13px] leading-relaxed text-[#111318] dark:text-slate-200 whitespace-pre">
+                            <code>{readme}</code>
+                          </pre>
+                        )
+                      ) : (
+                        <div className="py-10 text-center">
+                          <p className="font-display text-base font-semibold text-[#111318] dark:text-slate-100">
+                            No README preview available
+                          </p>
+                          <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400">
+                            You can still download releases, clone the repository, or inspect the source tree directly.
+                          </p>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
               )}
@@ -937,6 +1238,7 @@ export default function RepoDetailView({
                               owner={owner}
                               repo={repo}
                               branch={defaultBranch}
+                              idPrefix={`release-${rel.id}`}
                             />
                           </div>
                         )}
@@ -1312,6 +1614,24 @@ export default function RepoDetailView({
                       <div className="text-xs text-slate-500 dark:text-slate-400">Watchers</div>
                       <div className="mt-1 font-mono text-[#111318] dark:text-slate-100 tabular-nums">
                         {formatCompactNumber(repoData?.subscribers_count ?? repoData?.watchers_count ?? 0)}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400">Contributors</div>
+                      <div className="mt-1">
+                        <a
+                          href={safeContributorsUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 font-mono text-[#1D4ED8] dark:text-[#60A5FA] hover:underline tabular-nums"
+                        >
+                          <span>
+                            {contributorsLoading && formattedContributorsCount === null
+                              ? 'Loading...'
+                              : formattedContributorsCount ?? 'View on GitHub'}
+                          </span>
+                          <ExternalLink className="w-3 h-3 shrink-0" />
+                        </a>
                       </div>
                     </div>
                     <div>
@@ -1721,6 +2041,31 @@ export default function RepoDetailView({
                 )}
               </div>
 
+              {/* Contributors */}
+              <div className="pt-4 border-t border-slate-100 dark:border-slate-800/80">
+                <a
+                  href={safeContributorsUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="group flex items-center justify-between gap-2 text-xs rounded-lg -mx-2 px-2 py-1.5 hover:bg-[#F8F9FB] dark:hover:bg-[#0E121B] transition-colors"
+                >
+                  <span className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-300 group-hover:text-[#1D4ED8] dark:group-hover:text-[#60A5FA] transition-colors">
+                    <Users className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 group-hover:text-[#1D4ED8] dark:group-hover:text-[#60A5FA] transition-colors" />
+                    <span>Contributors</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 font-mono tabular-nums text-[#111318] dark:text-slate-100 group-hover:text-[#1D4ED8] dark:group-hover:text-[#60A5FA] transition-colors whitespace-nowrap shrink-0">
+                    <span>
+                      {contributorsLoading && formattedContributorsCount === null
+                        ? 'Loading...'
+                        : formattedContributorsCount !== null
+                          ? formattedContributorsCount
+                          : 'View on GitHub'}
+                    </span>
+                    <ExternalLink className="w-3 h-3 text-slate-400 group-hover:text-[#1D4ED8] dark:group-hover:text-[#60A5FA] transition-colors" />
+                  </span>
+                </a>
+              </div>
+
               {/* License Information */}
               <div className="pt-4 border-t border-slate-100 dark:border-slate-800/80">
                 <div className="flex items-center justify-between gap-2 text-xs">
@@ -1811,6 +2156,30 @@ export default function RepoDetailView({
               </div>
             </div>
           </aside>
+        </div>
+
+        <SimilarReposSection
+          owner={owner}
+          repo={repo}
+          languageColors={LANGUAGE_COLORS}
+          comparedSet={comparedSet}
+          onSelectRepo={onSelectRepo}
+          onToggleCompare={onToggleCompare}
+        />
+        </>
+      )}
+
+      {shareToastVisible && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-5 right-5 z-50 flex items-center gap-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#111318] dark:bg-slate-100 text-white dark:text-[#0B0E14] px-3.5 py-2.5 shadow-lg text-xs font-medium"
+        >
+          <Check className="w-3.5 h-3.5 text-emerald-400 dark:text-emerald-600 shrink-0" />
+          <span>Copied!</span>
+          <span className="font-mono text-[11px] text-slate-300 dark:text-slate-600 max-w-[200px] truncate">
+            {owner}/{repo}
+          </span>
         </div>
       )}
     </div>

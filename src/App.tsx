@@ -9,15 +9,18 @@ import {
   HERO_SHOWCASE_IMAGE,
 } from './data/curatedApps';
 import {
+  fetchGitHubOrgRepos,
   fetchLatestReleasesBatch,
   formatCompactNumber,
   getSourceZipUrl,
   mapGitHubRepoToStoreApp,
+  parseGitHubOrgInput,
   parseRepoInput,
   searchGitHubRepos,
 } from './lib/githubApi';
 import type {
   CollectionColor,
+  ConnectedOrganization,
   LatestReleaseSummary,
   LibraryCollection,
   LibraryItem,
@@ -49,6 +52,7 @@ import RepoCompareModal from './components/RepoCompareModal';
 import { useFirebaseAuth } from './contexts/FirebaseAuthContext';
 import {
   clearSavedRepositories,
+  deleteConnectedOrganization,
   deleteLibraryCollection,
   deleteSavedRepository,
   ensureUserProfile,
@@ -59,17 +63,30 @@ import {
   sanitizePersonalTags,
   subscribeUserCollections,
   subscribeUserLibrary,
+  subscribeUserOrganizations,
+  toOrgDocId,
   updateSavedRepositoryCuration,
+  upsertConnectedOrganization,
   upsertLibraryCollection,
+  upsertSavedRepositoriesBatch,
   upsertSavedRepository,
 } from './lib/firebase';
 
 const LIBRARY_STORAGE_KEY = 'gitshelf_library_v1';
 const COLLECTIONS_STORAGE_KEY = 'gitshelf_collections_v1';
+const CONNECTED_ORGS_STORAGE_KEY = 'gitshelf_connected_orgs_v1';
 const SEARCH_HISTORY_STORAGE_KEY = 'gitistore_search_history_v1';
 const REPO_VISITS_STORAGE_KEY = 'gitistore_repo_visits_v1';
 const MAX_SEARCH_HISTORY = 12;
 const MAX_REPO_VISITS = 60;
+const ORG_COLLECTION_COLORS: CollectionColor[] = [
+  'blue',
+  'emerald',
+  'violet',
+  'amber',
+  'rose',
+  'slate',
+];
 
 function loadLibrary(): LibraryItem[] {
   try {
@@ -85,6 +102,17 @@ function loadLibrary(): LibraryItem[] {
 function loadCollections(): LibraryCollection[] {
   try {
     const raw = localStorage.getItem(COLLECTIONS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function loadConnectedOrgs(): ConnectedOrganization[] {
+  try {
+    const raw = localStorage.getItem(CONNECTED_ORGS_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
@@ -182,9 +210,10 @@ export default function App() {
     refreshAuthUser,
   } = useFirebaseAuth();
 
-  // Saved Library, Custom Collections & Modals
+  // Saved Library, Custom Collections, Connected GitHub Orgs & Modals
   const [library, setLibrary] = useState<LibraryItem[]>(loadLibrary);
   const [collections, setCollections] = useState<LibraryCollection[]>(loadCollections);
+  const [connectedOrgs, setConnectedOrgs] = useState<ConnectedOrganization[]>(loadConnectedOrgs);
   const [syncStatus, setSyncStatus] = useState<
     'local' | 'syncing' | 'synced' | 'unverified' | 'error'
   >('local');
@@ -199,7 +228,7 @@ export default function App() {
 
   const canSyncCloud = Boolean(authReady && user && user.emailVerified);
 
-  // Persist guest library & collections to localStorage when signed out
+  // Persist guest library, collections & connected orgs to localStorage when signed out
   useEffect(() => {
     if (!canSyncCloud) {
       try {
@@ -219,6 +248,16 @@ export default function App() {
       }
     }
   }, [collections, canSyncCloud]);
+
+  useEffect(() => {
+    if (!canSyncCloud) {
+      try {
+        localStorage.setItem(CONNECTED_ORGS_STORAGE_KEY, JSON.stringify(connectedOrgs));
+      } catch {
+        // Storage quota or restricted iframe
+      }
+    }
+  }, [connectedOrgs, canSyncCloud]);
 
   // Persist search history to localStorage
   useEffect(() => {
@@ -370,6 +409,7 @@ export default function App() {
       setSyncError(null);
       setLibrary(loadLibrary());
       setCollections(loadCollections());
+      setConnectedOrgs(loadConnectedOrgs());
       return;
     }
 
@@ -382,6 +422,7 @@ export default function App() {
     let cancelled = false;
     let unsubscribeLibrary: (() => void) | null = null;
     let unsubscribeCollections: (() => void) | null = null;
+    let unsubscribeOrgs: (() => void) | null = null;
 
     setSyncStatus('syncing');
     setSyncError(null);
@@ -416,12 +457,36 @@ export default function App() {
         }
         if (cancelled) return;
 
+        // Merge any locally connected GitHub organizations into Firestore once on sign-in
+        const localOrgs = loadConnectedOrgs();
+        if (localOrgs.length > 0) {
+          await Promise.all(
+            localOrgs.map((org) =>
+              upsertConnectedOrganization(user, {
+                login: org.login,
+                name: org.name,
+                avatarUrl: org.avatarUrl,
+                description: org.description,
+                collectionId: org.collectionId,
+                publicReposCount: org.publicReposCount,
+                importedCount: org.importedCount,
+                includeForks: org.includeForks,
+                includeArchived: org.includeArchived,
+              })
+            )
+          );
+          try {
+            localStorage.removeItem(CONNECTED_ORGS_STORAGE_KEY);
+          } catch {
+            // Ignore storage clear errors
+          }
+        }
+        if (cancelled) return;
+
         // Merge any locally saved repositories (including collections, notes & tags) into Firestore
         const localItems = loadLibrary();
         if (localItems.length > 0) {
-          await Promise.all(
-            localItems.map((item) => upsertSavedRepository(user, item))
-          );
+          await upsertSavedRepositoriesBatch(user, localItems);
           try {
             localStorage.removeItem(LIBRARY_STORAGE_KEY);
           } catch {
@@ -435,6 +500,21 @@ export default function App() {
           (remoteCols) => {
             if (!cancelled) {
               setCollections(remoteCols);
+            }
+          },
+          (err) => {
+            if (!cancelled) {
+              setSyncStatus('error');
+              setSyncError(err.message);
+            }
+          }
+        );
+
+        unsubscribeOrgs = subscribeUserOrganizations(
+          user,
+          (remoteOrgs) => {
+            if (!cancelled) {
+              setConnectedOrgs(remoteOrgs);
             }
           },
           (err) => {
@@ -477,6 +557,7 @@ export default function App() {
       cancelled = true;
       if (unsubscribeLibrary) unsubscribeLibrary();
       if (unsubscribeCollections) unsubscribeCollections();
+      if (unsubscribeOrgs) unsubscribeOrgs();
     };
   }, [authReady, user]);
 
@@ -674,6 +755,235 @@ export default function App() {
       void updateSavedRepositoryCuration(user, target.owner, target.repo, patch).catch((err) => {
         setSyncStatus('error');
         setSyncError(err instanceof Error ? err.message : 'Failed to save note or collection change.');
+      });
+    }
+  };
+
+  const syncOrganizationIntoLibrary = async (options: {
+    login: string;
+    targetCollectionId: string | 'auto';
+    includeForks: boolean;
+    includeArchived: boolean;
+    refresh?: boolean;
+  }): Promise<{
+    org: ConnectedOrganization;
+    collectionName: string;
+    addedCount: number;
+    updatedCount: number;
+    truncated: boolean;
+  }> => {
+    const response = await fetchGitHubOrgRepos(options.login, {
+      includeForks: options.includeForks,
+      includeArchived: options.includeArchived,
+      refresh: options.refresh,
+      limit: 100,
+    });
+
+    const nowIso = new Date().toISOString();
+    const orgId = toOrgDocId(response.org.login);
+    const existingOrg = connectedOrgs.find((o) => o.id === orgId) ?? null;
+
+    // Resolve or create target collection for the organization
+    let resolvedCollection: LibraryCollection | null = null;
+    if (options.targetCollectionId !== 'auto') {
+      resolvedCollection =
+        collections.find((c) => c.id === options.targetCollectionId) ?? null;
+    }
+    if (!resolvedCollection && existingOrg) {
+      resolvedCollection =
+        collections.find((c) => c.id === existingOrg.collectionId) ?? null;
+    }
+    if (!resolvedCollection) {
+      const desiredName = response.org.name.trim().slice(0, 40) || response.org.login.slice(0, 40);
+      resolvedCollection =
+        collections.find((c) => c.name.toLowerCase() === desiredName.toLowerCase()) ?? null;
+      if (!resolvedCollection) {
+        const pickedColor =
+          ORG_COLLECTION_COLORS[collections.length % ORG_COLLECTION_COLORS.length];
+        resolvedCollection = {
+          id: generateCollectionId(desiredName),
+          name: desiredName,
+          color: pickedColor,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        setCollections((prev) => [...prev, resolvedCollection!]);
+      }
+    }
+
+    const linkedCollectionId = resolvedCollection.id;
+    const linkedCollectionName = resolvedCollection.name;
+
+    // Merge organization repositories into library while preserving personal notes & tags
+    const existingByLower = new Map(
+      library.map((item) => [item.fullName.toLowerCase(), item])
+    );
+
+    let addedCount = 0;
+    let updatedCount = 0;
+    const cloudUpsertQueue: LibraryItem[] = [];
+    const mergedNewItems: LibraryItem[] = [];
+    const updatedMap = new Map<string, LibraryItem>();
+
+    for (const repo of response.repos) {
+      const lowerKey = repo.fullName.toLowerCase();
+      const existing = existingByLower.get(lowerKey);
+      if (existing) {
+        updatedCount += 1;
+        const refreshedLocal: LibraryItem = {
+          ...existing,
+          name: repo.name || existing.name,
+          description: repo.description || existing.description,
+          language: repo.language || existing.language,
+          stars: repo.stars,
+          defaultBranch: repo.defaultBranch || existing.defaultBranch,
+          collectionId: linkedCollectionId,
+        };
+        updatedMap.set(lowerKey, refreshedLocal);
+        // Omit note/tags on cloud upsert payload so existing Firestore curation is preserved
+        cloudUpsertQueue.push({
+          fullName: refreshedLocal.fullName,
+          owner: refreshedLocal.owner,
+          repo: refreshedLocal.repo,
+          name: refreshedLocal.name,
+          description: refreshedLocal.description,
+          category: refreshedLocal.category,
+          language: refreshedLocal.language,
+          stars: refreshedLocal.stars,
+          defaultBranch: refreshedLocal.defaultBranch,
+          installCommand: refreshedLocal.installCommand,
+          collectionId: linkedCollectionId,
+          savedAt: refreshedLocal.savedAt,
+        });
+      } else {
+        addedCount += 1;
+        const createdItem: LibraryItem = {
+          fullName: repo.fullName,
+          owner: repo.owner,
+          repo: repo.repo,
+          name: repo.name,
+          description: repo.description,
+          category: 'Developer Tools',
+          language: repo.language || 'Multi-language',
+          stars: repo.stars,
+          defaultBranch: repo.defaultBranch || 'main',
+          collectionId: linkedCollectionId,
+          savedAt: nowIso,
+        };
+        mergedNewItems.push(createdItem);
+        cloudUpsertQueue.push(createdItem);
+      }
+    }
+
+    setLibrary((prev) => {
+      const updatedExisting = prev.map(
+        (item) => updatedMap.get(item.fullName.toLowerCase()) ?? item
+      );
+      return [...mergedNewItems, ...updatedExisting];
+    });
+
+    const nextOrg: ConnectedOrganization = {
+      id: orgId,
+      login: response.org.login,
+      name: response.org.name,
+      avatarUrl: response.org.avatarUrl ?? undefined,
+      description: response.org.description || undefined,
+      collectionId: linkedCollectionId,
+      publicReposCount: response.org.publicRepos,
+      importedCount: response.repos.length,
+      includeForks: options.includeForks,
+      includeArchived: options.includeArchived,
+      lastSyncedAt: nowIso,
+      createdAt: existingOrg?.createdAt ?? nowIso,
+      updatedAt: nowIso,
+    };
+
+    setConnectedOrgs((prev) => {
+      const rest = prev.filter((o) => o.id !== orgId);
+      return [nextOrg, ...rest];
+    });
+
+    if (canSyncCloud && user) {
+      void ensureUserProfile(user, githubUsername)
+        .then(async () => {
+          await upsertLibraryCollection(user, {
+            id: resolvedCollection!.id,
+            name: resolvedCollection!.name,
+            color: resolvedCollection!.color,
+          });
+          await upsertConnectedOrganization(user, {
+            login: nextOrg.login,
+            name: nextOrg.name,
+            avatarUrl: nextOrg.avatarUrl,
+            description: nextOrg.description,
+            collectionId: nextOrg.collectionId,
+            publicReposCount: nextOrg.publicReposCount,
+            importedCount: nextOrg.importedCount,
+            includeForks: nextOrg.includeForks,
+            includeArchived: nextOrg.includeArchived,
+          });
+          await upsertSavedRepositoriesBatch(user, cloudUpsertQueue);
+        })
+        .catch((err) => {
+          setSyncStatus('error');
+          setSyncError(
+            err instanceof Error
+              ? err.message
+              : 'Failed to sync organization repositories to cloud.'
+          );
+        });
+    }
+
+    return {
+      org: nextOrg,
+      collectionName: linkedCollectionName,
+      addedCount,
+      updatedCount,
+      truncated: response.truncated,
+    };
+  };
+
+  const handleConnectOrganization = async (options: {
+    orgInput: string;
+    targetCollectionId: string | 'auto';
+    includeForks: boolean;
+    includeArchived: boolean;
+  }) => {
+    const parsedLogin = parseGitHubOrgInput(options.orgInput);
+    if (!parsedLogin) {
+      throw new Error(
+        'Enter a valid GitHub organization handle or URL (for example, vercel or github.com/supabase).'
+      );
+    }
+    return syncOrganizationIntoLibrary({
+      login: parsedLogin,
+      targetCollectionId: options.targetCollectionId,
+      includeForks: options.includeForks,
+      includeArchived: options.includeArchived,
+      refresh: false,
+    });
+  };
+
+  const handleSyncOrganization = async (org: ConnectedOrganization) => {
+    return syncOrganizationIntoLibrary({
+      login: org.login,
+      targetCollectionId: org.collectionId,
+      includeForks: org.includeForks,
+      includeArchived: org.includeArchived,
+      refresh: true,
+    });
+  };
+
+  const handleDisconnectOrganization = (orgId: string) => {
+    setConnectedOrgs((prev) => prev.filter((org) => org.id !== orgId));
+    if (canSyncCloud && user) {
+      void deleteConnectedOrganization(user, orgId).catch((err) => {
+        setSyncStatus('error');
+        setSyncError(
+          err instanceof Error
+            ? err.message
+            : 'Failed to disconnect organization from cloud.'
+        );
       });
     }
   };
@@ -1394,6 +1704,7 @@ export default function App() {
         open={libraryOpen}
         items={library}
         collections={collections}
+        connectedOrganizations={connectedOrgs}
         user={user}
         githubUsername={githubUsername}
         syncStatus={syncStatus}
@@ -1415,6 +1726,9 @@ export default function App() {
         onUpdateCollection={handleUpdateCollection}
         onDeleteCollection={handleDeleteCollection}
         onUpdateItemCuration={handleUpdateItemCuration}
+        onConnectOrganization={handleConnectOrganization}
+        onSyncOrganization={handleSyncOrganization}
+        onDisconnectOrganization={handleDisconnectOrganization}
       />
 
       {/* Open Any Repo Modal */}

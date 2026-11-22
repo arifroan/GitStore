@@ -4,12 +4,15 @@ import type {
   AiRepoAskResponse,
   AiRepoBriefResponse,
   GitHubContentEntry,
+  GitHubContributorsSummary,
   GitHubFilePreview,
   GitHubLatestCommit,
   GitHubLicenseDetails,
+  GitHubOrgReposResponse,
   GitHubRelease,
   GitHubReleaseAsset,
   GitHubRepoResponse,
+  GitHubSimilarReposResponse,
   GitHubStarGrowthResponse,
   GitHubStarHistoryResponse,
   GitHubTrendingResponse,
@@ -17,6 +20,8 @@ import type {
   LibraryItem,
   RepoVisitRecord,
   SearchFilterOptions,
+  SimilarRepoItem,
+  StarSparklineSeries,
   StoreApp,
   StoreCategory,
   TrendingRepoItem,
@@ -75,6 +80,43 @@ export function parseRepoInput(input: string): ParsedRepoRef | null {
   }
 
   return null;
+}
+
+const ORG_LOGIN_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
+
+/**
+ * Parses a GitHub organization URL (https://github.com/vercel), "@vercel", or "vercel"
+ * into a validated organization login handle.
+ */
+export function parseGitHubOrgInput(input: string): string | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+
+  const normalizedUrl = /^https?:\/\//i.test(trimmed)
+    ? trimmed
+    : trimmed.toLowerCase().startsWith('github.com/')
+      ? `https://${trimmed}`
+      : null;
+
+  if (normalizedUrl) {
+    try {
+      const parsed = new URL(normalizedUrl);
+      if (parsed.hostname !== 'github.com' && parsed.hostname !== 'www.github.com') {
+        return null;
+      }
+      const parts = parsed.pathname.split('/').filter(Boolean);
+      const candidate = parts[0] === 'orgs' ? parts[1] : parts[0];
+      if (candidate && ORG_LOGIN_PATTERN.test(candidate)) {
+        return candidate;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  const candidate = trimmed.replace(/^@+/, '').replace(/^\/+|\/+$/g, '');
+  return ORG_LOGIN_PATTERN.test(candidate) ? candidate : null;
 }
 
 /**
@@ -558,6 +600,27 @@ export async function fetchGitHubRepo(owner: string, repo: string): Promise<GitH
   return handleApiResponse<GitHubRepoResponse>(res);
 }
 
+export async function fetchGitHubOrgRepos(
+  org: string,
+  options: {
+    includeForks?: boolean;
+    includeArchived?: boolean;
+    refresh?: boolean;
+    limit?: number;
+  } = {}
+): Promise<GitHubOrgReposResponse> {
+  const params = new URLSearchParams();
+  if (options.includeForks) params.set('includeForks', '1');
+  if (options.includeArchived) params.set('includeArchived', '1');
+  if (options.refresh) params.set('refresh', '1');
+  if (options.limit) params.set('limit', String(options.limit));
+  const qs = params.toString();
+  const res = await fetch(
+    `/api/github/org/${encodeURIComponent(org)}/repos${qs ? `?${qs}` : ''}`
+  );
+  return handleApiResponse<GitHubOrgReposResponse>(res);
+}
+
 export async function fetchGitHubReleases(owner: string, repo: string): Promise<GitHubRelease[]> {
   const res = await fetch(
     `/api/github/repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases`
@@ -583,6 +646,96 @@ export async function fetchGitHubLanguages(
     `/api/github/repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/languages`
   );
   return handleApiResponse<Record<string, number>>(res);
+}
+
+const similarReposClientCache = new Map<string, GitHubSimilarReposResponse>();
+
+export async function fetchGitHubSimilarRepos(
+  owner: string,
+  repo: string,
+  options?: { topic?: string | null; limit?: number; force?: boolean }
+): Promise<GitHubSimilarReposResponse> {
+  const topic = options?.topic?.trim().toLowerCase() || '';
+  const limit = options?.limit ?? 6;
+  const cacheKey = `${owner.toLowerCase()}/${repo.toLowerCase()}:${topic || 'all'}:${limit}`;
+
+  if (!options?.force) {
+    const cached = similarReposClientCache.get(cacheKey);
+    if (cached) return cached;
+  }
+
+  const params = new URLSearchParams();
+  if (topic) params.set('topic', topic);
+  if (limit) params.set('limit', String(limit));
+  const qs = params.toString();
+
+  const res = await fetch(
+    `/api/github/repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/similar${qs ? `?${qs}` : ''}`
+  );
+  const data = await handleApiResponse<GitHubSimilarReposResponse>(res);
+
+  if (similarReposClientCache.size >= 40) {
+    const oldest = similarReposClientCache.keys().next().value;
+    if (oldest) similarReposClientCache.delete(oldest);
+  }
+  similarReposClientCache.set(cacheKey, data);
+  return data;
+}
+
+export function mapSimilarRepoToStoreApp(item: SimilarRepoItem): StoreApp {
+  const category = inferCategoryFromRepo({
+    id: item.id,
+    name: item.repo,
+    full_name: item.fullName,
+    description: item.description,
+    html_url: item.htmlUrl,
+    homepage: item.homepage ?? null,
+    stargazers_count: item.stars,
+    forks_count: item.forks,
+    open_issues_count: item.openIssues,
+    watchers_count: item.stars,
+    language: item.language,
+    topics: item.topics,
+    default_branch: item.defaultBranch,
+    pushed_at: item.updatedAt,
+    updated_at: item.updatedAt,
+    created_at: item.createdAt || item.updatedAt,
+    size: 0,
+    license: item.licenseKey
+      ? { key: item.licenseKey, name: item.licenseName || item.license, spdx_id: item.license }
+      : null,
+    owner: {
+      login: item.owner,
+      avatar_url: item.avatarUrl || '',
+      html_url: `https://github.com/${encodeURIComponent(item.owner)}`,
+      type: 'User',
+    },
+  });
+
+  return {
+    id: item.fullName,
+    owner: item.owner,
+    repo: item.repo,
+    name: item.repo,
+    tagline: item.description,
+    description: item.description,
+    category,
+    platforms: ['macos', 'windows', 'linux'],
+    language: item.language || 'Multi-language',
+    license: item.license || 'Open Source',
+    licenseKey: item.licenseKey ?? null,
+    licenseName: item.licenseName,
+    stars: item.stars,
+    forks: item.forks,
+    openIssues: item.openIssues,
+    latestVersion: item.defaultBranch || 'main',
+    updatedAt: item.updatedAt,
+    createdAt: item.createdAt,
+    defaultBranch: item.defaultBranch || 'main',
+    homepage: item.homepage,
+    coverImage: CATEGORY_COVERS[category],
+    avatarUrl: item.avatarUrl,
+  };
 }
 
 export async function fetchGitHubContents(
@@ -636,6 +789,31 @@ export async function fetchGitHubLicense(
   return handleApiResponse<GitHubLicenseDetails>(res);
 }
 
+const contributorsClientCache = new Map<string, GitHubContributorsSummary>();
+
+export async function fetchGitHubContributors(
+  owner: string,
+  repo: string
+): Promise<GitHubContributorsSummary | null> {
+  const cacheKey = `${owner.toLowerCase()}/${repo.toLowerCase()}`;
+  const cached = contributorsClientCache.get(cacheKey);
+  if (cached) return cached;
+
+  const res = await fetch(
+    `/api/github/repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contributors`
+  );
+  if (res.status === 404) {
+    return null;
+  }
+  const data = await handleApiResponse<GitHubContributorsSummary>(res);
+  if (contributorsClientCache.size >= 60) {
+    const oldest = contributorsClientCache.keys().next().value;
+    if (oldest) contributorsClientCache.delete(oldest);
+  }
+  contributorsClientCache.set(cacheKey, data);
+  return data;
+}
+
 const starGrowthClientCache = new Map<string, GitHubStarGrowthResponse>();
 
 export async function fetchGitHubStarGrowth(
@@ -685,6 +863,65 @@ export async function fetchGitHubStarHistory(
   }
   starHistoryClientCache.set(cacheKey, data);
   return data;
+}
+
+const starSparklineClientCache = new Map<string, StarSparklineSeries | null>();
+
+export function getCachedStarSparklines(
+  fullNames: string[]
+): Record<string, StarSparklineSeries | null> {
+  const result: Record<string, StarSparklineSeries | null> = {};
+  for (const name of fullNames) {
+    const key = name.toLowerCase();
+    if (starSparklineClientCache.has(key)) {
+      result[name] = starSparklineClientCache.get(key) ?? null;
+    }
+  }
+  return result;
+}
+
+export async function fetchStarSparklines(
+  fullNames: string[]
+): Promise<Record<string, StarSparklineSeries | null>> {
+  const result: Record<string, StarSparklineSeries | null> = {};
+  const missing: string[] = [];
+
+  for (const name of fullNames) {
+    const key = name.toLowerCase();
+    if (starSparklineClientCache.has(key)) {
+      result[name] = starSparklineClientCache.get(key) ?? null;
+    } else {
+      missing.push(name);
+    }
+  }
+
+  if (missing.length === 0) {
+    return result;
+  }
+
+  const res = await fetch('/api/github/stargazers/sparklines', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ repos: missing.slice(0, 25) }),
+  });
+
+  const data = await handleApiResponse<{
+    sparklines?: Record<string, StarSparklineSeries | null>;
+  }>(res);
+  const incoming = data.sparklines ?? {};
+
+  for (const name of missing) {
+    const series = incoming[name] ?? null;
+    const key = name.toLowerCase();
+    if (starSparklineClientCache.size >= 120) {
+      const oldest = starSparklineClientCache.keys().next().value;
+      if (oldest) starSparklineClientCache.delete(oldest);
+    }
+    starSparklineClientCache.set(key, series);
+    result[name] = series;
+  }
+
+  return result;
 }
 
 const AI_BRIEF_STORAGE_KEY = 'gitistore_ai_briefs_v1';

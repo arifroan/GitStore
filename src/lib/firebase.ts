@@ -25,7 +25,12 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
-import type { CollectionColor, LibraryCollection, LibraryItem } from '../types/store';
+import type {
+  CollectionColor,
+  ConnectedOrganization,
+  LibraryCollection,
+  LibraryItem,
+} from '../types/store';
 
 const app: FirebaseApp =
   getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
@@ -207,6 +212,18 @@ export function sanitizeGitHubUsername(value: string | null | undefined): string
     return null;
   }
   return cleaned;
+}
+
+export function sanitizeOrgLogin(value: string | null | undefined): string | null {
+  const cleaned = (value ?? '').trim().replace(/^@+/, '').slice(0, 39);
+  if (!cleaned || !GITHUB_USERNAME_REGEX.test(cleaned)) {
+    return null;
+  }
+  return cleaned;
+}
+
+export function toOrgDocId(login: string): string {
+  return login.trim().toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 39);
 }
 
 /**
@@ -588,6 +605,179 @@ export function subscribeUserLibrary(
 
       items.sort((a, b) => new Date(b.savedAt).getTime() - new Date(a.savedAt).getTime());
       onItems(items);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, collectionPath);
+      } catch (wrapped) {
+        if (onSyncError && wrapped instanceof Error) {
+          onSyncError(wrapped);
+        }
+      }
+    }
+  );
+}
+
+/**
+ * Batch-upserts multiple repositories with bounded concurrency while preserving
+ * existing personal notes, tags, and createdAt timestamps.
+ */
+export async function upsertSavedRepositoriesBatch(
+  user: User,
+  items: LibraryItem[]
+): Promise<void> {
+  if (items.length === 0) return;
+  const CONCURRENCY = 6;
+  let cursor = 0;
+
+  const worker = async () => {
+    while (cursor < items.length) {
+      const idx = cursor;
+      cursor += 1;
+      await upsertSavedRepository(user, items[idx]);
+    }
+  };
+
+  await Promise.all(
+    Array.from({ length: Math.min(CONCURRENCY, items.length) }, () => worker())
+  );
+}
+
+/**
+ * Creates or updates a connected GitHub Organization inside /users/{user.uid}/organizations/{orgId}.
+ */
+export async function upsertConnectedOrganization(
+  user: User,
+  org: {
+    login: string;
+    name: string;
+    avatarUrl?: string | null;
+    description?: string | null;
+    collectionId: string;
+    publicReposCount: number;
+    importedCount: number;
+    includeForks: boolean;
+    includeArchived: boolean;
+  }
+): Promise<void> {
+  const safeLogin = sanitizeOrgLogin(org.login);
+  const safeId = safeLogin ? toOrgDocId(safeLogin) : '';
+  const safeCollectionId = sanitizeCollectionId(org.collectionId);
+  if (!safeLogin || !safeId || !safeCollectionId) {
+    throw new Error('Invalid GitHub organization or linked collection.');
+  }
+
+  const orgPath = `users/${user.uid}/organizations/${safeId}`;
+  const orgRef = doc(db, 'users', user.uid, 'organizations', safeId);
+
+  const safeAvatar = clampString(org.avatarUrl ?? '', 500, '');
+  const safeDescription = clampString(org.description ?? '', 300, '');
+  const safePublicRepos = Number.isFinite(org.publicReposCount)
+    ? Math.min(Math.max(Math.round(org.publicReposCount), 0), 100_000)
+    : 0;
+  const safeImported = Number.isFinite(org.importedCount)
+    ? Math.min(Math.max(Math.round(org.importedCount), 0), 1_000)
+    : 0;
+
+  const mutableFields: Record<string, unknown> = {
+    name: clampString(org.name, 100, safeLogin),
+    collectionId: safeCollectionId,
+    publicReposCount: safePublicRepos,
+    importedCount: safeImported,
+    includeForks: Boolean(org.includeForks),
+    includeArchived: Boolean(org.includeArchived),
+    lastSyncedAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (safeAvatar) {
+    mutableFields.avatarUrl = safeAvatar;
+  }
+  if (safeDescription) {
+    mutableFields.description = safeDescription;
+  }
+
+  try {
+    const existingSnap = await getDoc(orgRef);
+    if (!existingSnap.exists()) {
+      await setDoc(orgRef, {
+        id: safeId,
+        ownerUid: user.uid,
+        login: safeLogin,
+        ...mutableFields,
+        createdAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(orgRef, mutableFields);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, orgPath);
+  }
+}
+
+/**
+ * Deletes a connected GitHub Organization from /users/{user.uid}/organizations/{orgId}.
+ */
+export async function deleteConnectedOrganization(
+  user: User,
+  orgId: string
+): Promise<void> {
+  const safeId = toOrgDocId(orgId);
+  if (!safeId) return;
+  const orgPath = `users/${user.uid}/organizations/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'users', user.uid, 'organizations', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, orgPath);
+  }
+}
+
+/**
+ * Real-time subscription to /users/{user.uid}/organizations constrained by ownerUid == user.uid.
+ */
+export function subscribeUserOrganizations(
+  user: User,
+  onOrganizations: (orgs: ConnectedOrganization[]) => void,
+  onSyncError?: (err: Error) => void
+): Unsubscribe {
+  const collectionPath = `users/${user.uid}/organizations`;
+  const orgsQuery = query(
+    collection(db, 'users', user.uid, 'organizations'),
+    where('ownerUid', '==', user.uid)
+  );
+
+  return onSnapshot(
+    orgsQuery,
+    (snapshot) => {
+      const list: ConnectedOrganization[] = snapshot.docs.map((docSnap) => {
+        const data = docSnap.data();
+        const createdTs = data.createdAt instanceof Timestamp ? data.createdAt.toDate() : null;
+        const updatedTs = data.updatedAt instanceof Timestamp ? data.updatedAt.toDate() : null;
+        const syncedTs =
+          data.lastSyncedAt instanceof Timestamp ? data.lastSyncedAt.toDate() : null;
+        return {
+          id: String(data.id ?? docSnap.id),
+          login: String(data.login ?? docSnap.id),
+          name: String(data.name ?? data.login ?? docSnap.id),
+          avatarUrl:
+            typeof data.avatarUrl === 'string' && data.avatarUrl ? data.avatarUrl : undefined,
+          description:
+            typeof data.description === 'string' && data.description
+              ? data.description
+              : undefined,
+          collectionId: String(data.collectionId ?? ''),
+          publicReposCount:
+            typeof data.publicReposCount === 'number' ? data.publicReposCount : 0,
+          importedCount: typeof data.importedCount === 'number' ? data.importedCount : 0,
+          includeForks: Boolean(data.includeForks),
+          includeArchived: Boolean(data.includeArchived),
+          lastSyncedAt: syncedTs ? syncedTs.toISOString() : new Date().toISOString(),
+          createdAt: createdTs ? createdTs.toISOString() : new Date().toISOString(),
+          updatedAt: updatedTs ? updatedTs.toISOString() : new Date().toISOString(),
+        };
+      });
+
+      list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      onOrganizations(list);
     },
     (error) => {
       try {

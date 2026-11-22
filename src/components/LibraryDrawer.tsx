@@ -1,10 +1,13 @@
 import { useMemo, useState } from 'react';
 import {
+  Building2,
   Check,
   Cloud,
   Copy,
   Download,
   ExternalLink,
+  FileJson,
+  FileText,
   FolderPlus,
   LogOut,
   Pencil,
@@ -14,25 +17,45 @@ import {
   StickyNote,
   Tag,
   Trash2,
+  Unlink,
   User as UserIcon,
   X,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type {
   CollectionColor,
+  ConnectedOrganization,
   LibraryCollection,
   LibraryItem,
 } from '../types/store';
 import {
   buildBatchCloneScript,
   formatCompactNumber,
+  formatRelativeDate,
   getSourceZipUrl,
+  toSafeExternalUrl,
 } from '../lib/githubApi';
+import {
+  buildExportFileBaseName,
+  buildLibraryJsonExport,
+  buildLibraryMarkdownExport,
+  getExportFileSlug,
+  triggerFileDownload,
+} from '../lib/libraryExport';
+
+export interface OrgSyncOutcome {
+  org: ConnectedOrganization;
+  collectionName: string;
+  addedCount: number;
+  updatedCount: number;
+  truncated: boolean;
+}
 
 interface LibraryDrawerProps {
   open: boolean;
   items: LibraryItem[];
   collections: LibraryCollection[];
+  connectedOrganizations: ConnectedOrganization[];
   user: User | null;
   githubUsername: string | null;
   syncStatus: 'local' | 'syncing' | 'synced' | 'unverified' | 'error';
@@ -54,6 +77,14 @@ interface LibraryDrawerProps {
     fullName: string,
     patch: { collectionId?: string | null; note?: string; tags?: string[] }
   ) => void;
+  onConnectOrganization: (options: {
+    orgInput: string;
+    targetCollectionId: string | 'auto';
+    includeForks: boolean;
+    includeArchived: boolean;
+  }) => Promise<OrgSyncOutcome>;
+  onSyncOrganization: (org: ConnectedOrganization) => Promise<OrgSyncOutcome>;
+  onDisconnectOrganization: (orgId: string) => void;
 }
 
 const COLLECTION_COLORS: {
@@ -80,6 +111,7 @@ export default function LibraryDrawer({
   open,
   items,
   collections,
+  connectedOrganizations,
   user,
   githubUsername,
   syncStatus,
@@ -98,10 +130,26 @@ export default function LibraryDrawer({
   onUpdateCollection,
   onDeleteCollection,
   onUpdateItemCuration,
+  onConnectOrganization,
+  onSyncOrganization,
+  onDisconnectOrganization,
 }: LibraryDrawerProps) {
   const [copiedScript, setCopiedScript] = useState(false);
+  const [exportedFormat, setExportedFormat] = useState<'json' | 'md' | 'copy-md' | null>(null);
   const [selectedFilter, setSelectedFilter] = useState<string>('all');
   const [drawerQuery, setDrawerQuery] = useState('');
+
+  // GitHub Organization connection & sync state
+  const [connectingOrgFormOpen, setConnectingOrgFormOpen] = useState(false);
+  const [orgInput, setOrgInput] = useState('');
+  const [orgTargetColId, setOrgTargetColId] = useState<string>('auto');
+  const [orgIncludeForks, setOrgIncludeForks] = useState(false);
+  const [orgIncludeArchived, setOrgIncludeArchived] = useState(false);
+  const [orgSubmitting, setOrgSubmitting] = useState(false);
+  const [syncingOrgId, setSyncingOrgId] = useState<string | null>(null);
+  const [confirmDisconnectOrgId, setConfirmDisconnectOrgId] = useState<string | null>(null);
+  const [orgError, setOrgError] = useState<string | null>(null);
+  const [orgNotice, setOrgNotice] = useState<string | null>(null);
 
   // Create collection inline form
   const [creatingCol, setCreatingCol] = useState(false);
@@ -167,13 +215,41 @@ export default function LibraryDrawer({
   if (!open) return null;
 
   const exportTargetItems = filteredItems.length > 0 ? filteredItems : items;
+  const isFullLibraryExport =
+    selectedFilter === 'all' &&
+    drawerQuery.trim() === '' &&
+    exportTargetItems.length === items.length;
+
+  const exportScopeLabel = (() => {
+    const trimmedQuery = drawerQuery.trim();
+    if (activeCollection) {
+      return trimmedQuery
+        ? `${activeCollection.name} (filtered: "${trimmedQuery}")`
+        : activeCollection.name;
+    }
+    if (selectedFilter === 'uncategorized') {
+      return trimmedQuery
+        ? `Uncategorized (filtered: "${trimmedQuery}")`
+        : 'Uncategorized';
+    }
+    return trimmedQuery
+      ? `Filtered: "${trimmedQuery}"`
+      : 'All Saved Repositories';
+  })();
+
+  const flashExportFeedback = (kind: 'json' | 'md' | 'copy-md') => {
+    setExportedFormat(kind);
+    window.setTimeout(() => {
+      setExportedFormat((curr) => (curr === kind ? null : curr));
+    }, 1800);
+  };
 
   const handleCopyBatchCommands = async () => {
     const script = buildBatchCloneScript(exportTargetItems);
     try {
       await navigator.clipboard.writeText(script);
       setCopiedScript(true);
-      setTimeout(() => setCopiedScript(false), 2000);
+      window.setTimeout(() => setCopiedScript(false), 2000);
     } catch {
       // Clipboard unavailable
     }
@@ -181,21 +257,60 @@ export default function LibraryDrawer({
 
   const handleDownloadBatchScript = () => {
     const script = buildBatchCloneScript(exportTargetItems);
-    const blob = new Blob([script], { type: 'text/x-shellscript;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    const fileSlug = activeCollection
-      ? activeCollection.name
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/g, '-')
-          .replace(/^-+|-+$/g, '') || 'collection'
-      : 'gitistore';
-    anchor.download = `${fileSlug}-install.sh`;
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    URL.revokeObjectURL(url);
+    const fileSlug = getExportFileSlug(activeCollection, selectedFilter);
+    triggerFileDownload(
+      script,
+      `${fileSlug}-install.sh`,
+      'text/x-shellscript;charset=utf-8'
+    );
+  };
+
+  const handleExportJson = () => {
+    const jsonContent = buildLibraryJsonExport({
+      items: exportTargetItems,
+      collections,
+      scopeLabel: exportScopeLabel,
+      githubUsername,
+      includeAllCollections: isFullLibraryExport,
+    });
+    const baseName = buildExportFileBaseName(activeCollection, selectedFilter);
+    triggerFileDownload(
+      jsonContent,
+      `${baseName}.json`,
+      'application/json;charset=utf-8'
+    );
+    flashExportFeedback('json');
+  };
+
+  const handleExportMarkdown = () => {
+    const markdownContent = buildLibraryMarkdownExport({
+      items: exportTargetItems,
+      collections,
+      scopeLabel: exportScopeLabel,
+      githubUsername,
+    });
+    const baseName = buildExportFileBaseName(activeCollection, selectedFilter);
+    triggerFileDownload(
+      markdownContent,
+      `${baseName}.md`,
+      'text/markdown;charset=utf-8'
+    );
+    flashExportFeedback('md');
+  };
+
+  const handleCopyMarkdown = async () => {
+    const markdownContent = buildLibraryMarkdownExport({
+      items: exportTargetItems,
+      collections,
+      scopeLabel: exportScopeLabel,
+      githubUsername,
+    });
+    try {
+      await navigator.clipboard.writeText(markdownContent);
+      flashExportFeedback('copy-md');
+    } catch {
+      // Clipboard unavailable
+    }
   };
 
   const handleCreateSubmit = (e: React.FormEvent) => {
@@ -251,6 +366,70 @@ export default function LibraryDrawer({
   const handleRemoveTag = (item: LibraryItem, tagToRemove: string) => {
     const next = (item.tags ?? []).filter((t) => t !== tagToRemove);
     onUpdateItemCuration(item.fullName, { tags: next });
+  };
+
+  const handleConnectOrgSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!orgInput.trim() || orgSubmitting) return;
+    setOrgSubmitting(true);
+    setOrgError(null);
+    setOrgNotice(null);
+
+    try {
+      const outcome = await onConnectOrganization({
+        orgInput,
+        targetCollectionId: orgTargetColId,
+        includeForks: orgIncludeForks,
+        includeArchived: orgIncludeArchived,
+      });
+      setOrgInput('');
+      setConnectingOrgFormOpen(false);
+      setSelectedFilter(outcome.org.collectionId);
+      const totalProcessed = outcome.addedCount + outcome.updatedCount;
+      const summaryParts = [];
+      if (outcome.addedCount > 0) summaryParts.push(`+${outcome.addedCount} imported`);
+      if (outcome.updatedCount > 0) summaryParts.push(`${outcome.updatedCount} refreshed`);
+      const detail =
+        totalProcessed === 0
+          ? `Connected @${outcome.org.login} (no public repos matched current filters).`
+          : `Connected @${outcome.org.login} into "${outcome.collectionName}" (${summaryParts.join(', ')}${outcome.truncated ? ', top 100 by stars' : ''}).`;
+      setOrgNotice(detail);
+    } catch (err) {
+      setOrgError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to connect this GitHub organization right now.'
+      );
+    } finally {
+      setOrgSubmitting(false);
+    }
+  };
+
+  const handleSyncOrgClick = async (org: ConnectedOrganization) => {
+    if (syncingOrgId) return;
+    setSyncingOrgId(org.id);
+    setOrgError(null);
+    setOrgNotice(null);
+
+    try {
+      const outcome = await onSyncOrganization(org);
+      const summaryParts = [];
+      if (outcome.addedCount > 0) summaryParts.push(`+${outcome.addedCount} new`);
+      if (outcome.updatedCount > 0) summaryParts.push(`${outcome.updatedCount} updated`);
+      setOrgNotice(
+        summaryParts.length > 0
+          ? `Synced @${outcome.org.login}: ${summaryParts.join(', ')} in "${outcome.collectionName}".`
+          : `@${outcome.org.login} is up to date.`
+      );
+    } catch (err) {
+      setOrgError(
+        err instanceof Error
+          ? err.message
+          : `Unable to sync @${org.login} right now.`
+      );
+    } finally {
+      setSyncingOrgId(null);
+    }
   };
 
   return (
@@ -416,6 +595,245 @@ export default function LibraryDrawer({
               >
                 Sign in
               </button>
+            </div>
+          )}
+        </div>
+
+        {/* Connected GitHub Organizations */}
+        <div className="px-6 py-3 border-b border-slate-200 dark:border-slate-800 space-y-2.5 bg-white dark:bg-[#121620]">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                GitHub Organizations
+              </span>
+              {connectedOrganizations.length > 0 && (
+                <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
+                  · {connectedOrganizations.length}
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setConnectingOrgFormOpen((prev) => !prev);
+                setOrgError(null);
+                setConfirmDisconnectOrgId(null);
+              }}
+              className="inline-flex items-center gap-1 text-xs font-medium text-[#1D4ED8] dark:text-[#60A5FA] hover:underline underline-offset-2 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Building2 className="w-3.5 h-3.5" />
+              <span>{connectingOrgFormOpen ? 'Cancel' : 'Connect Org'}</span>
+            </button>
+          </div>
+
+          {connectingOrgFormOpen && (
+            <form
+              onSubmit={(e) => void handleConnectOrgSubmit(e)}
+              className="rounded-lg border border-slate-200 dark:border-slate-700 bg-[#F8F9FB] dark:bg-[#0E121B] p-3 space-y-2.5"
+            >
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={orgInput}
+                  onChange={(e) => {
+                    setOrgInput(e.target.value);
+                    if (orgError) setOrgError(null);
+                  }}
+                  placeholder="Org handle or URL (e.g. vercel, supabase)"
+                  autoFocus
+                  disabled={orgSubmitting}
+                  className="flex-1 min-w-0 px-2.5 py-1.5 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] text-[#111318] dark:text-slate-100 placeholder:text-slate-400 focus:border-[#1D4ED8] dark:focus:border-[#60A5FA] focus:outline-none disabled:opacity-60"
+                />
+                <button
+                  type="submit"
+                  disabled={!orgInput.trim() || orgSubmitting}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-[#1D4ED8] hover:bg-[#1E40AF] dark:bg-[#2563EB] dark:hover:bg-[#3B82F6] text-white disabled:opacity-45 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {orgSubmitting && <RefreshCw className="w-3 h-3 animate-spin" />}
+                  <span>{orgSubmitting ? 'Importing...' : 'Connect'}</span>
+                </button>
+              </div>
+
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]">
+                <label className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300 min-w-0">
+                  <span className="shrink-0 text-slate-500 dark:text-slate-400">Import into:</span>
+                  <select
+                    aria-label="Target collection for organization repositories"
+                    value={orgTargetColId}
+                    onChange={(e) => setOrgTargetColId(e.target.value)}
+                    disabled={orgSubmitting}
+                    className="flex-1 min-w-0 max-w-[200px] px-2 py-1 text-[11px] rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] text-[#111318] dark:text-slate-100 focus:border-[#1D4ED8] dark:focus:border-[#60A5FA] focus:outline-none cursor-pointer"
+                  >
+                    <option value="auto">Auto-create org collection</option>
+                    {collections.map((col) => (
+                      <option key={col.id} value={col.id}>
+                        {col.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <div className="flex items-center gap-3 text-slate-600 dark:text-slate-400">
+                  <label className="inline-flex items-center gap-1 cursor-pointer select-none whitespace-nowrap">
+                    <input
+                      type="checkbox"
+                      checked={orgIncludeForks}
+                      onChange={(e) => setOrgIncludeForks(e.target.checked)}
+                      disabled={orgSubmitting}
+                      className="rounded border-slate-300 dark:border-slate-600 text-[#1D4ED8] focus:ring-[#1D4ED8]"
+                    />
+                    <span>Forks</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1 cursor-pointer select-none whitespace-nowrap">
+                    <input
+                      type="checkbox"
+                      checked={orgIncludeArchived}
+                      onChange={(e) => setOrgIncludeArchived(e.target.checked)}
+                      disabled={orgSubmitting}
+                      className="rounded border-slate-300 dark:border-slate-600 text-[#1D4ED8] focus:ring-[#1D4ED8]"
+                    />
+                    <span>Archived</span>
+                  </label>
+                </div>
+              </div>
+            </form>
+          )}
+
+          {orgError && (
+            <p
+              role="alert"
+              className="text-xs text-red-600 dark:text-red-400 leading-relaxed"
+            >
+              {orgError}
+            </p>
+          )}
+
+          {orgNotice && (
+            <div className="flex items-start justify-between gap-2 text-xs text-emerald-700 dark:text-emerald-400 leading-relaxed">
+              <span>{orgNotice}</span>
+              <button
+                type="button"
+                onClick={() => setOrgNotice(null)}
+                aria-label="Dismiss organization sync message"
+                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 shrink-0 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {connectedOrganizations.length > 0 && (
+            <div className="divide-y divide-slate-100 dark:divide-slate-800/80 max-h-36 overflow-y-auto">
+              {connectedOrganizations.map((org) => {
+                const linkedCollection = collections.find((c) => c.id === org.collectionId);
+                const trackedCount = items.filter(
+                  (i) => i.owner.toLowerCase() === org.login.toLowerCase()
+                ).length;
+                const safeAvatarUrl = toSafeExternalUrl(org.avatarUrl);
+                const isSyncing = syncingOrgId === org.id;
+                const confirmingDisconnect = confirmDisconnectOrgId === org.id;
+
+                return (
+                  <div
+                    key={org.id}
+                    className="py-2 first:pt-0.5 last:pb-0 flex items-center justify-between gap-2.5"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (linkedCollection) {
+                          setSelectedFilter(linkedCollection.id);
+                          setEditingColId(null);
+                          setConfirmDeleteColId(null);
+                        }
+                      }}
+                      title={
+                        linkedCollection
+                          ? `Filter library by "${linkedCollection.name}"`
+                          : `@${org.login}`
+                      }
+                      className="flex items-center gap-2.5 min-w-0 text-left group/org cursor-pointer"
+                    >
+                      {safeAvatarUrl ? (
+                        <img
+                          src={safeAvatarUrl}
+                          alt={`${org.name} organization avatar`}
+                          referrerPolicy="no-referrer"
+                          className="w-6 h-6 rounded-md border border-slate-200 dark:border-slate-700 object-cover shrink-0"
+                        />
+                      ) : (
+                        <div className="w-6 h-6 rounded-md border border-slate-200 dark:border-slate-700 bg-[#F8F9FB] dark:bg-[#0E121B] flex items-center justify-center text-slate-500 dark:text-slate-400 shrink-0">
+                          <Building2 className="w-3.5 h-3.5" />
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 text-xs">
+                          <span className="font-medium text-[#111318] dark:text-slate-100 group-hover/org:text-[#1D4ED8] dark:group-hover/org:text-[#60A5FA] transition-colors truncate">
+                            {org.name}
+                          </span>
+                          <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500 truncate">
+                            @{org.login}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums truncate">
+                          <span>{trackedCount} tracked</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="truncate">
+                            Synced {formatRelativeDate(org.lastSyncedAt)}
+                          </span>
+                        </div>
+                      </div>
+                    </button>
+
+                    {confirmingDisconnect ? (
+                      <div className="flex items-center gap-1.5 shrink-0 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onDisconnectOrganization(org.id);
+                            setConfirmDisconnectOrgId(null);
+                          }}
+                          className="px-2 py-1 rounded-md bg-red-600 hover:bg-red-700 text-white font-medium whitespace-nowrap cursor-pointer"
+                        >
+                          Disconnect
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDisconnectOrgId(null)}
+                          className="px-1.5 py-1 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          disabled={Boolean(syncingOrgId)}
+                          onClick={() => void handleSyncOrgClick(org)}
+                          aria-label={`Sync repositories for @${org.login}`}
+                          title={`Re-sync repositories from @${org.login}`}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] hover:border-[#1D4ED8] dark:hover:border-[#60A5FA] text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] transition-colors disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                        >
+                          <RefreshCw
+                            className={`w-3 h-3 ${isSyncing ? 'animate-spin' : ''}`}
+                          />
+                          <span>{isSyncing ? 'Syncing' : 'Sync'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDisconnectOrgId(org.id)}
+                          aria-label={`Disconnect @${org.login}`}
+                          title={`Disconnect @${org.login} (saved repos stay in library)`}
+                          className="w-7 h-7 inline-flex items-center justify-center rounded-md text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                        >
+                          <Unlink className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
@@ -949,7 +1367,7 @@ export default function LibraryDrawer({
           )}
         </div>
 
-        {/* Footer batch actions */}
+        {/* Footer batch & export actions */}
         {items.length > 0 && (
           <div className="p-5 border-t border-slate-200 dark:border-slate-800 bg-[#F8F9FB] dark:bg-[#0E121B] space-y-2.5">
             <button
@@ -957,12 +1375,59 @@ export default function LibraryDrawer({
               onClick={handleDownloadBatchScript}
               className="w-full py-2.5 px-4 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] dark:bg-[#2563EB] dark:hover:bg-[#3B82F6] text-white text-xs sm:text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer tabular-nums"
             >
-              <Download className="w-4 h-4" />
+              <Download className="w-4 h-4 shrink-0" />
               <span>
                 Download Batch Script ({exportTargetItems.length}{' '}
                 {exportTargetItems.length === 1 ? 'repo' : 'repos'})
               </span>
             </button>
+
+            <div
+              className="grid grid-cols-3 gap-2"
+              role="group"
+              aria-label="Export library"
+            >
+              <button
+                type="button"
+                onClick={handleExportJson}
+                title={`Download ${exportTargetItems.length} ${exportTargetItems.length === 1 ? 'repository' : 'repositories'} as a JSON backup`}
+                className="py-2 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] hover:border-slate-300 dark:hover:border-slate-600 text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+              >
+                {exportedFormat === 'json' ? (
+                  <Check className="w-3.5 h-3.5 shrink-0 text-emerald-700 dark:text-emerald-400" />
+                ) : (
+                  <FileJson className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                )}
+                <span>{exportedFormat === 'json' ? 'Saved JSON' : 'Export JSON'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleExportMarkdown}
+                title={`Download ${exportTargetItems.length} ${exportTargetItems.length === 1 ? 'repository' : 'repositories'} as a Markdown list`}
+                className="py-2 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] hover:border-slate-300 dark:hover:border-slate-600 text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+              >
+                {exportedFormat === 'md' ? (
+                  <Check className="w-3.5 h-3.5 shrink-0 text-emerald-700 dark:text-emerald-400" />
+                ) : (
+                  <FileText className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                )}
+                <span>{exportedFormat === 'md' ? 'Saved .md' : 'Export .md'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleCopyMarkdown}
+                title={`Copy ${exportTargetItems.length} ${exportTargetItems.length === 1 ? 'repository' : 'repositories'} as Markdown`}
+                className="py-2 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] hover:border-slate-300 dark:hover:border-slate-600 text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+              >
+                {exportedFormat === 'copy-md' ? (
+                  <Check className="w-3.5 h-3.5 shrink-0 text-emerald-700 dark:text-emerald-400" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                )}
+                <span>{exportedFormat === 'copy-md' ? 'Copied .md' : 'Copy .md'}</span>
+              </button>
+            </div>
+
             <div className="flex items-center justify-between gap-3">
               <button
                 type="button"
@@ -970,9 +1435,9 @@ export default function LibraryDrawer({
                 className="flex-1 py-2 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] hover:border-slate-300 dark:hover:border-slate-600 text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
               >
                 {copiedScript ? (
-                  <Check className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                  <Check className="w-3.5 h-3.5 shrink-0 text-emerald-700 dark:text-emerald-400" />
                 ) : (
-                  <Copy className="w-3.5 h-3.5" />
+                  <Copy className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
                 )}
                 <span>{copiedScript ? 'Copied Script' : 'Copy Shell Script'}</span>
               </button>
