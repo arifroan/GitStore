@@ -137,10 +137,23 @@ async function fetchGitHubResponse(
     : baseHeaders;
 
   try {
-    let response = await fetch(targetUrl.toString(), { headers });
+    const fetchWithTimeout = async (reqHeaders: Record<string, string>) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 9000);
+      try {
+        return await fetch(targetUrl.toString(), {
+          headers: reqHeaders,
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    let response = await fetchWithTimeout(headers);
     // If an environment token is invalid or expired, fall back to unauthenticated public access
     if (response.status === 401 && token) {
-      response = await fetch(targetUrl.toString(), { headers: baseHeaders });
+      response = await fetchWithTimeout(baseHeaders);
     }
 
     const linkHeader = response.headers.get('link');
@@ -1659,6 +1672,22 @@ apiRouter.get('/github/repo/:owner/:repo/file', async (req: Request, res: Respon
   });
 });
 
+interface AiBriefRecommendation {
+  fullName: string;
+  name: string;
+  reason: string;
+  stars?: number;
+  forks?: number;
+  openIssues?: number;
+  language?: string;
+  license?: string;
+  description?: string;
+  defaultBranch?: string;
+  updatedAt?: string;
+  avatarUrl?: string;
+  verified?: boolean;
+}
+
 interface AiBriefPayload {
   summary: string;
   idealFor: string;
@@ -1666,14 +1695,253 @@ interface AiBriefPayload {
   strengths: string[];
   tradeOffs: string[];
   quickstartHint: string;
-  recommendations: {
-    fullName: string;
-    name: string;
-    reason: string;
-  }[];
+  recommendations: AiBriefRecommendation[];
 }
 
 const REPO_SLUG_REGEX = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
+
+function cleanReadmeForPrompt(rawMarkdown: string, maxChars = 4800): string {
+  return rawMarkdown
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<img\b[^>]*>/gi, '')
+    .replace(/^\s*\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)\s*$/gm, '')
+    .replace(/^\s*!\[[^\]]*badge[^\]]*\]\([^)]*\)\s*$/gim, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .slice(0, maxChars)
+    .trim();
+}
+
+async function loadRepoAiContext(owner: string, repo: string): Promise<
+  | {
+      ok: true;
+      repoInfo: {
+        full_name?: string;
+        name?: string;
+        description?: string | null;
+        language?: string | null;
+        stargazers_count?: number;
+        forks_count?: number;
+        open_issues_count?: number;
+        pushed_at?: string;
+        created_at?: string;
+        archived?: boolean;
+        topics?: string[];
+        default_branch?: string;
+        license?: { spdx_id?: string | null; name?: string | null } | null;
+      };
+      promptContext: string;
+    }
+  | { ok: false; status: number; error: string }
+> {
+  const encodedOwner = encodeURIComponent(owner);
+  const encodedRepo = encodeURIComponent(repo);
+
+  const [repoRes, readmeRes, langsRes, releasesRes] = await Promise.all([
+    fetchGitHubJson(`/repos/${encodedOwner}/${encodedRepo}`),
+    fetchGitHubJson(`/repos/${encodedOwner}/${encodedRepo}/readme`),
+    fetchGitHubJson(`/repos/${encodedOwner}/${encodedRepo}/languages`),
+    fetchGitHubJson(`/repos/${encodedOwner}/${encodedRepo}/releases?per_page=3`),
+  ]);
+
+  if (repoRes.status !== 200 || !repoRes.data || typeof repoRes.data !== 'object') {
+    return {
+      ok: false,
+      status: repoRes.status === 404 ? 404 : 502,
+      error: 'Unable to fetch repository metadata from GitHub for analysis.',
+    };
+  }
+
+  const repoInfo = repoRes.data as {
+    full_name?: string;
+    name?: string;
+    description?: string | null;
+    language?: string | null;
+    stargazers_count?: number;
+    forks_count?: number;
+    open_issues_count?: number;
+    pushed_at?: string;
+    created_at?: string;
+    archived?: boolean;
+    topics?: string[];
+    default_branch?: string;
+    license?: { spdx_id?: string | null; name?: string | null } | null;
+  };
+
+  let readmeExcerpt = '';
+  if (readmeRes.status === 200 && readmeRes.data && typeof readmeRes.data === 'object') {
+    const readmeObj = readmeRes.data as { content?: string; encoding?: string };
+    if (readmeObj.content && readmeObj.encoding === 'base64') {
+      const decoded = Buffer.from(readmeObj.content.replace(/\n/g, ''), 'base64').toString('utf-8');
+      readmeExcerpt = cleanReadmeForPrompt(decoded);
+    }
+  }
+
+  let topLanguages: string[] = [];
+  if (langsRes.status === 200 && langsRes.data && typeof langsRes.data === 'object') {
+    const entries = Object.entries(langsRes.data as Record<string, number>).sort((a, b) => b[1] - a[1]);
+    const totalBytes = entries.reduce((sum, [, val]) => sum + val, 0);
+    topLanguages = entries.slice(0, 5).map(([lang, bytes]) => {
+      if (totalBytes <= 0) return lang;
+      const pct = Math.round((bytes / totalBytes) * 100);
+      return pct > 0 ? `${lang} (${pct}%)` : lang;
+    });
+  }
+
+  let latestReleaseLine = 'No published GitHub releases';
+  if (releasesRes.status === 200 && Array.isArray(releasesRes.data) && releasesRes.data.length > 0) {
+    const published = (
+      releasesRes.data as Array<{
+        tag_name?: string;
+        name?: string | null;
+        published_at?: string | null;
+        draft?: boolean;
+        prerelease?: boolean;
+        body?: string | null;
+      }>
+    ).filter((r) => !r.draft);
+    const primary = published.find((r) => !r.prerelease) ?? published[0];
+    if (primary?.tag_name) {
+      const releaseDate = primary.published_at ? primary.published_at.slice(0, 10) : 'Unknown date';
+      const notesSnippet = (primary.body || '').replace(/\s+/g, ' ').trim().slice(0, 320);
+      latestReleaseLine = `${primary.tag_name} (${releaseDate})${notesSnippet ? ` — ${notesSnippet}` : ''}`;
+    }
+  }
+
+  const promptContext = [
+    `Repository: ${repoInfo.full_name || `${owner}/${repo}`}`,
+    `Description: ${repoInfo.description || 'None provided'}`,
+    `Primary Language: ${repoInfo.language || 'Unknown'}`,
+    `Language Breakdown: ${topLanguages.length > 0 ? topLanguages.join(', ') : 'Unknown'}`,
+    `License: ${repoInfo.license?.spdx_id && repoInfo.license.spdx_id !== 'NOASSERTION' ? repoInfo.license.spdx_id : repoInfo.license?.name || 'Unspecified'}`,
+    `Stars: ${repoInfo.stargazers_count ?? 0} | Forks: ${repoInfo.forks_count ?? 0} | Open Issues: ${repoInfo.open_issues_count ?? 0}`,
+    `Created: ${repoInfo.created_at || 'Unknown'} | Last Push: ${repoInfo.pushed_at || 'Unknown'} | Archived: ${Boolean(repoInfo.archived)}`,
+    `Latest Release: ${latestReleaseLine}`,
+    `Topics: ${Array.isArray(repoInfo.topics) && repoInfo.topics.length > 0 ? repoInfo.topics.join(', ') : 'None'}`,
+    '',
+    'README Excerpt:',
+    readmeExcerpt || '(No README available)',
+  ].join('\n');
+
+  return { ok: true, repoInfo, promptContext };
+}
+
+async function generateWithResilientGemini(
+  ai: GoogleGenAI,
+  params: {
+    contents: string;
+    systemInstruction: string;
+    responseSchema: Record<string, unknown>;
+  }
+): Promise<{ text: string; modelUsed: string }> {
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  // Primary: gemini-4-hydrogen (ThinkingLevel.LOW) with an 8.5s timeout so slow upstream queues
+  // seamlessly fail over to ultra-fast gemini-3.1-flash-lite (ThinkingLevel.MINIMAL).
+  const attempts: Array<{ model: string; thinkingLevel: ThinkingLevel; timeoutMs: number }> = [
+    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 8500 },
+    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 14000 },
+    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 16000 },
+  ];
+
+  let lastErr: unknown = null;
+
+  for (let i = 0; i < attempts.length; i += 1) {
+    const plan = attempts[i];
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), plan.timeoutMs);
+
+    try {
+      const response = await ai.models.generateContent({
+        model: plan.model,
+        contents: params.contents,
+        config: {
+          abortSignal: controller.signal,
+          systemInstruction: params.systemInstruction,
+          responseMimeType: 'application/json',
+          thinkingConfig: {
+            thinkingLevel: plan.thinkingLevel,
+          },
+          responseSchema: params.responseSchema,
+        },
+      });
+      clearTimeout(timer);
+      const rawText = (response.text ?? '').trim();
+      if (!rawText) {
+        throw new Error('EMPTY_RESPONSE');
+      }
+      return { text: rawText, modelUsed: plan.model };
+    } catch (err) {
+      clearTimeout(timer);
+      lastErr = err;
+      const errStatus =
+        typeof (err as { status?: number })?.status === 'number'
+          ? (err as { status: number }).status
+          : 0;
+      const errMsg = err instanceof Error ? err.message : String(err);
+
+      // Fail fast on non-recoverable auth/quota/bad-request errors
+      if (
+        errStatus === 400 ||
+        errStatus === 401 ||
+        errStatus === 403 ||
+        errStatus === 429 ||
+        /API_KEY_INVALID|PERMISSION_DENIED|RESOURCE_EXHAUSTED/i.test(errMsg)
+      ) {
+        throw err;
+      }
+
+      if (i < attempts.length - 1) {
+        await sleep(350 + i * 450);
+      }
+    }
+  }
+
+  throw lastErr ?? new Error('AI service returned no response.');
+}
+
+function formatLicenseLabel(license: { key?: string; spdx_id?: string | null; name?: string | null } | null | undefined): string {
+  if (!license) return 'No License';
+  if (license.spdx_id && license.spdx_id !== 'NOASSERTION') return license.spdx_id;
+  if (license.name && license.name.toLowerCase() !== 'other') return license.name;
+  return 'Custom License';
+}
+
+function sendGeminiErrorResponse(res: Response, err: unknown, routeTag: string): void {
+  const status =
+    typeof (err as { status?: number })?.status === 'number'
+      ? (err as { status: number }).status
+      : 500;
+  const rawMsg = err instanceof Error ? err.message : String(err);
+  console.error(`[${routeTag}] Gemini API error:`, { status, message: rawMsg.slice(0, 300) });
+
+  if (status === 403 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(rawMsg)) {
+    res.status(status === 403 ? 403 : 400).json({
+      error:
+        'Gemini API key is invalid or unauthorized. Please verify your API key in Settings > Secrets.',
+    });
+    return;
+  }
+
+  if (status === 429 || /RESOURCE_EXHAUSTED/i.test(rawMsg)) {
+    res.status(429).json({
+      error:
+        'AI summary rate limit reached right now. Please wait a moment and try again, or select a billing-enabled API key in Settings > Secrets.',
+    });
+    return;
+  }
+
+  if (status === 503 || /UNAVAILABLE|AbortError|aborted/i.test(rawMsg)) {
+    res.status(503).json({
+      error:
+        'Gemini is experiencing temporary high demand right now. Please click retry in a few seconds.',
+    });
+    return;
+  }
+
+  res.status(502).json({
+    error: 'Unable to generate an AI response right now. Please try again in a moment.',
+  });
+}
 
 apiRouter.post('/ai/repo-summary', async (req: Request, res: Response) => {
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
@@ -1709,186 +1977,82 @@ apiRouter.post('/ai/repo-summary', async (req: Request, res: Response) => {
     return;
   }
 
-  const encodedOwner = encodeURIComponent(owner);
-  const encodedRepo = encodeURIComponent(repo);
-
-  const [repoRes, readmeRes, langsRes] = await Promise.all([
-    fetchGitHubJson(`/repos/${encodedOwner}/${encodedRepo}`),
-    fetchGitHubJson(`/repos/${encodedOwner}/${encodedRepo}/readme`),
-    fetchGitHubJson(`/repos/${encodedOwner}/${encodedRepo}/languages`),
-  ]);
-
-  if (repoRes.status !== 200 || !repoRes.data || typeof repoRes.data !== 'object') {
-    res.status(repoRes.status === 404 ? 404 : 502).json({
-      error: 'Unable to fetch repository metadata from GitHub for analysis.',
-    });
+  const contextResult = await loadRepoAiContext(owner, repo);
+  if (contextResult.ok === false) {
+    res.status(contextResult.status).json({ error: contextResult.error });
     return;
   }
 
-  const repoInfo = repoRes.data as {
-    full_name?: string;
-    name?: string;
-    description?: string | null;
-    language?: string | null;
-    stargazers_count?: number;
-    forks_count?: number;
-    open_issues_count?: number;
-    pushed_at?: string;
-    created_at?: string;
-    archived?: boolean;
-    topics?: string[];
-    license?: { spdx_id?: string | null; name?: string | null } | null;
-  };
-
-  let readmeExcerpt = '';
-  if (readmeRes.status === 200 && readmeRes.data && typeof readmeRes.data === 'object') {
-    const readmeObj = readmeRes.data as { content?: string; encoding?: string };
-    if (readmeObj.content && readmeObj.encoding === 'base64') {
-      const decoded = Buffer.from(readmeObj.content.replace(/\n/g, ''), 'base64').toString('utf-8');
-      readmeExcerpt = decoded
-        .replace(/<!--[\s\S]*?-->/g, ' ')
-        .replace(/<img\b[^>]*>/gi, '')
-        .replace(/\n{3,}/g, '\n\n')
-        .slice(0, 6000)
-        .trim();
-    }
-  }
-
-  const topLanguages =
-    langsRes.status === 200 && langsRes.data && typeof langsRes.data === 'object'
-      ? Object.entries(langsRes.data as Record<string, number>)
-          .sort((a, b) => b[1] - a[1])
-          .slice(0, 5)
-          .map(([lang]) => lang)
-      : [];
-
-  const promptContext = [
-    `Repository: ${repoInfo.full_name || `${owner}/${repo}`}`,
-    `Description: ${repoInfo.description || 'None provided'}`,
-    `Primary Language: ${repoInfo.language || 'Unknown'}`,
-    `Top Languages: ${topLanguages.length > 0 ? topLanguages.join(', ') : 'Unknown'}`,
-    `License: ${repoInfo.license?.spdx_id || repoInfo.license?.name || 'Unspecified'}`,
-    `Stars: ${repoInfo.stargazers_count ?? 0} | Forks: ${repoInfo.forks_count ?? 0} | Open Issues: ${repoInfo.open_issues_count ?? 0}`,
-    `Created: ${repoInfo.created_at || 'Unknown'} | Last Push: ${repoInfo.pushed_at || 'Unknown'} | Archived: ${Boolean(repoInfo.archived)}`,
-    `Topics: ${Array.isArray(repoInfo.topics) && repoInfo.topics.length > 0 ? repoInfo.topics.join(', ') : 'None'}`,
-    '',
-    'README Excerpt:',
-    readmeExcerpt || '(No README available)',
-  ].join('\n');
-
-  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  const { repoInfo, promptContext } = contextResult;
 
   try {
-    let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
-    let lastErr: unknown = null;
-    const maxAttempts = 3;
-
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      try {
-        response = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: `Analyze this open-source GitHub repository and return a concise, technical evaluation brief for software developers.\n\n${promptContext}`,
-          config: {
-            systemInstruction:
-              'You are a pragmatic principal software engineer writing crisp, objective open-source evaluations for GitiStore. Ground every claim strictly in the provided repository metadata and README excerpt. Avoid hype or marketing fluff. For recommendations, suggest 3 real, well-known, active public GitHub repositories in exact "owner/repo" format that serve as direct alternatives or complementary tools (never recommend the repository being analyzed). Keep each bullet under 18 words.',
-            responseMimeType: 'application/json',
-            thinkingConfig: {
-              thinkingLevel: ThinkingLevel.LOW,
-            },
-            responseSchema: {
+    const { text: rawText, modelUsed } = await generateWithResilientGemini(ai, {
+      contents: `Analyze this open-source GitHub repository and return a concise, technical evaluation brief for software developers.\n\n${promptContext}`,
+      systemInstruction:
+        'You are a pragmatic principal software engineer writing crisp, objective open-source evaluations for GitiStore. Ground every claim strictly in the provided repository metadata, latest release, and README excerpt. Avoid hype or marketing fluff. For recommendations, suggest 3 real, well-known, active public GitHub repositories in exact "owner/repo" format that serve as direct alternatives or complementary tools (never recommend the repository being analyzed). Keep each bullet under 18 words.',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          summary: {
+            type: Type.STRING,
+            description: '2-3 concise sentences explaining what the project does and why developers adopt it.',
+          },
+          idealFor: {
+            type: Type.STRING,
+            description: 'Short phrase describing the ideal user or engineering team.',
+          },
+          maturitySignal: {
+            type: Type.STRING,
+            description: 'Short 2-3 word maturity verdict such as Production-ready, Mature Standard, Active & Growing, or Early Stage.',
+          },
+          strengths: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: 'Exactly 3 concise, grounded strengths.',
+          },
+          tradeOffs: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: '2-3 candid trade-offs, limitations, or maintenance considerations.',
+          },
+          quickstartHint: {
+            type: Type.STRING,
+            description: 'One practical sentence (including exact install command if present in README) on how developers start using this project.',
+          },
+          recommendations: {
+            type: Type.ARRAY,
+            items: {
               type: Type.OBJECT,
               properties: {
-                summary: {
+                fullName: {
                   type: Type.STRING,
-                  description: '2-3 concise sentences explaining what the project does and why developers adopt it.',
+                  description: 'Exact public GitHub repository slug in owner/repo format.',
                 },
-                idealFor: {
+                name: {
                   type: Type.STRING,
-                  description: 'Short phrase describing the ideal user or engineering team.',
+                  description: 'Short human-readable project name.',
                 },
-                maturitySignal: {
+                reason: {
                   type: Type.STRING,
-                  description: 'Short 2-3 word maturity verdict such as Production-ready, Mature Standard, Active & Growing, or Early Stage.',
-                },
-                strengths: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
-                  description: 'Exactly 3 concise, grounded strengths.',
-                },
-                tradeOffs: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
-                  description: '2-3 candid trade-offs, limitations, or maintenance considerations.',
-                },
-                quickstartHint: {
-                  type: Type.STRING,
-                  description: 'One practical sentence on how developers typically install or start using this project.',
-                },
-                recommendations: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      fullName: {
-                        type: Type.STRING,
-                        description: 'Exact public GitHub repository slug in owner/repo format.',
-                      },
-                      name: {
-                        type: Type.STRING,
-                        description: 'Short human-readable project name.',
-                      },
-                      reason: {
-                        type: Type.STRING,
-                        description: 'Concise 1-sentence rationale on why to compare or pair this project.',
-                      },
-                    },
-                    required: ['fullName', 'name', 'reason'],
-                  },
-                  description: '3 real related or alternative public GitHub repositories.',
+                  description: 'Concise 1-sentence rationale on why to compare or pair this project.',
                 },
               },
-              required: [
-                'summary',
-                'idealFor',
-                'maturitySignal',
-                'strengths',
-                'tradeOffs',
-                'quickstartHint',
-                'recommendations',
-              ],
+              required: ['fullName', 'name', 'reason'],
             },
+            description: '3 real related or alternative public GitHub repositories.',
           },
-        });
-        break;
-      } catch (err) {
-        lastErr = err;
-        const errStatus =
-          typeof (err as { status?: number })?.status === 'number'
-            ? (err as { status: number }).status
-            : 0;
-        const errMsg = err instanceof Error ? err.message : String(err);
-        const isTransient =
-          errStatus === 503 ||
-          errStatus === 500 ||
-          errStatus === 504 ||
-          /UNAVAILABLE|DEADLINE_EXCEEDED|fetch failed/i.test(errMsg);
-        if (!isTransient || attempt === maxAttempts) {
-          throw err;
-        }
-        const backoffMs = 900 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 250);
-        await sleep(backoffMs);
-      }
-    }
-
-    if (!response) {
-      throw lastErr ?? new Error('AI service returned no response.');
-    }
-
-    const rawText = (response.text ?? '').trim();
-    if (!rawText) {
-      res.status(502).json({ error: 'AI service returned an empty summary. Please try again.' });
-      return;
-    }
+        },
+        required: [
+          'summary',
+          'idealFor',
+          'maturitySignal',
+          'strengths',
+          'tradeOffs',
+          'quickstartHint',
+          'recommendations',
+        ],
+      },
+    });
 
     let parsed: Partial<AiBriefPayload>;
     try {
@@ -1908,7 +2072,7 @@ apiRouter.post('/ai/repo-summary', async (req: Request, res: Response) => {
 
     const rawRecs = Array.isArray(parsed.recommendations) ? parsed.recommendations : [];
     const seenRecs = new Set<string>([canonicalSlug]);
-    const cleanRecs: AiBriefPayload['recommendations'] = [];
+    const candidateRecs: AiBriefRecommendation[] = [];
     for (const rec of rawRecs) {
       if (!rec || typeof rec !== 'object') continue;
       const slug = typeof rec.fullName === 'string' ? rec.fullName.trim().replace(/^\/+|\/+$/g, '') : '';
@@ -1917,7 +2081,7 @@ apiRouter.post('/ai/repo-summary', async (req: Request, res: Response) => {
       if (seenRecs.has(lowerSlug)) continue;
       seenRecs.add(lowerSlug);
       const [, recRepo] = slug.split('/');
-      cleanRecs.push({
+      candidateRecs.push({
         fullName: slug,
         name:
           typeof rec.name === 'string' && rec.name.trim()
@@ -1928,8 +2092,61 @@ apiRouter.post('/ai/repo-summary', async (req: Request, res: Response) => {
             ? rec.reason.trim().slice(0, 180)
             : 'Related open-source project worth comparing.',
       });
-      if (cleanRecs.length >= 3) break;
+      if (candidateRecs.length >= 4) break;
     }
+
+    // Verify recommended slugs against live GitHub API in parallel so users never click a 404
+    const verifiedResults = await Promise.all(
+      candidateRecs.map(async (rec): Promise<AiBriefRecommendation | null> => {
+        const [recOwner, recRepo] = rec.fullName.split('/');
+        if (!isValidSegment(recOwner) || !isValidSegment(recRepo)) return null;
+        const verifyRes = await fetchGitHubJson(
+          `/repos/${encodeURIComponent(recOwner)}/${encodeURIComponent(recRepo)}`
+        );
+        if (verifyRes.status === 200 && verifyRes.data && typeof verifyRes.data === 'object') {
+          const r = verifyRes.data as {
+            full_name?: string;
+            name?: string;
+            description?: string | null;
+            stargazers_count?: number;
+            forks_count?: number;
+            open_issues_count?: number;
+            language?: string | null;
+            default_branch?: string;
+            pushed_at?: string;
+            updated_at?: string;
+            archived?: boolean;
+            license?: { key?: string; spdx_id?: string | null; name?: string | null } | null;
+            owner?: { avatar_url?: string };
+          };
+          if (r.archived) return null;
+          return {
+            fullName: r.full_name || rec.fullName,
+            name: rec.name || r.name || recRepo,
+            reason: rec.reason,
+            stars: Number(r.stargazers_count ?? 0),
+            forks: Number(r.forks_count ?? 0),
+            openIssues: Number(r.open_issues_count ?? 0),
+            language: r.language || 'Multi-language',
+            license: formatLicenseLabel(r.license),
+            description: (r.description || '').slice(0, 220),
+            defaultBranch: r.default_branch || 'main',
+            updatedAt: r.pushed_at || r.updated_at || new Date().toISOString(),
+            avatarUrl: r.owner?.avatar_url,
+            verified: true,
+          };
+        }
+        // Only drop guaranteed 404/non-existent repos; preserve if GitHub is momentarily rate-limited
+        if (verifyRes.status === 404) {
+          return null;
+        }
+        return { ...rec, verified: false };
+      })
+    );
+
+    const cleanRecs = verifiedResults
+      .filter((item): item is AiBriefRecommendation => item !== null)
+      .slice(0, 3);
 
     const brief: AiBriefPayload = {
       summary:
@@ -1948,7 +2165,7 @@ apiRouter.post('/ai/repo-summary', async (req: Request, res: Response) => {
       tradeOffs: cleanStrings(parsed.tradeOffs, 3, 180),
       quickstartHint:
         typeof parsed.quickstartHint === 'string' && parsed.quickstartHint.trim()
-          ? parsed.quickstartHint.trim().slice(0, 220)
+          ? parsed.quickstartHint.trim().slice(0, 260)
           : 'Clone the repository or download the latest release archive from the sidebar.',
       recommendations: cleanRecs,
     };
@@ -1959,45 +2176,123 @@ apiRouter.post('/ai/repo-summary', async (req: Request, res: Response) => {
       brief,
       cached: false,
       generatedAt: new Date().toISOString(),
+      model: modelUsed,
     };
 
     setCached(cacheKey, 200, payload, null, AI_BRIEF_CACHE_TTL_MS);
     res.json(payload);
   } catch (err) {
-    const status =
-      typeof (err as { status?: number })?.status === 'number'
-        ? (err as { status: number }).status
-        : 500;
-    const rawMsg = err instanceof Error ? err.message : String(err);
-    console.error('[ai/repo-summary] Gemini API error:', { status, message: rawMsg.slice(0, 300) });
+    sendGeminiErrorResponse(res, err, 'ai/repo-summary');
+  }
+});
 
-    if (status === 403 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(rawMsg)) {
-      res.status(status === 403 ? 403 : 400).json({
-        error:
-          'Gemini API key is invalid or unauthorized. Please verify your API key in Settings > Secrets.',
-      });
-      return;
-    }
+apiRouter.post('/ai/repo-ask', async (req: Request, res: Response) => {
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+    owner?: unknown;
+    repo?: unknown;
+    question?: unknown;
+    history?: unknown;
+  };
+  const owner = typeof body.owner === 'string' ? body.owner.trim() : '';
+  const repo = typeof body.repo === 'string' ? body.repo.trim() : '';
+  const question = typeof body.question === 'string' ? body.question.trim() : '';
 
-    if (status === 429 || /RESOURCE_EXHAUSTED/i.test(rawMsg)) {
-      res.status(429).json({
-        error:
-          'AI summary rate limit reached right now. Please wait a moment and try again, or select a billing-enabled API key in Settings > Secrets.',
-      });
-      return;
-    }
+  if (!isValidSegment(owner) || !isValidSegment(repo)) {
+    res.status(400).json({ error: 'Invalid repository owner or name.' });
+    return;
+  }
 
-    if (status === 503 || /UNAVAILABLE/i.test(rawMsg)) {
-      res.status(503).json({
-        error:
-          'Gemini is experiencing temporary high demand right now. Please click retry in a few seconds.',
-      });
-      return;
-    }
+  if (!question || question.length > 400) {
+    res.status(400).json({ error: 'Ask a question between 1 and 400 characters.' });
+    return;
+  }
 
-    res.status(502).json({
-      error: 'Unable to generate an AI brief right now. Please try again in a moment.',
+  const ai = createGeminiClient();
+  if (!ai) {
+    res.status(503).json({
+      error:
+        'AI Q&A is not configured yet. Please check that GEMINI_API_KEY is set in Settings > Secrets.',
     });
+    return;
+  }
+
+  const contextResult = await loadRepoAiContext(owner, repo);
+  if (contextResult.ok === false) {
+    res.status(contextResult.status).json({ error: contextResult.error });
+    return;
+  }
+
+  const historyEntries = Array.isArray(body.history)
+    ? body.history
+        .filter(
+          (item): item is { role: 'user' | 'assistant'; text: string } =>
+            Boolean(item) &&
+            typeof item === 'object' &&
+            ((item as { role?: unknown }).role === 'user' ||
+              (item as { role?: unknown }).role === 'assistant') &&
+            typeof (item as { text?: unknown }).text === 'string' &&
+            (item as { text: string }).text.trim().length > 0
+        )
+        .slice(-4)
+        .map((item) => `${item.role === 'user' ? 'Developer' : 'Assistant'}: ${item.text.trim().slice(0, 400)}`)
+    : [];
+
+  const conversationSection =
+    historyEntries.length > 0
+      ? `\nRecent Conversation:\n${historyEntries.join('\n')}\n`
+      : '';
+
+  try {
+    const { text: rawText, modelUsed } = await generateWithResilientGemini(ai, {
+      contents: `Repository Context:\n${contextResult.promptContext}${conversationSection}\nDeveloper Question:\n${question}`,
+      systemInstruction:
+        'You are a pragmatic staff software engineer answering a developer question about a GitHub repository. Base your answer strictly on the provided repository metadata, latest release, language breakdown, and README excerpt. If the README/metadata does not specify a detail, explicitly state that it is not documented in the repository README rather than guessing. Be concise, technical, and include exact CLI commands or file paths when present in the README.',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          answer: {
+            type: Type.STRING,
+            description: 'Clear, grounded 2-5 sentence technical answer (inline backticks allowed for commands/files).',
+          },
+          followUps: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: '2 short suggested next questions the developer might ask about this repository (under 9 words each).',
+          },
+        },
+        required: ['answer', 'followUps'],
+      },
+    });
+
+    let parsed: { answer?: unknown; followUps?: unknown };
+    try {
+      parsed = JSON.parse(rawText) as { answer?: unknown; followUps?: unknown };
+    } catch {
+      res.status(502).json({ error: 'Unable to parse AI response.' });
+      return;
+    }
+
+    const answer =
+      typeof parsed.answer === 'string' && parsed.answer.trim()
+        ? parsed.answer.trim().slice(0, 1400)
+        : 'That detail is not covered in the repository README or metadata.';
+    const followUps = Array.isArray(parsed.followUps)
+      ? parsed.followUps
+          .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+          .map((v) => v.trim().slice(0, 90))
+          .slice(0, 2)
+      : [];
+
+    res.json({
+      owner,
+      repo,
+      answer,
+      followUps,
+      generatedAt: new Date().toISOString(),
+      model: modelUsed,
+    });
+  } catch (err) {
+    sendGeminiErrorResponse(res, err, 'ai/repo-ask');
   }
 });
 

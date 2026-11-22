@@ -246,6 +246,16 @@ export interface AiRepoRecommendation {
   fullName: string;
   name: string;
   reason: string;
+  stars?: number;
+  forks?: number;
+  openIssues?: number;
+  language?: string;
+  license?: string;
+  description?: string;
+  defaultBranch?: string;
+  updatedAt?: string;
+  avatarUrl?: string;
+  verified?: boolean;
 }
 
 export interface AiRepoBrief {
@@ -264,6 +274,21 @@ export interface AiRepoBriefResponse {
   brief: AiRepoBrief;
   cached: boolean;
   generatedAt: string;
+  model?: string;
+}
+
+export interface AiRepoAskMessage {
+  role: 'user' | 'assistant';
+  text: string;
+}
+
+export interface AiRepoAskResponse {
+  owner: string;
+  repo: string;
+  answer: string;
+  followUps: string[];
+  generatedAt: string;
+  model?: string;
 }
 
 export type TrendingSince = 'daily' | 'weekly' | 'monthly';

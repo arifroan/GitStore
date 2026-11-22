@@ -1,5 +1,7 @@
 import { CATEGORY_COVERS } from '../data/curatedApps';
 import type {
+  AiRepoAskMessage,
+  AiRepoAskResponse,
   AiRepoBriefResponse,
   GitHubContentEntry,
   GitHubFilePreview,
@@ -685,23 +687,79 @@ export async function fetchGitHubStarHistory(
   return data;
 }
 
+const AI_BRIEF_STORAGE_KEY = 'gitistore_ai_briefs_v1';
+const AI_BRIEF_STORAGE_TTL_MS = 6 * 60 * 60 * 1000;
 const aiBriefClientCache = new Map<string, AiRepoBriefResponse>();
+
+function readAiBriefFromStorage(cacheKey: string): AiRepoBriefResponse | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(AI_BRIEF_STORAGE_KEY);
+    if (!raw) return null;
+    const store = JSON.parse(raw) as Record<
+      string,
+      { expiresAt: number; payload: AiRepoBriefResponse }
+    >;
+    const entry = store?.[cacheKey];
+    if (!entry || !entry.payload || typeof entry.expiresAt !== 'number') return null;
+    if (Date.now() > entry.expiresAt) return null;
+    return entry.payload;
+  } catch {
+    return null;
+  }
+}
+
+function writeAiBriefToStorage(cacheKey: string, payload: AiRepoBriefResponse): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const raw = localStorage.getItem(AI_BRIEF_STORAGE_KEY);
+    const store: Record<string, { expiresAt: number; payload: AiRepoBriefResponse }> = raw
+      ? (JSON.parse(raw) as Record<string, { expiresAt: number; payload: AiRepoBriefResponse }>)
+      : {};
+    const now = Date.now();
+    for (const [k, v] of Object.entries(store)) {
+      if (!v || typeof v.expiresAt !== 'number' || now > v.expiresAt) {
+        delete store[k];
+      }
+    }
+    const keys = Object.keys(store);
+    if (keys.length >= 25 && !store[cacheKey]) {
+      delete store[keys[0]];
+    }
+    store[cacheKey] = {
+      expiresAt: now + AI_BRIEF_STORAGE_TTL_MS,
+      payload,
+    };
+    localStorage.setItem(AI_BRIEF_STORAGE_KEY, JSON.stringify(store));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 export function getCachedAiRepoBrief(
   owner: string,
   repo: string
 ): AiRepoBriefResponse | null {
-  return aiBriefClientCache.get(`${owner.toLowerCase()}/${repo.toLowerCase()}`) ?? null;
+  const cacheKey = `${owner.toLowerCase()}/${repo.toLowerCase()}`;
+  const mem = aiBriefClientCache.get(cacheKey);
+  if (mem) return mem;
+  const stored = readAiBriefFromStorage(cacheKey);
+  if (stored) {
+    aiBriefClientCache.set(cacheKey, stored);
+    return stored;
+  }
+  return null;
 }
 
 export async function fetchAiRepoBrief(
   owner: string,
   repo: string,
-  force = false
+  force = false,
+  signal?: AbortSignal
 ): Promise<AiRepoBriefResponse> {
   const cacheKey = `${owner.toLowerCase()}/${repo.toLowerCase()}`;
   if (!force) {
-    const cached = aiBriefClientCache.get(cacheKey);
+    const cached = getCachedAiRepoBrief(owner, repo);
     if (cached) return cached;
   }
 
@@ -709,6 +767,7 @@ export async function fetchAiRepoBrief(
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ owner, repo, force }),
+    signal,
   });
   const data = await handleApiResponse<AiRepoBriefResponse>(res);
   if (aiBriefClientCache.size >= 40) {
@@ -716,7 +775,24 @@ export async function fetchAiRepoBrief(
     if (oldest) aiBriefClientCache.delete(oldest);
   }
   aiBriefClientCache.set(cacheKey, data);
+  writeAiBriefToStorage(cacheKey, data);
   return data;
+}
+
+export async function askAiAboutRepo(
+  owner: string,
+  repo: string,
+  question: string,
+  history: AiRepoAskMessage[] = [],
+  signal?: AbortSignal
+): Promise<AiRepoAskResponse> {
+  const res = await fetch('/api/ai/repo-ask', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ owner, repo, question, history }),
+    signal,
+  });
+  return handleApiResponse<AiRepoAskResponse>(res);
 }
 
 const LATEST_RELEASE_CLIENT_TTL_MS = 10 * 60 * 1000;
