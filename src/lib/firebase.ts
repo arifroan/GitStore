@@ -10,6 +10,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   getDocFromServer,
   getFirestore,
   initializeFirestore,
@@ -28,9 +29,17 @@ import firebaseConfig from '../../firebase-applet-config.json';
 import type {
   CollectionColor,
   ConnectedOrganization,
+  GitHubStarsSyncConfig,
   LibraryCollection,
   LibraryItem,
 } from '../types/store';
+import {
+  generateShareId,
+  isValidShareId,
+  MAX_CLOUD_SHARE_REPOS,
+  type SharedLibrarySnapshot,
+  type SharedLibrarySnapshotItem,
+} from './libraryShare';
 
 const app: FirebaseApp =
   getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
@@ -245,12 +254,15 @@ function getProviderLabel(user: User): 'github.com' | 'google.com' | 'other' {
 
 /**
  * Creates or refreshes /users/{user.uid} (Master Gate parent document for private library)
- * and returns the persisted GitHub username if available.
+ * and returns the persisted GitHub username and optional GitHub Stars auto-import config.
  */
 export async function ensureUserProfile(
   user: User,
   githubUsername?: string | null
-): Promise<{ githubUsername: string | null }> {
+): Promise<{
+  githubUsername: string | null;
+  starsSync: GitHubStarsSyncConfig | null;
+}> {
   if (!VALID_ID_REGEX.test(user.uid)) {
     throw new Error('Invalid user UID format.');
   }
@@ -283,7 +295,7 @@ export async function ensureUserProfile(
         payload.photoUrl = photoUrl;
       }
       await setDoc(userRef, payload);
-      return { githubUsername: safeGithubUsername };
+      return { githubUsername: safeGithubUsername, starsSync: null };
     } else {
       const existingData = snap.data();
       const persistedUsername =
@@ -291,6 +303,27 @@ export async function ensureUserProfile(
         sanitizeGitHubUsername(
           typeof existingData.githubUsername === 'string' ? existingData.githubUsername : null
         );
+      const starsLastSyncedTs =
+        existingData.starsLastSyncedAt instanceof Timestamp
+          ? existingData.starsLastSyncedAt.toDate()
+          : null;
+      const persistedStarsSync: GitHubStarsSyncConfig | null =
+        typeof existingData.starsAutoImport === 'boolean' ||
+        typeof existingData.starsUsername === 'string'
+          ? {
+              enabled: Boolean(existingData.starsAutoImport),
+              username: sanitizeGitHubUsername(
+                typeof existingData.starsUsername === 'string' ? existingData.starsUsername : null
+              ),
+              collectionId: sanitizeCollectionId(
+                typeof existingData.starsCollectionId === 'string'
+                  ? existingData.starsCollectionId
+                  : null
+              ),
+              lastSyncedAt: starsLastSyncedTs ? starsLastSyncedTs.toISOString() : null,
+            }
+          : null;
+
       const updatePayload: Record<string, unknown> = {
         displayName,
         provider,
@@ -303,10 +336,54 @@ export async function ensureUserProfile(
         updatePayload.photoUrl = photoUrl;
       }
       await updateDoc(userRef, updatePayload);
-      return { githubUsername: persistedUsername };
+      return { githubUsername: persistedUsername, starsSync: persistedStarsSync };
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, userPath);
+  }
+}
+
+/**
+ * Persists the user's optional GitHub Stars auto-import settings on /users/{user.uid}.
+ */
+export async function updateUserStarsSyncConfig(
+  user: User,
+  patch: {
+    enabled?: boolean;
+    username?: string | null;
+    collectionId?: string | null;
+    markSyncedNow?: boolean;
+  }
+): Promise<void> {
+  if (!VALID_ID_REGEX.test(user.uid)) {
+    throw new Error('Invalid user UID format.');
+  }
+
+  const userPath = `users/${user.uid}`;
+  const userRef = doc(db, 'users', user.uid);
+  const updatePayload: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+
+  if (typeof patch.enabled === 'boolean') {
+    updatePayload.starsAutoImport = patch.enabled;
+  }
+  const safeUsername = sanitizeGitHubUsername(patch.username);
+  if (safeUsername) {
+    updatePayload.starsUsername = safeUsername;
+  }
+  const safeCollectionId = sanitizeCollectionId(patch.collectionId);
+  if (safeCollectionId) {
+    updatePayload.starsCollectionId = safeCollectionId;
+  }
+  if (patch.markSyncedNow) {
+    updatePayload.starsLastSyncedAt = serverTimestamp();
+  }
+
+  try {
+    await updateDoc(userRef, updatePayload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, userPath);
   }
 }
 
@@ -790,3 +867,186 @@ export function subscribeUserOrganizations(
     }
   );
 }
+
+/**
+ * Publishes an immutable public snapshot of a curated collection to
+ * /sharedLibraries/{shareId} and /sharedLibraries/{shareId}/items/{itemId}
+ * in an atomic batch so friends can view and import it via URL or QR code.
+ */
+export async function publishSharedLibrarySnapshot(
+  user: User,
+  options: {
+    title: string;
+    curator?: string | null;
+    color: CollectionColor;
+    items: LibraryItem[];
+    includeNotes: boolean;
+  }
+): Promise<{ shareId: string; itemCount: number; truncatedCount: number }> {
+  if (!VALID_ID_REGEX.test(user.uid)) {
+    throw new Error('Invalid user UID.');
+  }
+
+  // Filter valid repository slugs and cap at 100 items (blueprint + rules invariant)
+  const validItems: LibraryItem[] = [];
+  const seen = new Set<string>();
+  for (const item of options.items) {
+    const safeOwner = clampString(item.owner, 100);
+    const safeRepo = clampString(item.repo, 100);
+    const safeFullName = `${safeOwner}/${safeRepo}`;
+    if (
+      !SLUG_SEGMENT_REGEX.test(safeOwner) ||
+      !SLUG_SEGMENT_REGEX.test(safeRepo) ||
+      safeFullName.length < 3 ||
+      safeFullName.length > 205
+    ) {
+      continue;
+    }
+    const key = safeFullName.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    validItems.push(item);
+    if (validItems.length >= MAX_CLOUD_SHARE_REPOS) break;
+  }
+
+  if (validItems.length === 0) {
+    throw new Error('Add at least one valid repository before sharing.');
+  }
+
+  const shareId = generateShareId(10);
+  const safeTitle = clampString(options.title, 80, 'Curated Library');
+  const safeColor = sanitizeCollectionColor(options.color);
+  // Strip any email-like strings from public curator label (PII isolation)
+  const rawCurator = (options.curator ?? '').trim();
+  const safeCurator =
+    rawCurator && !rawCurator.includes('@gmail.') && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawCurator)
+      ? rawCurator.slice(0, 60)
+      : '';
+
+  const sharePath = `sharedLibraries/${shareId}`;
+  const shareRef = doc(db, 'sharedLibraries', shareId);
+
+  const rootPayload: Record<string, unknown> = {
+    id: shareId,
+    ownerUid: user.uid,
+    title: safeTitle,
+    color: safeColor,
+    itemCount: validItems.length,
+    createdAt: serverTimestamp(),
+  };
+  if (safeCurator) {
+    rootPayload.curator = safeCurator;
+  }
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(shareRef, rootPayload);
+
+    for (const item of validItems) {
+      const safeOwner = clampString(item.owner, 100);
+      const safeRepo = clampString(item.repo, 100);
+      const docId = toLibraryDocId(safeOwner, safeRepo);
+      const itemRef = doc(db, 'sharedLibraries', shareId, 'items', docId);
+      const safeStars = Number.isFinite(item.stars)
+        ? Math.min(Math.max(Math.round(item.stars), 0), 10_000_000)
+        : 0;
+
+      const itemPayload: Record<string, unknown> = {
+        shareId,
+        ownerUid: user.uid,
+        fullName: `${safeOwner}/${safeRepo}`,
+        owner: safeOwner,
+        repo: safeRepo,
+        name: clampString(item.name, 120, safeRepo),
+        description: clampString(item.description, 500, ''),
+        category: clampString(item.category, 60, 'Developer Tools'),
+        language: clampString(item.language, 60, 'Multi-language'),
+        stars: safeStars,
+        defaultBranch: clampString(item.defaultBranch, 100, 'main'),
+        createdAt: serverTimestamp(),
+      };
+
+      if (options.includeNotes) {
+        const cleanNote = sanitizePersonalNote(item.note);
+        if (cleanNote) itemPayload.note = cleanNote;
+        const cleanTags = sanitizePersonalTags(item.tags);
+        if (cleanTags.length > 0) itemPayload.tags = cleanTags;
+      }
+
+      batch.set(itemRef, itemPayload);
+    }
+
+    await batch.commit();
+    return {
+      shareId,
+      itemCount: validItems.length,
+      truncatedCount: Math.max(0, options.items.length - validItems.length),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, sharePath);
+  }
+}
+
+/**
+ * Loads a public shared library snapshot and its items from Firestore.
+ */
+export async function fetchSharedLibrarySnapshot(
+  shareId: string
+): Promise<SharedLibrarySnapshot | null> {
+  if (!isValidShareId(shareId)) {
+    return null;
+  }
+
+  const sharePath = `sharedLibraries/${shareId}`;
+  try {
+    const rootSnap = await getDoc(doc(db, 'sharedLibraries', shareId));
+    if (!rootSnap.exists()) {
+      return null;
+    }
+
+    const rootData = rootSnap.data();
+    const createdTs =
+      rootData.createdAt instanceof Timestamp ? rootData.createdAt.toDate() : null;
+
+    // Pillar 8: query explicitly constrains shareId == shareId to satisfy secure list rule
+    const itemsQuery = query(
+      collection(db, 'sharedLibraries', shareId, 'items'),
+      where('shareId', '==', shareId)
+    );
+    const itemsSnap = await getDocs(itemsQuery);
+
+    const items: SharedLibrarySnapshotItem[] = itemsSnap.docs.map((docSnap) => {
+      const d = docSnap.data();
+      return {
+        fullName: String(d.fullName ?? ''),
+        owner: String(d.owner ?? ''),
+        repo: String(d.repo ?? ''),
+        name: String(d.name ?? d.repo ?? ''),
+        description: String(d.description ?? ''),
+        category: String(d.category ?? 'Developer Tools'),
+        language: String(d.language ?? 'Multi-language'),
+        stars: typeof d.stars === 'number' ? d.stars : 0,
+        defaultBranch: String(d.defaultBranch ?? 'main'),
+        note: typeof d.note === 'string' && d.note ? d.note : undefined,
+        tags: Array.isArray(d.tags)
+          ? d.tags.filter((t): t is string => typeof t === 'string')
+          : undefined,
+      };
+    });
+
+    items.sort((a, b) => b.stars - a.stars || a.name.localeCompare(b.name));
+
+    return {
+      id: shareId,
+      source: 'cloud',
+      title: String(rootData.title ?? 'Shared Collection'),
+      curator: typeof rootData.curator === 'string' && rootData.curator ? rootData.curator : undefined,
+      color: sanitizeCollectionColor(typeof rootData.color === 'string' ? rootData.color : undefined),
+      createdAt: createdTs ? createdTs.toISOString() : new Date().toISOString(),
+      items,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, sharePath);
+  }
+}
+

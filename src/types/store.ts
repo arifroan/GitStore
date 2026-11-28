@@ -299,6 +299,53 @@ export interface GitHubOrgReposResponse {
   fetchedAt: string;
 }
 
+export interface GitHubStarsSyncConfig {
+  enabled: boolean;
+  username: string | null;
+  collectionId: string | null;
+  lastSyncedAt: string | null;
+}
+
+export interface GitHubUserStarredProfile {
+  login: string;
+  name: string;
+  avatarUrl: string | null;
+  htmlUrl: string;
+}
+
+export interface GitHubStarredRepoSummary {
+  fullName: string;
+  owner: string;
+  repo: string;
+  name: string;
+  description: string;
+  language: string;
+  stars: number;
+  forks: number;
+  defaultBranch: string;
+  archived: boolean;
+  updatedAt: string;
+  htmlUrl: string;
+}
+
+export interface GitHubUserStarredResponse {
+  user: GitHubUserStarredProfile;
+  repos: GitHubStarredRepoSummary[];
+  totalReturned: number;
+  truncated: boolean;
+  fetchedAt: string;
+}
+
+export interface StarsSyncOutcome {
+  username: string;
+  collectionId: string;
+  collectionName: string;
+  addedCount: number;
+  updatedCount: number;
+  totalFetched: number;
+  truncated: boolean;
+}
+
 export interface SearchFilterOptions {
   language: string;
   license: string;
@@ -441,5 +488,143 @@ export interface GitHubSimilarReposResponse {
   strategy: 'topics' | 'language-fallback';
   items: SimilarRepoItem[];
 }
+
+export type DependencyGroup = 'runtime' | 'dev' | 'peer' | 'optional';
+
+export type DependencyRiskLevel = 'ok' | 'caution' | 'warning';
+
+export interface ParsedDependencyItem {
+  name: string;
+  spec: string;
+  group: DependencyGroup;
+  ecosystem: 'npm' | 'pypi';
+  registryUrl: string;
+  specStatus:
+    | 'exact'
+    | 'semver-range'
+    | 'workspace'
+    | 'unpinned'
+    | 'broad-range'
+    | 'prerelease'
+    | 'vcs-url'
+    | 'legacy';
+  riskLevel: DependencyRiskLevel;
+  riskNote: string | null;
+}
+
+export interface StackHighlight {
+  label: string;
+  category: 'Framework' | 'UI' | 'Backend' | 'Data' | 'AI / ML' | 'Tooling' | 'Testing' | 'Security';
+  packageName: string;
+}
+
+export interface DependencyRiskSignal {
+  id: 'legacy' | 'unpinned' | 'vcs-url' | 'broad-range' | 'prerelease';
+  level: 'caution' | 'warning';
+  label: string;
+  detail: string;
+}
+
+export interface ParsedDependencyManifest {
+  fileName: 'package.json' | 'requirements.txt';
+  path: string;
+  ecosystem: 'npm' | 'pypi';
+  htmlUrl: string;
+  meta: {
+    packageName?: string;
+    packageVersion?: string;
+    packageManager?: string;
+    engines?: Record<string, string>;
+    hasWorkspaces?: boolean;
+    scriptsCount?: number;
+    referencedFiles?: string[];
+  };
+  counts: {
+    total: number;
+    runtime: number;
+    dev: number;
+    peer: number;
+    optional: number;
+    pinned: number;
+    attention: number;
+  };
+  truncated: boolean;
+  riskSignals: DependencyRiskSignal[];
+  dependencies: ParsedDependencyItem[];
+}
+
+export interface GitHubRepoDependenciesResponse {
+  owner: string;
+  repo: string;
+  branch: string;
+  manifests: ParsedDependencyManifest[];
+  stackHighlights: StackHighlight[];
+  fetchedAt: string;
+}
+
+export interface GitHubRepoTreeEntry {
+  path: string;
+  name: string;
+  type: 'file' | 'dir';
+  size: number;
+}
+
+export interface GitHubRepoTreeResponse {
+  owner: string;
+  repo: string;
+  branch: string;
+  truncated: boolean;
+  totalCount: number;
+  entries: GitHubRepoTreeEntry[];
+}
+
+export interface AnalyticsWeeklyCommitPoint {
+  weekStart: string;
+  label: string;
+  commits: number;
+}
+
+export interface AnalyticsContributorVelocityItem {
+  login: string;
+  avatarUrl: string;
+  htmlUrl: string;
+  totalContributions: number;
+  recentCommits: number;
+  sharePct: number;
+}
+
+export interface AnalyticsDayBucket {
+  day: string;
+  commits: number;
+}
+
+export interface AnalyticsTopicItem {
+  name: string;
+  weight: number;
+  url: string;
+}
+
+export interface GitHubRepoAnalyticsResponse {
+  owner: string;
+  repo: string;
+  fetchedAt: string;
+  activityLevel: 'High Velocity' | 'Steady Activity' | 'Occasional Updates' | 'Low Recent Activity';
+  commitSource: 'stats' | 'recent-commits';
+  commitsLast30d: number;
+  commitsPerWeekAvg: number;
+  peakWeekCommits: number;
+  commitTrendPct: number | null;
+  weeklyCommits: AnalyticsWeeklyCommitPoint[];
+  dayOfWeek: AnalyticsDayBucket[];
+  recentCommitWindowCount: number;
+  recentActiveContributors: number;
+  commitsPerActiveContributor: number;
+  topContributorSharePct: number;
+  concentrationLabel: 'Balanced' | 'Core-led' | 'Single-maintainer' | 'No recent data';
+  topContributors: AnalyticsContributorVelocityItem[];
+  topics: AnalyticsTopicItem[];
+}
+
+
 
 

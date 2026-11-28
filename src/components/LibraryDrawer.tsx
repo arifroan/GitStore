@@ -14,6 +14,8 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Share2,
+  Star,
   StickyNote,
   Tag,
   Trash2,
@@ -25,8 +27,10 @@ import type { User } from 'firebase/auth';
 import type {
   CollectionColor,
   ConnectedOrganization,
+  GitHubStarsSyncConfig,
   LibraryCollection,
   LibraryItem,
+  StarsSyncOutcome,
 } from '../types/store';
 import {
   buildBatchCloneScript,
@@ -42,6 +46,8 @@ import {
   getExportFileSlug,
   triggerFileDownload,
 } from '../lib/libraryExport';
+import type { ActiveShareRoute } from '../lib/libraryShare';
+import ShareLibraryModal from './ShareLibraryModal';
 
 export interface OrgSyncOutcome {
   org: ConnectedOrganization;
@@ -56,6 +62,9 @@ interface LibraryDrawerProps {
   items: LibraryItem[];
   collections: LibraryCollection[];
   connectedOrganizations: ConnectedOrganization[];
+  starsSyncConfig: GitHubStarsSyncConfig;
+  starsSyncing: boolean;
+  starsSyncError: string | null;
   user: User | null;
   githubUsername: string | null;
   syncStatus: 'local' | 'syncing' | 'synced' | 'unverified' | 'error';
@@ -85,6 +94,10 @@ interface LibraryDrawerProps {
   }) => Promise<OrgSyncOutcome>;
   onSyncOrganization: (org: ConnectedOrganization) => Promise<OrgSyncOutcome>;
   onDisconnectOrganization: (orgId: string) => void;
+  onEnableAutoImportStars: (usernameInput: string) => Promise<StarsSyncOutcome>;
+  onDisableAutoImportStars: () => void;
+  onSyncGitHubStars: (usernameOverride?: string) => Promise<StarsSyncOutcome>;
+  onPreviewSharedRoute: (route: ActiveShareRoute, url: string) => void;
 }
 
 const COLLECTION_COLORS: {
@@ -112,6 +125,9 @@ export default function LibraryDrawer({
   items,
   collections,
   connectedOrganizations,
+  starsSyncConfig,
+  starsSyncing,
+  starsSyncError,
   user,
   githubUsername,
   syncStatus,
@@ -133,11 +149,22 @@ export default function LibraryDrawer({
   onConnectOrganization,
   onSyncOrganization,
   onDisconnectOrganization,
+  onEnableAutoImportStars,
+  onDisableAutoImportStars,
+  onSyncGitHubStars,
+  onPreviewSharedRoute,
 }: LibraryDrawerProps) {
   const [copiedScript, setCopiedScript] = useState(false);
   const [exportedFormat, setExportedFormat] = useState<'json' | 'md' | 'copy-md' | null>(null);
+  const [shareModalOpen, setShareModalOpen] = useState(false);
   const [selectedFilter, setSelectedFilter] = useState<string>('all');
   const [drawerQuery, setDrawerQuery] = useState('');
+
+  // GitHub Stars auto-import UI state
+  const [starsFormOpen, setStarsFormOpen] = useState(false);
+  const [starsUsernameInput, setStarsUsernameInput] = useState('');
+  const [starsLocalError, setStarsLocalError] = useState<string | null>(null);
+  const [starsNotice, setStarsNotice] = useState<string | null>(null);
 
   // GitHub Organization connection & sync state
   const [connectingOrgFormOpen, setConnectingOrgFormOpen] = useState(false);
@@ -173,6 +200,16 @@ export default function LibraryDrawer({
     () => collections.find((c) => c.id === selectedFilter) ?? null,
     [collections, selectedFilter]
   );
+
+  const myStarsCollection = useMemo(() => {
+    if (starsSyncConfig.collectionId) {
+      const byId = collections.find((c) => c.id === starsSyncConfig.collectionId);
+      if (byId) return byId;
+    }
+    return (
+      collections.find((c) => c.name.trim().toLowerCase() === 'my stars') ?? null
+    );
+  }, [collections, starsSyncConfig.collectionId]);
 
   const collectionCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -432,6 +469,93 @@ export default function LibraryDrawer({
     }
   };
 
+  const myStarsCount = myStarsCollection
+    ? (collectionCounts.counts.get(myStarsCollection.id) ?? 0)
+    : 0;
+
+  const activeStarsUsername = starsSyncConfig.username || githubUsername || null;
+  const visibleStarsError = starsLocalError || starsSyncError;
+
+  const formatStarsOutcomeMessage = (outcome: StarsSyncOutcome): string => {
+    if (outcome.totalFetched === 0) {
+      return `Enabled auto-import for @${outcome.username}. No public starred repositories found yet.`;
+    }
+    const parts: string[] = [];
+    if (outcome.addedCount > 0) parts.push(`+${outcome.addedCount} imported`);
+    if (outcome.updatedCount > 0) parts.push(`${outcome.updatedCount} refreshed`);
+    const summary = parts.length > 0 ? parts.join(', ') : 'up to date';
+    return `Synced @${outcome.username}'s stars into "${outcome.collectionName}" (${summary}${outcome.truncated ? ', latest 100 stars' : ''}).`;
+  };
+
+  const handleToggleAutoImportStars = async () => {
+    if (starsSyncing) return;
+    setStarsLocalError(null);
+    setStarsNotice(null);
+
+    if (starsSyncConfig.enabled) {
+      onDisableAutoImportStars();
+      setStarsFormOpen(false);
+      setStarsNotice('Auto-import paused. Your "My Stars" collection remains saved.');
+      return;
+    }
+
+    if (activeStarsUsername) {
+      try {
+        const outcome = await onEnableAutoImportStars(activeStarsUsername);
+        setStarsFormOpen(false);
+        setSelectedFilter(outcome.collectionId);
+        setStarsNotice(formatStarsOutcomeMessage(outcome));
+      } catch (err) {
+        setStarsLocalError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to enable GitHub Stars auto-import right now.'
+        );
+      }
+      return;
+    }
+
+    setStarsUsernameInput('');
+    setStarsFormOpen(true);
+  };
+
+  const handleStarsFormSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!starsUsernameInput.trim() || starsSyncing) return;
+    setStarsLocalError(null);
+    setStarsNotice(null);
+
+    try {
+      const outcome = await onEnableAutoImportStars(starsUsernameInput);
+      setStarsFormOpen(false);
+      setStarsUsernameInput('');
+      setSelectedFilter(outcome.collectionId);
+      setStarsNotice(formatStarsOutcomeMessage(outcome));
+    } catch (err) {
+      setStarsLocalError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to import starred repositories for this username.'
+      );
+    }
+  };
+
+  const handleManualStarsSync = async () => {
+    if (starsSyncing || !activeStarsUsername) return;
+    setStarsLocalError(null);
+    setStarsNotice(null);
+    try {
+      const outcome = await onSyncGitHubStars(activeStarsUsername);
+      setStarsNotice(formatStarsOutcomeMessage(outcome));
+    } catch (err) {
+      setStarsLocalError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to refresh GitHub starred repositories right now.'
+      );
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex justify-end bg-black/45 dark:bg-black/65 backdrop-blur-[2px]"
@@ -458,14 +582,27 @@ export default function LibraryDrawer({
               {collections.length} {collections.length === 1 ? 'collection' : 'collections'}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close library"
-            className="w-9 h-9 inline-flex items-center justify-center rounded-lg text-slate-500 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {items.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShareModalOpen(true)}
+                title={`Generate public share URL & QR code for ${exportScopeLabel}`}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161B26] text-xs font-medium text-[#111318] dark:text-slate-100 hover:border-[#1D4ED8]/40 dark:hover:border-[#60A5FA]/50 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Share2 className="w-3.5 h-3.5 shrink-0" />
+                <span>Share Library</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close library"
+              className="w-9 h-9 inline-flex items-center justify-center rounded-lg text-slate-500 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         {/* Account & Cross-Device Cloud Sync Bar */}
@@ -594,6 +731,207 @@ export default function LibraryDrawer({
                 className="px-3.5 py-1.5 rounded-lg bg-[#111318] hover:bg-[#1D4ED8] dark:bg-slate-100 dark:text-[#0B0E14] dark:hover:bg-[#3B82F6] dark:hover:text-white text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 Sign in
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Optional GitHub Starred Repositories Auto-Import ("My Stars") */}
+        <div className="px-6 py-3 border-b border-slate-200 dark:border-slate-800 space-y-2.5 bg-white dark:bg-[#121620]">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                GitHub Stars
+              </span>
+              {starsSyncConfig.enabled && starsSyncConfig.username && (
+                <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500 truncate">
+                  · @{starsSyncConfig.username}
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                Auto-import
+              </span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={starsSyncConfig.enabled}
+                aria-label="Auto-import GitHub starred repositories into My Stars collection"
+                disabled={starsSyncing}
+                onClick={() => void handleToggleAutoImportStars()}
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8] focus-visible:ring-offset-2 dark:focus-visible:ring-offset-[#121620] disabled:opacity-55 cursor-pointer ${
+                  starsSyncConfig.enabled
+                    ? 'border-[#1D4ED8] bg-[#1D4ED8] dark:border-[#2563EB] dark:bg-[#2563EB]'
+                    : 'border-slate-300 dark:border-slate-600 bg-slate-200 dark:bg-slate-700'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform ${
+                    starsSyncConfig.enabled ? 'translate-x-4' : 'translate-x-0.5'
+                  }`}
+                />
+              </button>
+            </div>
+          </div>
+
+          {starsFormOpen ? (
+            <form
+              onSubmit={(e) => void handleStarsFormSubmit(e)}
+              className="rounded-lg border border-slate-200 dark:border-slate-700 bg-[#F8F9FB] dark:bg-[#0E121B] p-3 space-y-2"
+            >
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={starsUsernameInput}
+                  onChange={(e) => {
+                    setStarsUsernameInput(e.target.value);
+                    if (starsLocalError) setStarsLocalError(null);
+                  }}
+                  placeholder="GitHub username or URL (e.g. torvalds)"
+                  autoFocus
+                  disabled={starsSyncing}
+                  className="flex-1 min-w-0 px-2.5 py-1.5 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] text-[#111318] dark:text-slate-100 placeholder:text-slate-400 focus:border-[#1D4ED8] dark:focus:border-[#60A5FA] focus:outline-none disabled:opacity-60"
+                />
+                <button
+                  type="submit"
+                  disabled={!starsUsernameInput.trim() || starsSyncing}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-[#1D4ED8] hover:bg-[#1E40AF] dark:bg-[#2563EB] dark:hover:bg-[#3B82F6] text-white disabled:opacity-45 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {starsSyncing && <RefreshCw className="w-3 h-3 animate-spin" />}
+                  <span>{starsSyncing ? 'Importing...' : 'Enable'}</span>
+                </button>
+              </div>
+              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                <span>Imports your latest public stars into the "My Stars" collection.</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStarsFormOpen(false);
+                    setStarsLocalError(null);
+                  }}
+                  className="font-medium text-slate-600 dark:text-slate-300 hover:text-[#111318] dark:hover:text-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          ) : starsSyncConfig.enabled && starsSyncConfig.username ? (
+            <div className="flex items-center justify-between gap-2.5 pt-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  if (myStarsCollection) {
+                    setSelectedFilter(myStarsCollection.id);
+                    setEditingColId(null);
+                    setConfirmDeleteColId(null);
+                  }
+                }}
+                title={
+                  myStarsCollection
+                    ? `Filter library by "${myStarsCollection.name}"`
+                    : 'My Stars'
+                }
+                className="flex items-center gap-2.5 min-w-0 text-left group/stars cursor-pointer"
+              >
+                <div className="w-6 h-6 rounded-md border border-amber-200 dark:border-amber-500/30 bg-amber-50 dark:bg-amber-500/10 flex items-center justify-center text-amber-600 dark:text-amber-400 shrink-0">
+                  <Star className="w-3.5 h-3.5 fill-current" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 text-xs">
+                    <span className="font-medium text-[#111318] dark:text-slate-100 group-hover/stars:text-[#1D4ED8] dark:group-hover/stars:text-[#60A5FA] transition-colors truncate">
+                      {myStarsCollection?.name ?? 'My Stars'}
+                    </span>
+                    <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500 truncate">
+                      @{starsSyncConfig.username}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums truncate">
+                    <span>{myStarsCount} saved</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="truncate">
+                      {starsSyncing
+                        ? 'Syncing stars...'
+                        : starsSyncConfig.lastSyncedAt
+                          ? `Synced ${formatRelativeDate(starsSyncConfig.lastSyncedAt)}`
+                          : 'Auto-sync active'}
+                    </span>
+                  </div>
+                </div>
+              </button>
+
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  disabled={starsSyncing}
+                  onClick={() => void handleManualStarsSync()}
+                  aria-label={`Sync starred repositories for @${starsSyncConfig.username}`}
+                  title={`Refresh starred repositories from @${starsSyncConfig.username}`}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] hover:border-[#1D4ED8] dark:hover:border-[#60A5FA] text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] transition-colors disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                >
+                  <RefreshCw className={`w-3 h-3 ${starsSyncing ? 'animate-spin' : ''}`} />
+                  <span>{starsSyncing ? 'Syncing' : 'Sync'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={starsSyncing}
+                  onClick={() => {
+                    setStarsUsernameInput(starsSyncConfig.username ?? '');
+                    setStarsLocalError(null);
+                    setStarsFormOpen(true);
+                  }}
+                  aria-label="Change GitHub username for starred repositories"
+                  title="Change GitHub username"
+                  className="w-7 h-7 inline-flex items-center justify-center rounded-md text-slate-400 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors disabled:opacity-50 cursor-pointer"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+              <p className="leading-snug min-w-0">
+                {activeStarsUsername
+                  ? `Automatically keep @${activeStarsUsername}'s GitHub stars organized in "My Stars".`
+                  : 'Optionally auto-import your GitHub stars into a dedicated "My Stars" collection.'}
+              </p>
+              {!activeStarsUsername && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStarsUsernameInput('');
+                    setStarsLocalError(null);
+                    setStarsFormOpen(true);
+                  }}
+                  className="text-xs font-medium text-[#1D4ED8] dark:text-[#60A5FA] hover:underline underline-offset-2 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Connect
+                </button>
+              )}
+            </div>
+          )}
+
+          {visibleStarsError && (
+            <p
+              role="alert"
+              className="text-xs text-red-600 dark:text-red-400 leading-relaxed"
+            >
+              {visibleStarsError}
+            </p>
+          )}
+
+          {starsNotice && (
+            <div className="flex items-start justify-between gap-2 text-xs text-emerald-700 dark:text-emerald-400 leading-relaxed">
+              <span>{starsNotice}</span>
+              <button
+                type="button"
+                onClick={() => setStarsNotice(null)}
+                aria-label="Dismiss GitHub Stars sync message"
+                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 shrink-0 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
               </button>
             </div>
           )}
@@ -1452,6 +1790,21 @@ export default function LibraryDrawer({
           </div>
         )}
       </div>
+
+      <ShareLibraryModal
+        open={shareModalOpen}
+        items={exportTargetItems}
+        activeCollection={activeCollection}
+        scopeLabel={exportScopeLabel}
+        user={user}
+        githubUsername={githubUsername}
+        onClose={() => setShareModalOpen(false)}
+        onPreviewSharedRoute={(route, url) => {
+          setShareModalOpen(false);
+          onClose();
+          onPreviewSharedRoute(route, url);
+        }}
+      />
     </div>
   );
 }

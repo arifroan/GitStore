@@ -1,38 +1,31 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  ArrowRight,
   Bookmark,
   BookOpen,
   Check,
-  ChevronDown,
-  ChevronRight,
   Clock,
-  Code2,
   Copy,
   Download,
   ExternalLink,
-  Eye,
-  FileCode2,
-  Folder,
   GitCommitHorizontal,
   GitCompareArrows,
   Globe,
-  List,
   Loader2,
   Package,
-  RefreshCw,
   Scale,
   Share2,
   Users,
 } from 'lucide-react';
 import type {
-  GitHubContentEntry,
   GitHubContributorsSummary,
-  GitHubFilePreview,
   GitHubLatestCommit,
   GitHubLicenseDetails,
   GitHubRelease,
   GitHubReleaseAsset,
+  GitHubRepoAnalyticsResponse,
+  GitHubRepoDependenciesResponse,
   GitHubRepoResponse,
   GitHubStarGrowthResponse,
   GitHubStarHistoryResponse,
@@ -43,15 +36,15 @@ import type {
 } from '../types/store';
 import {
   detectAssetPlatform,
-  fetchGitHubContents,
   fetchGitHubContributors,
-  fetchGitHubFilePreview,
   fetchGitHubLanguages,
   fetchGitHubLatestCommit,
   fetchGitHubLicense,
   fetchGitHubReadme,
   fetchGitHubReleases,
   fetchGitHubRepo,
+  fetchGitHubRepoAnalytics,
+  fetchGitHubRepoDependencies,
   fetchGitHubStarGrowth,
   fetchGitHubStarHistory,
   formatBytes,
@@ -74,6 +67,11 @@ import StarGrowthSparkline from './StarGrowthSparkline';
 import StarHistoryChart from './StarHistoryChart';
 import AiRepoBriefPanel from './AiRepoBriefPanel';
 import SimilarReposSection from './SimilarReposSection';
+import DependenciesTab from './DependenciesTab';
+import SourceBrowserTab from './SourceBrowserTab';
+import AnalyticsTab from './AnalyticsTab';
+import LicenseBadgeTooltip from './LicenseBadgeTooltip';
+import ReadmeTab from './ReadmeTab';
 
 interface RepoDetailViewProps {
   owner: string;
@@ -96,7 +94,7 @@ interface RepoDetailViewProps {
   onReleaseSnapshot?: (fullName: string, latest: LatestReleaseSummary | null) => void;
 }
 
-type DetailTab = 'overview' | 'releases' | 'files' | 'details';
+type DetailTab = 'overview' | 'readme' | 'analytics' | 'releases' | 'dependencies' | 'files' | 'details';
 
 const PLATFORM_ORDER: AssetPlatform[] = [
   'macOS',
@@ -163,9 +161,6 @@ export default function RepoDetailView({
   } | null>(null);
   const [readmeLoading, setReadmeLoading] = useState(true);
   const [readmeError, setReadmeError] = useState<string | null>(null);
-  const [readmeViewMode, setReadmeViewMode] = useState<'rendered' | 'raw'>('rendered');
-  const [copiedReadme, setCopiedReadme] = useState(false);
-  const [tocOpen, setTocOpen] = useState(false);
   const [languages, setLanguages] = useState<Record<string, number>>({});
   const [latestCommit, setLatestCommit] = useState<GitHubLatestCommit | null>(null);
   const [licenseDetails, setLicenseDetails] = useState<GitHubLicenseDetails | null>(null);
@@ -192,30 +187,29 @@ export default function RepoDetailView({
   const [shareToastVisible, setShareToastVisible] = useState(false);
   const shareToastTimerRef = useRef<number | null>(null);
 
-  // Interactive File Explorer state
-  const [currentPath, setCurrentPath] = useState('');
-  const [entries, setEntries] = useState<GitHubContentEntry[]>([]);
-  const [filesLoading, setFilesLoading] = useState(false);
-  const [filesError, setFilesError] = useState<string | null>(null);
-  const [selectedFile, setSelectedFile] = useState<GitHubFilePreview | null>(null);
-  const [fileLoading, setFileLoading] = useState(false);
-  const [copiedFile, setCopiedFile] = useState(false);
+  // Dependencies tab state (lazy-loaded on tab activation)
+  const [dependenciesData, setDependenciesData] = useState<GitHubRepoDependenciesResponse | null>(null);
+  const [dependenciesLoading, setDependenciesLoading] = useState(false);
+  const [dependenciesError, setDependenciesError] = useState<string | null>(null);
+  const [dependenciesLoaded, setDependenciesLoaded] = useState(false);
+  const depsRequestIdRef = useRef(0);
+
+  // Analytics tab state (lazy-loaded on tab activation)
+  const [analyticsData, setAnalyticsData] = useState<GitHubRepoAnalyticsResponse | null>(null);
+  const [analyticsLoading, setAnalyticsLoading] = useState(false);
+  const [analyticsError, setAnalyticsError] = useState<string | null>(null);
+  const [analyticsLoaded, setAnalyticsLoaded] = useState(false);
+  const analyticsRequestIdRef = useRef(0);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setError(null);
     setActiveTab('overview');
-    setCurrentPath('');
-    setEntries([]);
-    setSelectedFile(null);
     setReadme('');
     setReadmeMeta(null);
     setReadmeLoading(true);
     setReadmeError(null);
-    setReadmeViewMode('rendered');
-    setCopiedReadme(false);
-    setTocOpen(false);
     setLatestCommit(null);
     setLicenseDetails(null);
     setContributors(null);
@@ -227,6 +221,16 @@ export default function RepoDetailView({
     setStarHistoryLoading(true);
     setStarHistoryError(null);
     setShowLicenseText(false);
+    depsRequestIdRef.current += 1;
+    setDependenciesData(null);
+    setDependenciesLoading(false);
+    setDependenciesError(null);
+    setDependenciesLoaded(false);
+    analyticsRequestIdRef.current += 1;
+    setAnalyticsData(null);
+    setAnalyticsLoading(false);
+    setAnalyticsError(null);
+    setAnalyticsLoaded(false);
     setShareStatus('idle');
     setShareToastVisible(false);
     if (shareToastTimerRef.current !== null) {
@@ -396,7 +400,7 @@ export default function RepoDetailView({
     setReadmeLoading(true);
     setReadmeError(null);
     try {
-      const data = await fetchGitHubReadme(owner, repo);
+      const data = await fetchGitHubReadme(owner, repo, { force: true });
       setReadme(data.markdown || '');
       setReadmeMeta({
         name: data.name || 'README.md',
@@ -416,25 +420,8 @@ export default function RepoDetailView({
     }
   }, [owner, repo]);
 
-  const handleCopyReadme = useCallback(async () => {
-    if (!readme) return;
-    try {
-      await navigator.clipboard.writeText(readme);
-      setCopiedReadme(true);
-      setTimeout(() => setCopiedReadme(false), 1800);
-    } catch {
-      // Clipboard blocked in restricted context
-    }
-  }, [readme]);
-
   const readmeHeadings = useMemo(() => extractMarkdownHeadings(readme), [readme]);
   const readmeReadMinutes = useMemo(() => estimateMarkdownReadMinutes(readme), [readme]);
-  const safeReadmeGitHubUrl = useMemo(() => {
-    const candidate =
-      readmeMeta?.htmlUrl ||
-      `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}#readme`;
-    return toSafeExternalUrl(candidate);
-  }, [readmeMeta, owner, repo]);
 
   // Latest release and grouped binary assets
   const latestRelease = useMemo(() => {
@@ -461,56 +448,88 @@ export default function RepoDetailView({
     }
   }, [availablePlatforms, groupedLatestAssets]);
 
-  // Load directory contents when user opens Files tab or navigates path
-  useEffect(() => {
-    if (activeTab !== 'files') return;
-    let cancelled = false;
-    setFilesLoading(true);
-    setFilesError(null);
-
-    fetchGitHubContents(owner, repo, currentPath)
-      .then((list) => {
-        if (cancelled) return;
-        const sorted = [...list].sort((a, b) => {
-          if (a.type === 'dir' && b.type !== 'dir') return -1;
-          if (a.type !== 'dir' && b.type === 'dir') return 1;
-          return a.name.localeCompare(b.name);
+  const loadDependencies = useCallback(
+    async (force = false) => {
+      const requestId = ++depsRequestIdRef.current;
+      const targetBranch = repoData?.default_branch || initialApp?.defaultBranch || 'HEAD';
+      setDependenciesLoading(true);
+      setDependenciesError(null);
+      try {
+        const res = await fetchGitHubRepoDependencies(owner, repo, {
+          branch: targetBranch,
+          force,
         });
-        setEntries(sorted);
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setFilesError(err instanceof Error ? err.message : 'Unable to load repository files.');
+        if (depsRequestIdRef.current !== requestId) return;
+        setDependenciesData(res);
+        setDependenciesLoaded(true);
+      } catch (err) {
+        if (depsRequestIdRef.current !== requestId) return;
+        setDependenciesError(
+          err instanceof Error ? err.message : 'Unable to inspect repository dependencies.'
+        );
+      } finally {
+        if (depsRequestIdRef.current === requestId) {
+          setDependenciesLoading(false);
         }
-      })
-      .finally(() => {
-        if (!cancelled) setFilesLoading(false);
-      });
+      }
+    },
+    [owner, repo, repoData?.default_branch, initialApp?.defaultBranch]
+  );
 
-    return () => {
-      cancelled = true;
-    };
-  }, [activeTab, owner, repo, currentPath]);
-
-  const handleOpenFile = async (entry: GitHubContentEntry) => {
-    setFileLoading(true);
-    try {
-      const preview = await fetchGitHubFilePreview(owner, repo, entry.path);
-      setSelectedFile(preview);
-    } catch {
-      setSelectedFile({
-        name: entry.name,
-        path: entry.path,
-        size: entry.size,
-        content: '',
-        truncated: true,
-        html_url: entry.html_url,
-        download_url: entry.download_url,
-      });
-    } finally {
-      setFileLoading(false);
+  // Lazy-load dependencies manifest analysis when user opens the Dependencies tab
+  useEffect(() => {
+    if (
+      activeTab !== 'dependencies' ||
+      dependenciesLoaded ||
+      dependenciesLoading ||
+      dependenciesError
+    ) {
+      return;
     }
-  };
+    void loadDependencies(false);
+  }, [activeTab, dependenciesLoaded, dependenciesLoading, dependenciesError, loadDependencies]);
+
+  const loadAnalytics = useCallback(
+    async (force = false) => {
+      const requestId = ++analyticsRequestIdRef.current;
+      setAnalyticsLoading(true);
+      setAnalyticsError(null);
+      try {
+        const res = await fetchGitHubRepoAnalytics(owner, repo, { force });
+        if (analyticsRequestIdRef.current !== requestId) return;
+        setAnalyticsData(res);
+        setAnalyticsLoaded(true);
+      } catch (err) {
+        if (analyticsRequestIdRef.current !== requestId) return;
+        setAnalyticsError(
+          err instanceof Error ? err.message : 'Unable to load repository analytics.'
+        );
+      } finally {
+        if (analyticsRequestIdRef.current === requestId) {
+          setAnalyticsLoading(false);
+        }
+      }
+    },
+    [owner, repo]
+  );
+
+  // Lazy-load repository analytics when user opens the Analytics tab
+  useEffect(() => {
+    if (
+      activeTab !== 'analytics' ||
+      analyticsLoaded ||
+      analyticsLoading ||
+      analyticsError
+    ) {
+      return;
+    }
+    void loadAnalytics(false);
+  }, [activeTab, analyticsLoaded, analyticsLoading, analyticsError, loadAnalytics]);
+
+  const totalDependencyCount = useMemo(() => {
+    if (!dependenciesData) return null;
+    return dependenciesData.manifests.reduce((sum, m) => sum + m.counts.total, 0);
+  }, [dependenciesData]);
 
   const displayName = initialApp?.name || repoData?.name || repo;
   const displayDesc =
@@ -636,17 +655,6 @@ export default function RepoDetailView({
     }
   };
 
-  const handleCopyFileContent = async () => {
-    if (!selectedFile?.content) return;
-    try {
-      await navigator.clipboard.writeText(selectedFile.content);
-      setCopiedFile(true);
-      setTimeout(() => setCopiedFile(false), 1800);
-    } catch {
-      // Clipboard blocked
-    }
-  };
-
   const currentStoreApp: StoreApp = {
     id: `${owner}/${repo}`,
     owner,
@@ -698,8 +706,6 @@ export default function RepoDetailView({
     }
     return { languageEntries: top, totalLanguageBytes: total };
   }, [languages]);
-
-  const pathBreadcrumbs = currentPath ? currentPath.split('/').filter(Boolean) : [];
 
   return (
     <div className="max-w-[1280px] mx-auto px-6 py-8">
@@ -808,12 +814,24 @@ export default function RepoDetailView({
               )}
 
               <div className="min-w-0">
-                <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 font-mono">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs text-slate-500 dark:text-slate-400 font-mono">
                   <span>{owner}</span>
                   <span aria-hidden="true">·</span>
                   <span>{primaryLanguage}</span>
                   <span aria-hidden="true">·</span>
-                  <span>{license}</span>
+                  <LicenseBadgeTooltip
+                    license={license}
+                    licenseSpdx={licenseSpdx}
+                    licenseFullName={licenseFullName}
+                    licenseUrl={safeLicenseUrl}
+                    licenseFilePath={licenseDetails?.path}
+                    onInspectLicense={() => {
+                      setActiveTab('details');
+                      if (licenseDetails?.content) {
+                        setShowLicenseText(true);
+                      }
+                    }}
+                  />
                 </div>
                 <h1 className="mt-1 font-display text-3xl sm:text-4xl font-bold tracking-tight text-[#111318] dark:text-slate-100 text-balance">
                   {displayName}
@@ -866,8 +884,17 @@ export default function RepoDetailView({
               {(
                 [
                   { id: 'overview', label: 'Overview' },
+                  { id: 'readme', label: 'README' },
+                  { id: 'analytics', label: 'Analytics' },
                   { id: 'releases', label: `Releases (${releases.length})` },
-                  { id: 'files', label: 'Files & Source' },
+                  {
+                    id: 'dependencies',
+                    label:
+                      totalDependencyCount !== null && totalDependencyCount > 0
+                        ? `Dependencies (${totalDependencyCount})`
+                        : 'Dependencies',
+                  },
+                  { id: 'files', label: 'Source Browser' },
                   { id: 'details', label: 'Details' },
                 ] as const
               ).map((tab) => (
@@ -918,198 +945,97 @@ export default function RepoDetailView({
                     defaultRange="all"
                   />
 
-                  <div className="bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
-                    {/* Documentation Header Bar */}
-                    <div className="flex flex-wrap items-center justify-between gap-3 px-5 sm:px-6 py-3 border-b border-slate-200 dark:border-slate-800 bg-[#F8F9FB] dark:bg-[#0E121B]">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <BookOpen className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
-                        <span className="font-mono text-xs font-semibold text-[#111318] dark:text-slate-100 truncate">
-                          {readmeMeta?.name || 'README.md'}
-                        </span>
-                        {!readmeLoading && readme && (
-                          <span className="hidden sm:inline text-xs text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
-                            {readmeHeadings.length > 0
-                              ? `${readmeHeadings.length} sections · ${readmeReadMinutes} min read`
-                              : `${readmeReadMinutes} min read`}
+                  {/* Project Documentation Launcher Card */}
+                  <div className="bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6">
+                    <div className="flex flex-wrap items-center justify-between gap-4">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <BookOpen className="w-4 h-4 text-[#1D4ED8] dark:text-[#60A5FA] shrink-0" aria-hidden="true" />
+                          <h2 className="font-display text-base font-semibold text-[#111318] dark:text-slate-100">
+                            Project Documentation
+                          </h2>
+                          <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
+                            · {readmeMeta?.name || 'README.md'}
+                          </span>
+                        </div>
+                        <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
+                          {readmeLoading
+                            ? 'Fetching repository README documentation...'
+                            : readme
+                              ? `${readmeHeadings.length > 0 ? `${readmeHeadings.length} sections · ` : ''}${readmeReadMinutes} min read rendered from Markdown.`
+                              : readmeError
+                                ? 'README could not be loaded automatically — open the README tab to retry.'
+                                : 'No root README.md detected for this repository.'}
+                        </p>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('readme')}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-[#111318] dark:bg-slate-100 text-white dark:text-[#111318] hover:bg-[#1D4ED8] dark:hover:bg-[#3B82F6] dark:hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <span>Open README</span>
+                        <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+
+                    {!readmeLoading && readmeHeadings.length > 0 && (
+                      <div className="mt-4 pt-3.5 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-500 dark:text-slate-400">
+                        <span className="font-medium text-slate-700 dark:text-slate-300">Sections:</span>
+                        {readmeHeadings.slice(0, 6).map((heading) => (
+                          <button
+                            key={heading.slug}
+                            type="button"
+                            onClick={() => {
+                              setActiveTab('readme');
+                              window.setTimeout(() => {
+                                const el = document.getElementById(`readme-${heading.slug}`);
+                                if (el) {
+                                  el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                                }
+                              }, 80);
+                            }}
+                            className="hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] hover:underline underline-offset-2 transition-colors truncate max-w-[200px] cursor-pointer"
+                          >
+                            {heading.text}
+                          </button>
+                        ))}
+                        {readmeHeadings.length > 6 && (
+                          <span className="font-mono tabular-nums">
+                            +{readmeHeadings.length - 6} more
                           </span>
                         )}
                       </div>
-
-                      {!readmeLoading && readme && (
-                        <div className="flex items-center gap-2 flex-wrap">
-                          {readmeHeadings.length >= 2 && readmeViewMode === 'rendered' && (
-                            <button
-                              type="button"
-                              onClick={() => setTocOpen((prev) => !prev)}
-                              aria-expanded={tocOpen}
-                              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161B26] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-600 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                            >
-                              <List className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-                              <span>Contents</span>
-                              <ChevronDown
-                                className={`w-3.5 h-3.5 text-slate-400 transition-transform ${
-                                  tocOpen ? 'rotate-180' : ''
-                                }`}
-                              />
-                            </button>
-                          )}
-
-                          <div
-                            role="group"
-                            aria-label="README display mode"
-                            className="inline-flex items-center p-0.5 rounded-md bg-[#ECEFF4] dark:bg-[#191F2C]"
-                          >
-                            <button
-                              type="button"
-                              onClick={() => setReadmeViewMode('rendered')}
-                              className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                                readmeViewMode === 'rendered'
-                                  ? 'bg-white dark:bg-[#242C3D] text-[#111318] dark:text-slate-100 shadow-xs'
-                                  : 'text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-200'
-                              }`}
-                            >
-                              <Eye className="w-3 h-3" />
-                              <span>Preview</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setReadmeViewMode('raw');
-                                setTocOpen(false);
-                              }}
-                              className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                                readmeViewMode === 'raw'
-                                  ? 'bg-white dark:bg-[#242C3D] text-[#111318] dark:text-slate-100 shadow-xs'
-                                  : 'text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-200'
-                              }`}
-                            >
-                              <Code2 className="w-3 h-3" />
-                              <span>Raw</span>
-                            </button>
-                          </div>
-
-                          <button
-                            type="button"
-                            onClick={handleCopyReadme}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161B26] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-600 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                          >
-                            {copiedReadme ? (
-                              <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                            ) : (
-                              <Copy className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-                            )}
-                            <span>{copiedReadme ? 'Copied' : 'Copy'}</span>
-                          </button>
-
-                          {safeReadmeGitHubUrl && (
-                            <a
-                              href={safeReadmeGitHubUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161B26] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-600 transition-colors whitespace-nowrap shrink-0"
-                            >
-                              <ExternalLink className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-                              <span>GitHub</span>
-                            </a>
-                          )}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Collapsible Table of Contents */}
-                    {tocOpen && readmeViewMode === 'rendered' && readmeHeadings.length >= 2 && (
-                      <nav
-                        aria-label="README table of contents"
-                        className="px-5 sm:px-6 py-4 border-b border-slate-200 dark:border-slate-800 bg-[#FAFBFC] dark:bg-[#0D1119]"
-                      >
-                        <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2.5">
-                          On this page
-                        </p>
-                        <ul className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1">
-                          {readmeHeadings.map((heading) => (
-                            <li
-                              key={heading.slug}
-                              className={
-                                heading.level === 3
-                                  ? 'pl-4'
-                                  : heading.level === 2
-                                    ? 'pl-1.5'
-                                    : ''
-                              }
-                            >
-                              <a
-                                href={`#readme-${heading.slug}`}
-                                onClick={(e) => {
-                                  e.preventDefault();
-                                  const el = document.getElementById(`readme-${heading.slug}`);
-                                  if (el) {
-                                    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                                  }
-                                  setTocOpen(false);
-                                }}
-                                className="block py-1 text-xs text-slate-600 dark:text-slate-300 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] truncate transition-colors"
-                              >
-                                {heading.text}
-                              </a>
-                            </li>
-                          ))}
-                        </ul>
-                      </nav>
                     )}
-
-                    {/* Documentation Content */}
-                    <div className="p-6 sm:p-8">
-                      {readmeLoading ? (
-                        <div className="space-y-4 animate-pulse">
-                          <div className="h-6 bg-slate-100 dark:bg-slate-800 rounded w-1/3" />
-                          <div className="h-4 bg-slate-100 dark:bg-slate-800 rounded w-full" />
-                          <div className="h-4 bg-slate-100 dark:bg-slate-800 rounded w-5/6" />
-                          <div className="h-32 bg-slate-100 dark:bg-slate-800 rounded w-full mt-4" />
-                        </div>
-                      ) : readmeError ? (
-                        <div className="py-10 text-center">
-                          <p className="font-display text-base font-semibold text-[#111318] dark:text-slate-100">
-                            Could not load README documentation
-                          </p>
-                          <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-                            {readmeError}
-                          </p>
-                          <button
-                            type="button"
-                            onClick={handleRetryReadme}
-                            className="mt-4 inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161B26] text-[#111318] dark:text-slate-100 hover:border-slate-300 dark:hover:border-slate-600 transition-colors whitespace-nowrap cursor-pointer"
-                          >
-                            <RefreshCw className="w-3.5 h-3.5" />
-                            <span>Retry README</span>
-                          </button>
-                        </div>
-                      ) : readme ? (
-                        readmeViewMode === 'rendered' ? (
-                          <SafeMarkdown
-                            content={readme}
-                            owner={owner}
-                            repo={repo}
-                            branch={defaultBranch}
-                            idPrefix="readme"
-                          />
-                        ) : (
-                          <pre className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-[#F8F9FB] dark:bg-[#0B0E14] overflow-x-auto font-mono text-[13px] leading-relaxed text-[#111318] dark:text-slate-200 whitespace-pre">
-                            <code>{readme}</code>
-                          </pre>
-                        )
-                      ) : (
-                        <div className="py-10 text-center">
-                          <p className="font-display text-base font-semibold text-[#111318] dark:text-slate-100">
-                            No README preview available
-                          </p>
-                          <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400">
-                            You can still download releases, clone the repository, or inspect the source tree directly.
-                          </p>
-                        </div>
-                      )}
-                    </div>
                   </div>
                 </div>
+              )}
+
+              {activeTab === 'readme' && (
+                <ReadmeTab
+                  owner={owner}
+                  repo={repo}
+                  branch={defaultBranch}
+                  markdown={readme}
+                  meta={readmeMeta}
+                  loading={readmeLoading}
+                  error={readmeError}
+                  onRefresh={() => void handleRetryReadme()}
+                  onOpenSourceBrowser={() => setActiveTab('files')}
+                />
+              )}
+
+              {activeTab === 'analytics' && (
+                <AnalyticsTab
+                  owner={owner}
+                  repo={repo}
+                  fallbackTopics={repoData?.topics ?? []}
+                  totalContributorsCount={contributors?.count ?? null}
+                  data={analyticsData}
+                  loading={analyticsLoading}
+                  error={analyticsError}
+                  onRetry={(force) => void loadAnalytics(Boolean(force))}
+                />
               )}
 
               {activeTab === 'releases' && (
@@ -1248,168 +1174,24 @@ export default function RepoDetailView({
                 </div>
               )}
 
+              {activeTab === 'dependencies' && (
+                <DependenciesTab
+                  owner={owner}
+                  repo={repo}
+                  data={dependenciesData}
+                  loading={dependenciesLoading}
+                  error={dependenciesError}
+                  onRetry={(force) => void loadDependencies(Boolean(force))}
+                  onOpenFilesTab={() => setActiveTab('files')}
+                />
+              )}
+
               {activeTab === 'files' && (
-                <div className="bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
-                  {/* Path bar */}
-                  <div className="px-5 py-3.5 bg-[#F8F9FB] dark:bg-[#0E121B] border-b border-slate-200 dark:border-slate-800 flex items-center gap-1.5 text-xs font-mono overflow-x-auto">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setCurrentPath('');
-                        setSelectedFile(null);
-                      }}
-                      className="text-[#1D4ED8] dark:text-[#60A5FA] hover:underline whitespace-nowrap cursor-pointer"
-                    >
-                      {repo}
-                    </button>
-                    {pathBreadcrumbs.map((seg, idx) => {
-                      const target = pathBreadcrumbs.slice(0, idx + 1).join('/');
-                      return (
-                        <span key={target} className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                          <ChevronRight className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setCurrentPath(target);
-                              setSelectedFile(null);
-                            }}
-                            className="text-slate-700 dark:text-slate-300 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] hover:underline cursor-pointer"
-                          >
-                            {seg}
-                          </button>
-                        </span>
-                      );
-                    })}
-                    {selectedFile && (
-                      <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                        <ChevronRight className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
-                        <span className="text-[#111318] dark:text-slate-100 font-medium">{selectedFile.name}</span>
-                      </span>
-                    )}
-                  </div>
-
-                  {selectedFile ? (
-                    <div>
-                      <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
-                        <div className="flex items-center gap-3 text-xs text-slate-600 dark:text-slate-400 font-mono tabular-nums">
-                          <button
-                            type="button"
-                            onClick={() => setSelectedFile(null)}
-                            className="inline-flex items-center gap-1 font-sans font-medium text-slate-700 dark:text-slate-200 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] cursor-pointer"
-                          >
-                            <ArrowLeft className="w-3.5 h-3.5" />
-                            <span>Back to directory</span>
-                          </button>
-                          <span aria-hidden="true">·</span>
-                          <span>{formatBytes(selectedFile.size)}</span>
-                        </div>
-                        <div className="flex items-center gap-3">
-                          {selectedFile.content && (
-                            <button
-                              type="button"
-                              onClick={handleCopyFileContent}
-                              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100 cursor-pointer"
-                            >
-                              {copiedFile ? (
-                                <Check className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
-                              ) : (
-                                <Copy className="w-3.5 h-3.5" />
-                              )}
-                              <span>{copiedFile ? 'Copied' : 'Copy'}</span>
-                            </button>
-                          )}
-                          {toSafeExternalUrl(selectedFile.download_url) && (
-                            <a
-                              href={toSafeExternalUrl(selectedFile.download_url)!}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 text-xs font-medium text-[#1D4ED8] dark:text-[#60A5FA] hover:underline"
-                            >
-                              <Download className="w-3.5 h-3.5" />
-                              <span>Raw file</span>
-                            </a>
-                          )}
-                        </div>
-                      </div>
-
-                      {selectedFile.binary || selectedFile.truncated ? (
-                        <div className="p-8 text-center">
-                          <p className="text-sm font-medium text-[#111318] dark:text-slate-100">
-                            {selectedFile.binary
-                              ? 'Binary file preview is not supported in browser.'
-                              : 'File exceeds the 200 KB inline preview limit.'}
-                          </p>
-                          {toSafeExternalUrl(selectedFile.download_url || selectedFile.html_url) && (
-                            <a
-                              href={toSafeExternalUrl(selectedFile.download_url || selectedFile.html_url)!}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-[#111318] dark:bg-slate-100 text-white dark:text-[#0B0E14] hover:bg-[#1D4ED8] dark:hover:bg-[#3B82F6] dark:hover:text-white transition-colors"
-                            >
-                              <Download className="w-3.5 h-3.5" />
-                              <span>Open Raw File</span>
-                            </a>
-                          )}
-                        </div>
-                      ) : (
-                        <pre className="p-5 overflow-x-auto font-mono text-[13px] leading-relaxed text-[#111318] dark:text-slate-100 bg-[#FAFBFD] dark:bg-[#0E121B] max-h-[600px]">
-                          <code>{selectedFile.content}</code>
-                        </pre>
-                      )}
-                    </div>
-                  ) : filesLoading || fileLoading ? (
-                    <div className="p-8 flex items-center gap-3 text-sm text-slate-500 dark:text-slate-400">
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>{fileLoading ? 'Loading file content...' : 'Loading directory...'}</span>
-                    </div>
-                  ) : filesError ? (
-                    <div className="p-8 text-sm text-red-600 dark:text-red-400">{filesError}</div>
-                  ) : (
-                    <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
-                      {currentPath && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const parent = pathBreadcrumbs.slice(0, -1).join('/');
-                            setCurrentPath(parent);
-                          }}
-                          className="w-full px-5 py-2.5 flex items-center gap-3 text-left text-sm font-mono text-slate-600 dark:text-slate-400 hover:bg-[#F8F9FB] dark:hover:bg-[#181E2B] transition-colors cursor-pointer"
-                        >
-                          <Folder className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />
-                          <span>..</span>
-                        </button>
-                      )}
-                      {entries.map((entry) => (
-                        <button
-                          key={entry.path}
-                          type="button"
-                          onClick={() => {
-                            if (entry.type === 'dir') {
-                              setCurrentPath(entry.path);
-                            } else if (entry.type === 'file') {
-                              handleOpenFile(entry);
-                            }
-                          }}
-                          className="w-full px-5 py-2.5 flex items-center justify-between gap-4 text-left hover:bg-[#F8F9FB] dark:hover:bg-[#181E2B] transition-colors cursor-pointer"
-                        >
-                          <span className="flex items-center gap-3 min-w-0">
-                            {entry.type === 'dir' ? (
-                              <Folder className="w-4 h-4 text-[#1D4ED8] dark:text-[#60A5FA] shrink-0" />
-                            ) : (
-                              <FileCode2 className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />
-                            )}
-                            <span className="text-sm text-[#111318] dark:text-slate-100 truncate font-mono text-[13px]">
-                              {entry.name}
-                            </span>
-                          </span>
-                          <span className="text-xs font-mono text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
-                            {entry.type === 'file' ? formatBytes(entry.size) : 'Folder'}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
+                <SourceBrowserTab
+                  owner={owner}
+                  repo={repo}
+                  branch={defaultBranch}
+                />
               )}
 
               {activeTab === 'details' && (

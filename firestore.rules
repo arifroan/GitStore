@@ -39,6 +39,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 39 && id.matches('^[a-z0-9-]+$');
     }
 
+    function isValidShareId(id) {
+      return id is string && id.size() >= 8 && id.size() <= 32 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
     function isValidTag(tag) {
       return tag is string && tag.size() >= 1 && tag.size() <= 24;
     }
@@ -57,7 +61,19 @@ service cloud.firestore {
     // --- Validation Blueprint: UserProfile ---
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll(['uid', 'displayName', 'provider', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'displayName', 'githubUsername', 'photoUrl', 'provider', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'githubUsername',
+          'photoUrl',
+          'provider',
+          'starsAutoImport',
+          'starsUsername',
+          'starsCollectionId',
+          'starsLastSyncedAt',
+          'createdAt',
+          'updatedAt'
+        ])
         && data.uid is string
         && data.uid.size() >= 1
         && data.uid.size() <= 128
@@ -76,6 +92,15 @@ service cloud.firestore {
         && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500))
         && data.provider is string
         && data.provider in ['github.com', 'google.com', 'other']
+        && (!('starsAutoImport' in data) || data.starsAutoImport is bool)
+        && (!('starsUsername' in data) || (
+          data.starsUsername is string
+          && data.starsUsername.size() >= 1
+          && data.starsUsername.size() <= 39
+          && data.starsUsername.matches('^[A-Za-z0-9-]+$')
+        ))
+        && (!('starsCollectionId' in data) || isValidCollectionId(data.starsCollectionId))
+        && (!('starsLastSyncedAt' in data) || data.starsLastSyncedAt is timestamp)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -241,6 +266,148 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    // --- Validation Blueprint: SharedLibrary ---
+    function isValidSharedLibrary(data, shareId) {
+      return data.keys().hasAll(['id', 'ownerUid', 'title', 'color', 'itemCount', 'createdAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'title', 'curator', 'color', 'itemCount', 'createdAt'])
+        && isValidShareId(data.id)
+        && data.id == shareId
+        && data.ownerUid is string
+        && data.ownerUid.size() >= 1
+        && data.ownerUid.size() <= 128
+        && data.ownerUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerUid == request.auth.uid
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 80
+        && (!('curator' in data) || (data.curator is string && data.curator.size() >= 1 && data.curator.size() <= 60))
+        && data.color is string
+        && data.color in ['blue', 'emerald', 'amber', 'violet', 'rose', 'slate']
+        && data.itemCount is number
+        && data.itemCount >= 1
+        && data.itemCount <= 100
+        && data.createdAt is timestamp;
+    }
+
+    // --- Validation Blueprint: SharedLibraryItem ---
+    function isValidSharedLibraryItem(data, shareId) {
+      return data.keys().hasAll([
+          'shareId',
+          'ownerUid',
+          'fullName',
+          'owner',
+          'repo',
+          'name',
+          'description',
+          'category',
+          'language',
+          'stars',
+          'defaultBranch',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'shareId',
+          'ownerUid',
+          'fullName',
+          'owner',
+          'repo',
+          'name',
+          'description',
+          'category',
+          'language',
+          'stars',
+          'defaultBranch',
+          'note',
+          'tags',
+          'createdAt'
+        ])
+        && isValidShareId(data.shareId)
+        && data.shareId == shareId
+        && data.ownerUid is string
+        && data.ownerUid.size() >= 1
+        && data.ownerUid.size() <= 128
+        && data.ownerUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerUid == request.auth.uid
+        && data.fullName is string
+        && data.fullName.size() >= 3
+        && data.fullName.size() <= 205
+        && data.fullName.matches('^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')
+        && data.owner is string
+        && data.owner.size() >= 1
+        && data.owner.size() <= 100
+        && data.owner.matches('^[A-Za-z0-9_.-]+$')
+        && data.repo is string
+        && data.repo.size() >= 1
+        && data.repo.size() <= 100
+        && data.repo.matches('^[A-Za-z0-9_.-]+$')
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 120
+        && data.description is string
+        && data.description.size() <= 500
+        && data.category is string
+        && data.category.size() >= 1
+        && data.category.size() <= 60
+        && data.language is string
+        && data.language.size() >= 1
+        && data.language.size() <= 60
+        && data.stars is number
+        && data.stars >= 0
+        && data.stars <= 10000000
+        && data.defaultBranch is string
+        && data.defaultBranch.size() >= 1
+        && data.defaultBranch.size() <= 100
+        && (!('note' in data) || (data.note is string && data.note.size() <= 500))
+        && (!('tags' in data) || isValidTagList(data.tags))
+        && data.createdAt is timestamp;
+    }
+
+    // --- Collection: /sharedLibraries/{shareId} ---
+    match /sharedLibraries/{shareId} {
+      allow get: if isValidShareId(shareId);
+
+      // Pillar 8: Secure List Query — only owners can list their own shared snapshots
+      allow list: if isSignedIn()
+        && resource.data.ownerUid == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidShareId(shareId)
+        && isValidSharedLibrary(incoming(), shareId)
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow update: if false;
+
+      allow delete: if isVerifiedUser()
+        && isValidShareId(shareId)
+        && existing().ownerUid == request.auth.uid;
+
+      // --- Subcollection: /sharedLibraries/{shareId}/items/{itemId} ---
+      match /items/{itemId} {
+        allow get: if isValidShareId(shareId)
+          && isValidId(itemId);
+
+        // Pillar 8: Secure List Query — bound strictly to parent shareId without get()/exists()
+        allow list: if isValidShareId(shareId)
+          && resource.data.shareId == shareId;
+
+        allow create: if isVerifiedUser()
+          && isValidShareId(shareId)
+          && isValidId(itemId)
+          && isValidSharedLibraryItem(incoming(), shareId)
+          && incoming().createdAt == request.time
+          && existsAfter(/databases/$(database)/documents/sharedLibraries/$(shareId))
+          && getAfter(/databases/$(database)/documents/sharedLibraries/$(shareId)).data.ownerUid == request.auth.uid;
+
+        allow update: if false;
+
+        allow delete: if isVerifiedUser()
+          && isValidShareId(shareId)
+          && isValidId(itemId)
+          && existing().ownerUid == request.auth.uid;
+      }
+    }
+
     // --- Collection: /users/{userId} ---
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
@@ -251,7 +418,8 @@ service cloud.firestore {
         && isValidId(userId)
         && isValidUserProfile(incoming(), userId)
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && (!('starsLastSyncedAt' in incoming()) || incoming().starsLastSyncedAt == request.time);
 
       allow update: if isVerifiedUser()
         && isOwner(userId)
@@ -260,7 +428,30 @@ service cloud.firestore {
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'githubUsername', 'photoUrl', 'provider', 'updatedAt']);
+        && (
+          // Action 1: Refresh sign-in profile fields
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName',
+            'githubUsername',
+            'photoUrl',
+            'provider',
+            'updatedAt'
+          ])
+          // Action 2: Update GitHub Stars auto-import settings and sync timestamp
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'starsAutoImport',
+              'starsUsername',
+              'starsCollectionId',
+              'starsLastSyncedAt',
+              'updatedAt'
+            ])
+            && (
+              !('starsLastSyncedAt' in incoming().diff(existing()).affectedKeys())
+              || incoming().starsLastSyncedAt == request.time
+            )
+          )
+        );
 
       allow delete: if false;
 

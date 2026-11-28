@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   Download,
@@ -10,22 +10,26 @@ import {
 } from './data/curatedApps';
 import {
   fetchGitHubOrgRepos,
+  fetchGitHubUserStarredRepos,
   fetchLatestReleasesBatch,
   formatCompactNumber,
   getSourceZipUrl,
   mapGitHubRepoToStoreApp,
   parseGitHubOrgInput,
+  parseGitHubUsernameInput,
   parseRepoInput,
   searchGitHubRepos,
 } from './lib/githubApi';
 import type {
   CollectionColor,
   ConnectedOrganization,
+  GitHubStarsSyncConfig,
   LatestReleaseSummary,
   LibraryCollection,
   LibraryItem,
   RepoVisitRecord,
   SearchFilterOptions,
+  StarsSyncOutcome,
   StoreApp,
   TopicHub,
 } from './types/store';
@@ -49,7 +53,14 @@ import AdvancedSearchFilters, {
 import SearchAutocomplete from './components/SearchAutocomplete';
 import CompareBar from './components/CompareBar';
 import RepoCompareModal from './components/RepoCompareModal';
+import SharedLibraryView from './components/SharedLibraryView';
+import {
+  parseShareRouteFromSearch,
+  type ActiveShareRoute,
+  type SharedLibrarySnapshot,
+} from './lib/libraryShare';
 import { useFirebaseAuth } from './contexts/FirebaseAuthContext';
+import { StoreQuickActionsProvider } from './context/StoreQuickActionsContext';
 import {
   clearSavedRepositories,
   deleteConnectedOrganization,
@@ -66,6 +77,7 @@ import {
   subscribeUserOrganizations,
   toOrgDocId,
   updateSavedRepositoryCuration,
+  updateUserStarsSyncConfig,
   upsertConnectedOrganization,
   upsertLibraryCollection,
   upsertSavedRepositoriesBatch,
@@ -75,10 +87,20 @@ import {
 const LIBRARY_STORAGE_KEY = 'gitshelf_library_v1';
 const COLLECTIONS_STORAGE_KEY = 'gitshelf_collections_v1';
 const CONNECTED_ORGS_STORAGE_KEY = 'gitshelf_connected_orgs_v1';
+const STARS_SYNC_STORAGE_KEY = 'gitshelf_stars_sync_v1';
 const SEARCH_HISTORY_STORAGE_KEY = 'gitistore_search_history_v1';
 const REPO_VISITS_STORAGE_KEY = 'gitistore_repo_visits_v1';
 const MAX_SEARCH_HISTORY = 12;
 const MAX_REPO_VISITS = 60;
+const MY_STARS_COLLECTION_ID = 'col_my_stars';
+const MY_STARS_COLLECTION_NAME = 'My Stars';
+const STARS_AUTO_SYNC_INTERVAL_MS = 15 * 60 * 1000;
+const DEFAULT_STARS_SYNC_CONFIG: GitHubStarsSyncConfig = {
+  enabled: false,
+  username: null,
+  collectionId: null,
+  lastSyncedAt: null,
+};
 const ORG_COLLECTION_COLORS: CollectionColor[] = [
   'blue',
   'emerald',
@@ -118,6 +140,29 @@ function loadConnectedOrgs(): ConnectedOrganization[] {
     return Array.isArray(parsed) ? parsed : [];
   } catch {
     return [];
+  }
+}
+
+function loadStarsSyncConfig(): GitHubStarsSyncConfig {
+  try {
+    const raw = localStorage.getItem(STARS_SYNC_STORAGE_KEY);
+    if (!raw) return DEFAULT_STARS_SYNC_CONFIG;
+    const parsed = JSON.parse(raw) as Partial<GitHubStarsSyncConfig>;
+    if (!parsed || typeof parsed !== 'object') return DEFAULT_STARS_SYNC_CONFIG;
+    return {
+      enabled: Boolean(parsed.enabled),
+      username: typeof parsed.username === 'string' && parsed.username.trim() ? parsed.username.trim() : null,
+      collectionId:
+        typeof parsed.collectionId === 'string' && parsed.collectionId.trim()
+          ? parsed.collectionId.trim()
+          : null,
+      lastSyncedAt:
+        typeof parsed.lastSyncedAt === 'string' && parsed.lastSyncedAt.trim()
+          ? parsed.lastSyncedAt.trim()
+          : null,
+    };
+  } catch {
+    return DEFAULT_STARS_SYNC_CONFIG;
   }
 }
 
@@ -210,10 +255,13 @@ export default function App() {
     refreshAuthUser,
   } = useFirebaseAuth();
 
-  // Saved Library, Custom Collections, Connected GitHub Orgs & Modals
+  // Saved Library, Custom Collections, Connected GitHub Orgs, Stars Auto-Import & Modals
   const [library, setLibrary] = useState<LibraryItem[]>(loadLibrary);
   const [collections, setCollections] = useState<LibraryCollection[]>(loadCollections);
   const [connectedOrgs, setConnectedOrgs] = useState<ConnectedOrganization[]>(loadConnectedOrgs);
+  const [starsSyncConfig, setStarsSyncConfig] = useState<GitHubStarsSyncConfig>(loadStarsSyncConfig);
+  const [starsSyncing, setStarsSyncing] = useState(false);
+  const [starsSyncError, setStarsSyncError] = useState<string | null>(null);
   const [syncStatus, setSyncStatus] = useState<
     'local' | 'syncing' | 'synced' | 'unverified' | 'error'
   >('local');
@@ -222,9 +270,40 @@ export default function App() {
   const [openRepoModalOpen, setOpenRepoModalOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
 
+  const libraryRef = useRef<LibraryItem[]>(library);
+  const collectionsRef = useRef<LibraryCollection[]>(collections);
+  const starsSyncConfigRef = useRef<GitHubStarsSyncConfig>(starsSyncConfig);
+  const starsSyncInFlightRef = useRef(false);
+  const lastAutoStarsAttemptRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    libraryRef.current = library;
+  }, [library]);
+
+  useEffect(() => {
+    collectionsRef.current = collections;
+  }, [collections]);
+
+  useEffect(() => {
+    starsSyncConfigRef.current = starsSyncConfig;
+  }, [starsSyncConfig]);
+
   // Side-by-Side Repository Comparison State (max 2 repositories)
   const [compareList, setCompareList] = useState<StoreApp[]>([]);
   const [compareModalOpen, setCompareModalOpen] = useState(false);
+
+  // Public Shared Library Collection Route (?share=... or ?collection=...)
+  const [activeShareRoute, setActiveShareRoute] = useState<ActiveShareRoute>(() =>
+    typeof window !== 'undefined' ? parseShareRouteFromSearch(window.location.search) : null
+  );
+
+  useEffect(() => {
+    const handlePopState = () => {
+      setActiveShareRoute(parseShareRouteFromSearch(window.location.search));
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
 
   const canSyncCloud = Boolean(authReady && user && user.emailVerified);
 
@@ -258,6 +337,16 @@ export default function App() {
       }
     }
   }, [connectedOrgs, canSyncCloud]);
+
+  useEffect(() => {
+    if (!canSyncCloud) {
+      try {
+        localStorage.setItem(STARS_SYNC_STORAGE_KEY, JSON.stringify(starsSyncConfig));
+      } catch {
+        // Storage quota or restricted iframe
+      }
+    }
+  }, [starsSyncConfig, canSyncCloud]);
 
   // Persist search history to localStorage
   useEffect(() => {
@@ -410,6 +499,7 @@ export default function App() {
       setLibrary(loadLibrary());
       setCollections(loadCollections());
       setConnectedOrgs(loadConnectedOrgs());
+      setStarsSyncConfig(loadStarsSyncConfig());
       return;
     }
 
@@ -435,6 +525,31 @@ export default function App() {
         if (cancelled) return;
         if (profile.githubUsername && profile.githubUsername !== githubUsername) {
           setSyncedGitHubUsername(profile.githubUsername);
+        }
+
+        // Hydrate or migrate optional GitHub Stars auto-import settings
+        const localStarsSync = loadStarsSyncConfig();
+        if (profile.starsSync) {
+          setStarsSyncConfig(profile.starsSync);
+          try {
+            localStorage.removeItem(STARS_SYNC_STORAGE_KEY);
+          } catch {
+            // Ignore storage clear errors
+          }
+        } else if (localStarsSync.enabled || localStarsSync.username) {
+          setStarsSyncConfig(localStarsSync);
+          await updateUserStarsSyncConfig(user, {
+            enabled: localStarsSync.enabled,
+            username: localStarsSync.username,
+            collectionId: localStarsSync.collectionId,
+          });
+          try {
+            localStorage.removeItem(STARS_SYNC_STORAGE_KEY);
+          } catch {
+            // Ignore storage clear errors
+          }
+        } else {
+          setStarsSyncConfig(DEFAULT_STARS_SYNC_CONFIG);
         }
 
         // Merge any locally created collections into Firestore once on sign-in
@@ -562,6 +677,13 @@ export default function App() {
   }, [authReady, user]);
 
   const savedSet = useMemo(() => new Set(library.map((item) => item.fullName)), [library]);
+  const savedCollectionByRepo = useMemo(() => {
+    const map: Record<string, string | null> = {};
+    for (const item of library) {
+      map[item.fullName] = item.collectionId ?? null;
+    }
+    return map;
+  }, [library]);
   const comparedSet = useMemo(() => new Set(compareList.map((item) => item.id)), [compareList]);
 
   const handleToggleCompare = (app: StoreApp) => {
@@ -576,6 +698,16 @@ export default function App() {
       // Replace second slot smoothly when 2 repositories are already selected
       return [prev[0], app];
     });
+  };
+
+  const handleOpenInCompare = (app: StoreApp) => {
+    setCompareList((prev) => {
+      const exists = prev.some((item) => item.id.toLowerCase() === app.id.toLowerCase());
+      if (exists) return prev;
+      if (prev.length < 2) return [...prev, app];
+      return [prev[0], app];
+    });
+    setCompareModalOpen(true);
   };
 
   const handleReplaceCompareSlot = (index: 0 | 1, app: StoreApp) => {
@@ -757,6 +889,78 @@ export default function App() {
         setSyncError(err instanceof Error ? err.message : 'Failed to save note or collection change.');
       });
     }
+  };
+
+  const handleSaveToCollection = (app: StoreApp, collectionId: string | null) => {
+    const fullName = `${app.owner}/${app.repo}`;
+    const safeCollectionId = sanitizeCollectionId(collectionId);
+    const alreadySaved = library.some((item) => item.fullName === fullName);
+
+    if (alreadySaved) {
+      handleUpdateItemCuration(fullName, { collectionId: safeCollectionId });
+      return;
+    }
+
+    const next: LibraryItem = {
+      fullName,
+      owner: app.owner,
+      repo: app.repo,
+      name: app.name,
+      description: app.description,
+      category: app.category,
+      language: app.language,
+      stars: app.stars,
+      defaultBranch: app.defaultBranch,
+      installCommand: app.installHint?.command,
+      collectionId: safeCollectionId,
+      savedAt: new Date().toISOString(),
+    };
+
+    setLibrary((prev) => [next, ...prev]);
+    if (canSyncCloud && user) {
+      void ensureUserProfile(user, githubUsername)
+        .then(() => upsertSavedRepository(user, next))
+        .catch((err) => {
+          setSyncStatus('error');
+          setSyncError(err instanceof Error ? err.message : 'Failed to save item to cloud.');
+        });
+    }
+  };
+
+  const handleCreateCollectionAndAdd = (
+    app: StoreApp,
+    name: string,
+    color: CollectionColor = 'blue'
+  ) => {
+    const cleanName = name.trim().slice(0, 40);
+    if (!cleanName) return;
+    const safeColor = sanitizeCollectionColor(color);
+    const nowIso = new Date().toISOString();
+    const newCol: LibraryCollection = {
+      id: generateCollectionId(cleanName),
+      name: cleanName,
+      color: safeColor,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    setCollections((prev) => [...prev, newCol]);
+    if (canSyncCloud && user) {
+      void ensureUserProfile(user, githubUsername)
+        .then(() =>
+          upsertLibraryCollection(user, {
+            id: newCol.id,
+            name: newCol.name,
+            color: newCol.color,
+          })
+        )
+        .catch((err) => {
+          setSyncStatus('error');
+          setSyncError(err instanceof Error ? err.message : 'Failed to create collection in cloud.');
+        });
+    }
+
+    handleSaveToCollection(app, newCol.id);
   };
 
   const syncOrganizationIntoLibrary = async (options: {
@@ -988,6 +1192,286 @@ export default function App() {
     }
   };
 
+  const syncGitHubStarsIntoLibrary = useCallback(
+    async (options: {
+      usernameInput: string;
+      refresh?: boolean;
+      enableAutoImport?: boolean;
+    }): Promise<StarsSyncOutcome> => {
+      const parsedUsername = parseGitHubUsernameInput(options.usernameInput);
+      if (!parsedUsername) {
+        throw new Error(
+          'Enter a valid GitHub username or profile URL (for example, torvalds or github.com/sindresorhus).'
+        );
+      }
+
+      if (starsSyncInFlightRef.current) {
+        throw new Error('A GitHub Stars sync is already in progress.');
+      }
+
+      starsSyncInFlightRef.current = true;
+      setStarsSyncing(true);
+      setStarsSyncError(null);
+
+      try {
+        const response = await fetchGitHubUserStarredRepos(parsedUsername, {
+          refresh: options.refresh,
+          limit: 100,
+        });
+
+        const nowIso = new Date().toISOString();
+        const currentCollections = collectionsRef.current;
+        const currentLibrary = libraryRef.current;
+        const currentConfig = starsSyncConfigRef.current;
+
+        // Resolve or create the dedicated "My Stars" collection
+        let myStarsCollection: LibraryCollection | null = null;
+        if (currentConfig.collectionId) {
+          myStarsCollection =
+            currentCollections.find((c) => c.id === currentConfig.collectionId) ?? null;
+        }
+        if (!myStarsCollection) {
+          myStarsCollection =
+            currentCollections.find(
+              (c) =>
+                c.id === MY_STARS_COLLECTION_ID ||
+                c.name.trim().toLowerCase() === MY_STARS_COLLECTION_NAME.toLowerCase()
+            ) ?? null;
+        }
+
+        let createdCollection = false;
+        if (!myStarsCollection) {
+          createdCollection = true;
+          myStarsCollection = {
+            id: MY_STARS_COLLECTION_ID,
+            name: MY_STARS_COLLECTION_NAME,
+            color: 'amber',
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          };
+          setCollections((prev) => {
+            if (prev.some((c) => c.id === myStarsCollection!.id)) return prev;
+            return [...prev, myStarsCollection!];
+          });
+        }
+
+        const targetCollectionId = myStarsCollection.id;
+        const existingByLower = new Map(
+          currentLibrary.map((item) => [item.fullName.toLowerCase(), item])
+        );
+
+        let addedCount = 0;
+        let updatedCount = 0;
+        const cloudUpsertQueue: LibraryItem[] = [];
+        const mergedNewItems: LibraryItem[] = [];
+        const updatedMap = new Map<string, LibraryItem>();
+
+        for (const repo of response.repos) {
+          const lowerKey = repo.fullName.toLowerCase();
+          const existing = existingByLower.get(lowerKey);
+          if (existing) {
+            updatedCount += 1;
+            // Preserve custom collection if user already moved this repo elsewhere;
+            // assign to "My Stars" if it was uncategorized.
+            const nextCollectionId = existing.collectionId || targetCollectionId;
+            const refreshedLocal: LibraryItem = {
+              ...existing,
+              name: repo.name || existing.name,
+              description: repo.description || existing.description,
+              language: repo.language || existing.language,
+              stars: repo.stars,
+              defaultBranch: repo.defaultBranch || existing.defaultBranch,
+              collectionId: nextCollectionId,
+            };
+            updatedMap.set(lowerKey, refreshedLocal);
+            cloudUpsertQueue.push({
+              fullName: refreshedLocal.fullName,
+              owner: refreshedLocal.owner,
+              repo: refreshedLocal.repo,
+              name: refreshedLocal.name,
+              description: refreshedLocal.description,
+              category: refreshedLocal.category,
+              language: refreshedLocal.language,
+              stars: refreshedLocal.stars,
+              defaultBranch: refreshedLocal.defaultBranch,
+              installCommand: refreshedLocal.installCommand,
+              collectionId: nextCollectionId,
+              savedAt: refreshedLocal.savedAt,
+            });
+          } else {
+            addedCount += 1;
+            const createdItem: LibraryItem = {
+              fullName: repo.fullName,
+              owner: repo.owner,
+              repo: repo.repo,
+              name: repo.name,
+              description: repo.description || 'Starred repository on GitHub.',
+              category: 'Developer Tools',
+              language: repo.language || 'Multi-language',
+              stars: repo.stars,
+              defaultBranch: repo.defaultBranch || 'main',
+              collectionId: targetCollectionId,
+              savedAt: nowIso,
+            };
+            mergedNewItems.push(createdItem);
+            cloudUpsertQueue.push(createdItem);
+          }
+        }
+
+        if (mergedNewItems.length > 0 || updatedMap.size > 0) {
+          setLibrary((prev) => {
+            const updatedExisting = prev.map(
+              (item) => updatedMap.get(item.fullName.toLowerCase()) ?? item
+            );
+            return [...mergedNewItems, ...updatedExisting];
+          });
+        }
+
+        const nextEnabled =
+          typeof options.enableAutoImport === 'boolean'
+            ? options.enableAutoImport
+            : currentConfig.enabled;
+        const nextConfig: GitHubStarsSyncConfig = {
+          enabled: nextEnabled,
+          username: response.user.login,
+          collectionId: targetCollectionId,
+          lastSyncedAt: nowIso,
+        };
+        setStarsSyncConfig(nextConfig);
+
+        if (canSyncCloud && user) {
+          void ensureUserProfile(user, githubUsername)
+            .then(async () => {
+              if (createdCollection || !currentCollections.some((c) => c.id === targetCollectionId)) {
+                await upsertLibraryCollection(user, {
+                  id: myStarsCollection!.id,
+                  name: myStarsCollection!.name,
+                  color: myStarsCollection!.color,
+                });
+              }
+              await updateUserStarsSyncConfig(user, {
+                enabled: nextEnabled,
+                username: response.user.login,
+                collectionId: targetCollectionId,
+                markSyncedNow: true,
+              });
+              if (cloudUpsertQueue.length > 0) {
+                await upsertSavedRepositoriesBatch(user, cloudUpsertQueue);
+              }
+            })
+            .catch((err) => {
+              setSyncStatus('error');
+              setSyncError(
+                err instanceof Error
+                  ? err.message
+                  : 'Failed to sync GitHub starred repositories to cloud.'
+              );
+            });
+        }
+
+        return {
+          username: response.user.login,
+          collectionId: targetCollectionId,
+          collectionName: myStarsCollection.name,
+          addedCount,
+          updatedCount,
+          totalFetched: response.totalReturned,
+          truncated: response.truncated,
+        };
+      } catch (err) {
+        const message =
+          err instanceof Error
+            ? err.message
+            : 'Unable to import GitHub starred repositories right now.';
+        setStarsSyncError(message);
+        throw err;
+      } finally {
+        starsSyncInFlightRef.current = false;
+        setStarsSyncing(false);
+      }
+    },
+    [canSyncCloud, user, githubUsername]
+  );
+
+  const handleEnableAutoImportStars = useCallback(
+    async (usernameInput: string): Promise<StarsSyncOutcome> => {
+      return syncGitHubStarsIntoLibrary({
+        usernameInput,
+        refresh: false,
+        enableAutoImport: true,
+      });
+    },
+    [syncGitHubStarsIntoLibrary]
+  );
+
+  const handleSyncGitHubStars = useCallback(
+    async (usernameOverride?: string): Promise<StarsSyncOutcome> => {
+      const targetUsername =
+        usernameOverride ?? starsSyncConfigRef.current.username ?? githubUsername ?? '';
+      return syncGitHubStarsIntoLibrary({
+        usernameInput: targetUsername,
+        refresh: true,
+      });
+    },
+    [syncGitHubStarsIntoLibrary, githubUsername]
+  );
+
+  const handleDisableAutoImportStars = useCallback(() => {
+    setStarsSyncError(null);
+    setStarsSyncConfig((prev) => ({
+      ...prev,
+      enabled: false,
+    }));
+    if (canSyncCloud && user) {
+      void updateUserStarsSyncConfig(user, { enabled: false }).catch((err) => {
+        setSyncStatus('error');
+        setSyncError(
+          err instanceof Error
+            ? err.message
+            : 'Failed to update GitHub Stars auto-import setting.'
+        );
+      });
+    }
+  }, [canSyncCloud, user]);
+
+  // Automatic background sync when GitHub Stars auto-import is enabled
+  useEffect(() => {
+    if (!authReady) return;
+    if (canSyncCloud && syncStatus !== 'synced') return;
+    if (!starsSyncConfig.enabled || !starsSyncConfig.username) return;
+    if (starsSyncInFlightRef.current) return;
+
+    const lastSyncedMs = starsSyncConfig.lastSyncedAt
+      ? Date.parse(starsSyncConfig.lastSyncedAt)
+      : Number.NaN;
+    const isFresh =
+      Number.isFinite(lastSyncedMs) &&
+      Date.now() - lastSyncedMs < STARS_AUTO_SYNC_INTERVAL_MS;
+    if (isFresh) return;
+
+    const attemptBucket = Math.floor(Date.now() / STARS_AUTO_SYNC_INTERVAL_MS);
+    const attemptKey = `${starsSyncConfig.username.toLowerCase()}::${attemptBucket}::${libraryOpen ? 'open' : 'bg'}`;
+    if (lastAutoStarsAttemptRef.current === attemptKey) return;
+    lastAutoStarsAttemptRef.current = attemptKey;
+
+    void syncGitHubStarsIntoLibrary({
+      usernameInput: starsSyncConfig.username,
+      refresh: false,
+      enableAutoImport: true,
+    }).catch(() => {
+      // Error state is already recorded in starsSyncError for display inside LibraryDrawer
+    });
+  }, [
+    authReady,
+    canSyncCloud,
+    syncStatus,
+    starsSyncConfig.enabled,
+    starsSyncConfig.username,
+    starsSyncConfig.lastSyncedAt,
+    libraryOpen,
+    syncGitHubStarsIntoLibrary,
+  ]);
+
   const openRepository = (owner: string, repo: string, initialApp?: StoreApp | null) => {
     const matched =
       initialApp ??
@@ -1137,13 +1621,110 @@ export default function App() {
     setSearchError(null);
   };
 
+  const clearShareUrlParams = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    const url = new URL(window.location.href);
+    if (url.searchParams.has('share') || url.searchParams.has('collection')) {
+      url.searchParams.delete('share');
+      url.searchParams.delete('collection');
+      window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+    }
+  }, []);
+
+  const handleCloseSharedRoute = useCallback(() => {
+    setActiveShareRoute(null);
+    clearShareUrlParams();
+  }, [clearShareUrlParams]);
+
+  const handlePreviewSharedRoute = useCallback((route: ActiveShareRoute, shareUrl: string) => {
+    if (!route) return;
+    setSelectedRepo(null);
+    setActiveShareRoute(route);
+    try {
+      const parsed = new URL(shareUrl);
+      window.history.pushState({}, '', `${parsed.pathname}${parsed.search}`);
+    } catch {
+      // Ignore history push failure in restricted contexts
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  const handleImportSharedCollection = useCallback(
+    (snapshot: SharedLibrarySnapshot): { collectionName: string; addedCount: number } => {
+      const nowIso = new Date().toISOString();
+      const desiredName = snapshot.title.trim().slice(0, 40) || 'Shared Collection';
+      let targetCollection =
+        collections.find((c) => c.name.toLowerCase() === desiredName.toLowerCase()) ?? null;
+
+      if (!targetCollection) {
+        targetCollection = {
+          id: generateCollectionId(desiredName),
+          name: desiredName,
+          color: sanitizeCollectionColor(snapshot.color),
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        setCollections((prev) => [...prev, targetCollection!]);
+        if (canSyncCloud && user) {
+          void upsertLibraryCollection(user, targetCollection).catch((err) => {
+            setSyncStatus('error');
+            setSyncError(err instanceof Error ? err.message : 'Failed to sync imported collection.');
+          });
+        }
+      }
+
+      const targetCollectionId = targetCollection.id;
+      const existingLower = new Set(library.map((item) => item.fullName.toLowerCase()));
+      const newItems: LibraryItem[] = [];
+
+      for (const sharedItem of snapshot.items) {
+        const lower = sharedItem.fullName.toLowerCase();
+        if (existingLower.has(lower)) continue;
+        existingLower.add(lower);
+        newItems.push({
+          fullName: sharedItem.fullName,
+          owner: sharedItem.owner,
+          repo: sharedItem.repo,
+          name: sharedItem.name || sharedItem.repo,
+          description: sharedItem.description || 'Open-source repository on GitHub.',
+          category: sharedItem.category || 'Developer Tools',
+          language: sharedItem.language || 'Multi-language',
+          stars: sharedItem.stars || 0,
+          defaultBranch: sharedItem.defaultBranch || 'main',
+          collectionId: targetCollectionId,
+          note: sharedItem.note,
+          tags: sharedItem.tags,
+          savedAt: nowIso,
+        });
+      }
+
+      if (newItems.length > 0) {
+        setLibrary((prev) => [...newItems, ...prev]);
+        if (canSyncCloud && user) {
+          void upsertSavedRepositoriesBatch(user, newItems).catch((err) => {
+            setSyncStatus('error');
+            setSyncError(err instanceof Error ? err.message : 'Failed to sync imported repositories.');
+          });
+        }
+      }
+
+      return {
+        collectionName: targetCollection.name,
+        addedCount: newItems.length,
+      };
+    },
+    [collections, library, canSyncCloud, user]
+  );
+
   const handleJumpToSection = (sectionId: string) => {
-    const needsStoreReturn = Boolean(selectedRepo);
+    const needsStoreReturn = Boolean(selectedRepo || activeShareRoute);
     const needsSearchClear =
       (sectionId === 'trending' || sectionId === 'hubs') && searchModeActive;
 
     if (needsStoreReturn) {
       setSelectedRepo(null);
+      setActiveShareRoute(null);
+      clearShareUrlParams();
     }
     if (needsSearchClear) {
       clearSearch();
@@ -1162,13 +1743,27 @@ export default function App() {
   const spotlightApp = CURATED_APPS[0];
 
   return (
+    <StoreQuickActionsProvider
+      collections={collections}
+      savedSet={savedSet}
+      savedCollectionByRepo={savedCollectionByRepo}
+      comparedSet={comparedSet}
+      compareCount={compareList.length}
+      onSaveToCollection={handleSaveToCollection}
+      onCreateCollectionAndAdd={handleCreateCollectionAndAdd}
+      onRemoveFromLibrary={(app) => handleRemoveLibraryItem(`${app.owner}/${app.repo}`)}
+      onToggleCompare={handleToggleCompare}
+      onOpenInCompare={handleOpenInCompare}
+    >
     <div className="min-h-screen flex flex-col bg-[#F8F9FB] dark:bg-[#0B0E14] text-[#111318] dark:text-slate-100 transition-colors">
       <Header
         libraryCount={library.length}
         isSignedIn={Boolean(user)}
-        activeView={selectedRepo ? 'detail' : 'store'}
+        activeView={selectedRepo || activeShareRoute ? 'detail' : 'store'}
         onGoHome={() => {
           setSelectedRepo(null);
+          setActiveShareRoute(null);
+          clearShareUrlParams();
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
         onJumpToSection={handleJumpToSection}
@@ -1199,6 +1794,15 @@ export default function App() {
             onToggleCompare={handleToggleCompare}
             onOpenCompare={() => setCompareModalOpen(true)}
             onReleaseSnapshot={recordRepoVisit}
+          />
+        ) : activeShareRoute ? (
+          <SharedLibraryView
+            route={activeShareRoute}
+            savedSet={savedSet}
+            onBack={handleCloseSharedRoute}
+            onInspectRepo={(owner, repo, initialApp) => openRepository(owner, repo, initialApp)}
+            onToggleSave={handleToggleSave}
+            onImportCollection={handleImportSharedCollection}
           />
         ) : (
           <>
@@ -1705,6 +2309,9 @@ export default function App() {
         items={library}
         collections={collections}
         connectedOrganizations={connectedOrgs}
+        starsSyncConfig={starsSyncConfig}
+        starsSyncing={starsSyncing}
+        starsSyncError={starsSyncError}
         user={user}
         githubUsername={githubUsername}
         syncStatus={syncStatus}
@@ -1729,6 +2336,10 @@ export default function App() {
         onConnectOrganization={handleConnectOrganization}
         onSyncOrganization={handleSyncOrganization}
         onDisconnectOrganization={handleDisconnectOrganization}
+        onEnableAutoImportStars={handleEnableAutoImportStars}
+        onDisableAutoImportStars={handleDisableAutoImportStars}
+        onSyncGitHubStars={handleSyncGitHubStars}
+        onPreviewSharedRoute={handlePreviewSharedRoute}
       />
 
       {/* Open Any Repo Modal */}
@@ -1767,5 +2378,6 @@ export default function App() {
         onInspect={(owner, repo, initialApp) => openRepository(owner, repo, initialApp)}
       />
     </div>
+    </StoreQuickActionsProvider>
   );
 }

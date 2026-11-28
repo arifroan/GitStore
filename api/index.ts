@@ -2,6 +2,23 @@ import 'dotenv/config';
 import express from 'express';
 import type { Request, Response } from 'express';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import {
+  extractStackHighlights,
+  MAX_MANIFEST_BYTES,
+  parsePackageJsonManifest,
+  parseRequirementsTxtManifest,
+} from '../src/lib/dependencyParser';
+import type {
+  AnalyticsContributorVelocityItem,
+  AnalyticsDayBucket,
+  AnalyticsTopicItem,
+  AnalyticsWeeklyCommitPoint,
+  GitHubRepoAnalyticsResponse,
+  GitHubRepoDependenciesResponse,
+  GitHubRepoTreeEntry,
+  GitHubRepoTreeResponse,
+  ParsedDependencyManifest,
+} from '../src/types/store';
 
 const GITHUB_API_ORIGIN = 'https://api.github.com';
 const GITHUB_WEB_ORIGIN = 'https://github.com';
@@ -749,6 +766,142 @@ apiRouter.get('/github/org/:org/repos', async (req: Request, res: Response) => {
   res.json(payload);
 });
 
+const USER_STARS_CACHE_TTL_MS = 10 * 60 * 1000;
+
+apiRouter.get('/github/user/:username/starred', async (req: Request, res: Response) => {
+  const rawUsername = String(req.params.username ?? '').trim().replace(/^@+/, '');
+  if (!rawUsername || !GITHUB_ORG_LOGIN_REGEX.test(rawUsername)) {
+    res.status(400).json({
+      error: 'Invalid GitHub username. Use letters, numbers, and hyphens only.',
+    });
+    return;
+  }
+
+  const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+  const rawLimit = Number.parseInt(String(req.query.limit ?? '100'), 10);
+  const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 100) : 100;
+
+  const cacheKey = `user-starred::${rawUsername.toLowerCase()}::l=${limit}`;
+  if (!forceRefresh) {
+    const cached = getCached(cacheKey);
+    if (cached) {
+      res.status(cached.status).json(cached.data);
+      return;
+    }
+  }
+
+  const encodedUser = encodeURIComponent(rawUsername);
+  const [userRes, starredRes] = await Promise.all([
+    fetchGitHubJson(`/users/${encodedUser}`),
+    fetchGitHubJson(
+      `/users/${encodedUser}/starred?sort=created&direction=desc&per_page=100&page=1`
+    ),
+  ]);
+
+  if (userRes.status === 404) {
+    res.status(404).json({
+      error: `GitHub user "@${rawUsername}" was not found. Double-check the username and try again.`,
+    });
+    return;
+  }
+
+  if (userRes.status !== 200 || !userRes.data || typeof userRes.data !== 'object') {
+    const message =
+      userRes.status === 403
+        ? 'GitHub API rate limit reached while looking up this user. Try again shortly.'
+        : 'Unable to load this GitHub user profile right now.';
+    res.status(userRes.status).json({ error: message });
+    return;
+  }
+
+  if (starredRes.status !== 200 || !Array.isArray(starredRes.data)) {
+    const message =
+      starredRes.status === 403
+        ? 'GitHub API rate limit reached while loading starred repositories. Try again shortly.'
+        : 'Unable to fetch starred repositories for this GitHub user right now.';
+    res.status(starredRes.status).json({ error: message });
+    return;
+  }
+
+  const userObj = userRes.data as RawGitHubOrg;
+  const login =
+    typeof userObj.login === 'string' && userObj.login.trim()
+      ? userObj.login.trim()
+      : rawUsername;
+  const displayName =
+    typeof userObj.name === 'string' && userObj.name.trim() ? userObj.name.trim() : login;
+
+  const mapped = (starredRes.data as RawGitHubOrgRepo[])
+    .filter((item) => {
+      if (!item || typeof item !== 'object') return false;
+      const repoName = typeof item.name === 'string' ? item.name.trim() : '';
+      const repoOwner = typeof item.owner?.login === 'string' ? item.owner.login.trim() : '';
+      return repoName.length > 0 && repoOwner.length > 0;
+    })
+    .map((item) => {
+      const repoName = String(item.name ?? '').trim();
+      const repoOwner = String(item.owner?.login ?? '').trim();
+      const fullName =
+        typeof item.full_name === 'string' && item.full_name.includes('/')
+          ? item.full_name.trim()
+          : `${repoOwner}/${repoName}`;
+      return {
+        fullName,
+        owner: repoOwner,
+        repo: repoName,
+        name: repoName,
+        description:
+          typeof item.description === 'string' ? item.description.trim().slice(0, 500) : '',
+        language:
+          typeof item.language === 'string' && item.language.trim()
+            ? item.language.trim().slice(0, 60)
+            : 'Multi-language',
+        stars: Math.max(0, Number(item.stargazers_count ?? 0)),
+        forks: Math.max(0, Number(item.forks_count ?? 0)),
+        defaultBranch:
+          typeof item.default_branch === 'string' && item.default_branch.trim()
+            ? item.default_branch.trim().slice(0, 100)
+            : 'main',
+        archived: item.archived === true,
+        updatedAt:
+          typeof item.pushed_at === 'string' && item.pushed_at
+            ? item.pushed_at
+            : typeof item.updated_at === 'string' && item.updated_at
+              ? item.updated_at
+              : new Date().toISOString(),
+        htmlUrl:
+          typeof item.html_url === 'string' && item.html_url.startsWith('https://github.com/')
+            ? item.html_url
+            : `https://github.com/${encodeURIComponent(repoOwner)}/${encodeURIComponent(repoName)}`,
+      };
+    });
+
+  const limitedRepos = mapped.slice(0, limit);
+  const truncated = starredRes.data.length >= 100 || mapped.length > limitedRepos.length;
+
+  const payload = {
+    user: {
+      login,
+      name: displayName.slice(0, 100),
+      avatarUrl:
+        typeof userObj.avatar_url === 'string' && userObj.avatar_url.startsWith('https://')
+          ? userObj.avatar_url.slice(0, 500)
+          : null,
+      htmlUrl:
+        typeof userObj.html_url === 'string' && userObj.html_url.startsWith('https://github.com/')
+          ? userObj.html_url
+          : `https://github.com/${encodeURIComponent(login)}`,
+    },
+    repos: limitedRepos,
+    totalReturned: limitedRepos.length,
+    truncated,
+    fetchedAt: new Date().toISOString(),
+  };
+
+  setCached(cacheKey, 200, payload, null, USER_STARS_CACHE_TTL_MS);
+  res.json(payload);
+});
+
 apiRouter.get('/github/repo/:owner/:repo/releases', async (req: Request, res: Response) => {
   const { owner, repo } = req.params;
   if (!isValidSegment(owner) || !isValidSegment(repo)) {
@@ -931,11 +1084,14 @@ apiRouter.get('/github/repo/:owner/:repo/readme', async (req: Request, res: Resp
     return;
   }
 
+  const forceRefresh = req.query.refresh === '1';
   const cacheKey = `readme:${owner.toLowerCase()}/${repo.toLowerCase()}`;
-  const cached = getCached(cacheKey);
-  if (cached) {
-    res.status(cached.status).json(cached.data);
-    return;
+  if (!forceRefresh) {
+    const cached = getCached(cacheKey);
+    if (cached) {
+      res.status(cached.status).json(cached.data);
+      return;
+    }
   }
 
   const result = await fetchGitHubJson(
@@ -953,7 +1109,13 @@ apiRouter.get('/github/repo/:owner/:repo/readme', async (req: Request, res: Resp
 
     let markdown = '';
     if (payload.content && payload.encoding === 'base64') {
-      markdown = Buffer.from(payload.content.replace(/\n/g, ''), 'base64').toString('utf-8');
+      const cleanedB64 = payload.content.replace(/\n/g, '');
+      if (Buffer.byteLength(cleanedB64, 'utf-8') <= Math.ceil((MAX_README_BYTES * 4) / 3) + 16) {
+        markdown = Buffer.from(cleanedB64, 'base64').toString('utf-8');
+        if (Buffer.byteLength(markdown, 'utf-8') > MAX_README_BYTES) {
+          markdown = markdown.slice(0, MAX_README_BYTES);
+        }
+      }
     }
 
     if (markdown) {
@@ -991,6 +1153,197 @@ apiRouter.get('/github/repo/:owner/:repo/readme', async (req: Request, res: Resp
   );
 });
 
+const DEPS_CACHE_TTL_MS = 15 * 60 * 1000;
+const SAFE_BRANCH_REF_REGEX = /^[A-Za-z0-9._/-]{1,100}$/;
+
+function sanitizeBranchRef(raw: unknown): string {
+  if (typeof raw !== 'string') return 'HEAD';
+  const trimmed = raw.trim();
+  if (
+    !trimmed ||
+    !SAFE_BRANCH_REF_REGEX.test(trimmed) ||
+    trimmed.includes('..') ||
+    trimmed.startsWith('/') ||
+    trimmed.endsWith('/')
+  ) {
+    return 'HEAD';
+  }
+  return trimmed;
+}
+
+async function fetchRawManifestCandidate(
+  owner: string,
+  repo: string,
+  branch: string,
+  fileName: 'package.json' | 'requirements.txt'
+): Promise<{ status: number; text?: string; htmlUrl?: string }> {
+  const safeOwner = encodeURIComponent(owner);
+  const safeRepo = encodeURIComponent(repo);
+  const encodedBranch = branch.split('/').map(encodeURIComponent).join('/');
+  const encodedFile = encodeURIComponent(fileName);
+  const rawUrl = `https://raw.githubusercontent.com/${safeOwner}/${safeRepo}/${encodedBranch}/${encodedFile}`;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
+  try {
+    const response = await fetch(rawUrl, {
+      headers: {
+        'User-Agent': 'GitStore-App',
+        Accept: 'text/plain, application/json;q=0.9, */*;q=0.5',
+      },
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      return { status: response.status };
+    }
+    const contentLengthHeader = response.headers.get('content-length');
+    if (contentLengthHeader) {
+      const declaredBytes = Number.parseInt(contentLengthHeader, 10);
+      if (Number.isFinite(declaredBytes) && declaredBytes > MAX_MANIFEST_BYTES) {
+        return { status: 413 };
+      }
+    }
+    const text = await response.text();
+    if (Buffer.byteLength(text, 'utf8') > MAX_MANIFEST_BYTES) {
+      return { status: 413 };
+    }
+    return {
+      status: 200,
+      text,
+      htmlUrl: `${GITHUB_WEB_ORIGIN}/${safeOwner}/${safeRepo}/blob/${encodedBranch}/${encodedFile}`,
+    };
+  } catch {
+    return { status: 0 };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function fetchRepoManifestText(
+  owner: string,
+  repo: string,
+  branch: string,
+  fileName: 'package.json' | 'requirements.txt'
+): Promise<{ text: string; htmlUrl: string } | null> {
+  const firstTry = await fetchRawManifestCandidate(owner, repo, branch, fileName);
+  if (firstTry.status === 200 && typeof firstTry.text === 'string' && firstTry.htmlUrl) {
+    return { text: firstTry.text, htmlUrl: firstTry.htmlUrl };
+  }
+  if (firstTry.status === 413) {
+    return null;
+  }
+
+  // If a caller passed a stale default branch (e.g., "main" on a "master" repo), retry HEAD once.
+  if (firstTry.status === 404 && branch !== 'HEAD') {
+    const headTry = await fetchRawManifestCandidate(owner, repo, 'HEAD', fileName);
+    if (headTry.status === 200 && typeof headTry.text === 'string' && headTry.htmlUrl) {
+      return { text: headTry.text, htmlUrl: headTry.htmlUrl };
+    }
+    if (headTry.status === 404 || headTry.status === 413) {
+      return null;
+    }
+  } else if (firstTry.status === 404) {
+    return null;
+  }
+
+  // Fallback to GitHub Contents API only if raw.githubusercontent.com encountered a transient error
+  const safeOwner = encodeURIComponent(owner);
+  const safeRepo = encodeURIComponent(repo);
+  const encodedFile = encodeURIComponent(fileName);
+  const restResult = await fetchGitHubJson(
+    `/repos/${safeOwner}/${safeRepo}/contents/${encodedFile}`
+  );
+  if (restResult.status === 200 && restResult.data && typeof restResult.data === 'object') {
+    const payload = restResult.data as {
+      content?: string;
+      encoding?: string;
+      size?: number;
+      html_url?: string;
+    };
+    if (
+      typeof payload.size === 'number' &&
+      payload.size <= MAX_MANIFEST_BYTES &&
+      payload.encoding === 'base64' &&
+      typeof payload.content === 'string'
+    ) {
+      const text = Buffer.from(payload.content.replace(/\n/g, ''), 'base64').toString('utf8');
+      if (Buffer.byteLength(text, 'utf8') <= MAX_MANIFEST_BYTES) {
+        return {
+          text,
+          htmlUrl:
+            payload.html_url ||
+            `${GITHUB_WEB_ORIGIN}/${safeOwner}/${safeRepo}/blob/HEAD/${encodedFile}`,
+        };
+      }
+    }
+  }
+
+  return null;
+}
+
+apiRouter.get('/github/repo/:owner/:repo/dependencies', async (req: Request, res: Response) => {
+  const { owner, repo } = req.params;
+  if (!isValidSegment(owner) || !isValidSegment(repo)) {
+    res.status(400).json({ error: 'Invalid repository owner or name.' });
+    return;
+  }
+
+  const branch = sanitizeBranchRef(req.query.branch);
+  const forceRefresh = req.query.refresh === '1';
+  const cacheKey = `deps:${owner.toLowerCase()}/${repo.toLowerCase()}:${branch}`;
+
+  if (!forceRefresh) {
+    const cached = getCached(cacheKey);
+    if (cached) {
+      res.status(cached.status).json(cached.data);
+      return;
+    }
+  }
+
+  try {
+    const [pkgRaw, reqRaw] = await Promise.all([
+      fetchRepoManifestText(owner, repo, branch, 'package.json'),
+      fetchRepoManifestText(owner, repo, branch, 'requirements.txt'),
+    ]);
+
+    const manifests: ParsedDependencyManifest[] = [];
+
+    if (pkgRaw) {
+      const parsedPkg = parsePackageJsonManifest(pkgRaw.text, {
+        path: 'package.json',
+        htmlUrl: pkgRaw.htmlUrl,
+      });
+      if (parsedPkg) {
+        manifests.push(parsedPkg);
+      }
+    }
+
+    if (reqRaw) {
+      const parsedReq = parseRequirementsTxtManifest(reqRaw.text, {
+        path: 'requirements.txt',
+        htmlUrl: reqRaw.htmlUrl,
+      });
+      if (parsedReq) {
+        manifests.push(parsedReq);
+      }
+    }
+
+    const payload: GitHubRepoDependenciesResponse = {
+      owner,
+      repo,
+      branch,
+      manifests,
+      stackHighlights: extractStackHighlights(manifests),
+      fetchedAt: new Date().toISOString(),
+    };
+
+    setCached(cacheKey, 200, payload, null, DEPS_CACHE_TTL_MS);
+    res.json(payload);
+  } catch {
+    res.status(502).json({ error: 'Unable to inspect repository dependency manifests right now.' });
+  }
+});
+
 apiRouter.get('/github/repo/:owner/:repo/languages', async (req: Request, res: Response) => {
   const { owner, repo } = req.params;
   if (!isValidSegment(owner) || !isValidSegment(repo)) {
@@ -1001,6 +1354,355 @@ apiRouter.get('/github/repo/:owner/:repo/languages', async (req: Request, res: R
     `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/languages`
   );
   res.status(result.status).json(result.data);
+});
+
+const ANALYTICS_CACHE_TTL_MS = 15 * 60 * 1000;
+const DAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+function formatAnalyticsWeekLabel(isoDate: string): string {
+  const d = new Date(isoDate);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    timeZone: 'UTC',
+  });
+}
+
+function getUtcWeekStartMs(timestampMs: number): number {
+  const d = new Date(timestampMs);
+  const utcDay = d.getUTCDay();
+  const midnight = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+  return midnight - utcDay * 24 * 60 * 60 * 1000;
+}
+
+apiRouter.get('/github/repo/:owner/:repo/analytics', async (req: Request, res: Response) => {
+  const { owner, repo } = req.params;
+  if (!isValidSegment(owner) || !isValidSegment(repo)) {
+    res.status(400).json({ error: 'Invalid repository owner or name.' });
+    return;
+  }
+
+  const forceRefresh = req.query.refresh === '1';
+  const cacheKey = `analytics:${owner.toLowerCase()}/${repo.toLowerCase()}`;
+  if (!forceRefresh) {
+    const cached = getCached(cacheKey);
+    if (cached) {
+      res.status(cached.status).json(cached.data);
+      return;
+    }
+  }
+
+  const safeOwner = encodeURIComponent(owner);
+  const safeRepo = encodeURIComponent(repo);
+
+  try {
+    const [repoRes, commitsRes, statsRes, contributorsRes] = await Promise.all([
+      fetchGitHubJson(`/repos/${safeOwner}/${safeRepo}`),
+      fetchGitHubJson(`/repos/${safeOwner}/${safeRepo}/commits?per_page=100`),
+      fetchGitHubJson(`/repos/${safeOwner}/${safeRepo}/stats/commit_activity`),
+      fetchGitHubJson(`/repos/${safeOwner}/${safeRepo}/contributors?per_page=12`),
+    ]);
+
+    if (repoRes.status === 404 && commitsRes.status === 404) {
+      res.status(404).json({ error: 'Repository not found on GitHub.' });
+      return;
+    }
+
+    const anySucceeded =
+      repoRes.status === 200 ||
+      commitsRes.status === 200 ||
+      statsRes.status === 200 ||
+      contributorsRes.status === 200;
+
+    if (!anySucceeded) {
+      const rateLimited = [repoRes, commitsRes, statsRes, contributorsRes].some(
+        (r) => r.status === 403 || r.status === 429
+      );
+      res.status(rateLimited ? 429 : 502).json({
+        error: rateLimited
+          ? 'GitHub API rate limit reached. Please retry in a moment.'
+          : 'Unable to load repository analytics from GitHub right now.',
+      });
+      return;
+    }
+
+    const commitsRaw =
+      commitsRes.status === 200 && Array.isArray(commitsRes.data)
+        ? (commitsRes.data as Array<{
+            author?: { login?: string; avatar_url?: string; html_url?: string } | null;
+            commit?: {
+              author?: { name?: string; date?: string } | null;
+              committer?: { date?: string } | null;
+            } | null;
+          }>)
+        : [];
+
+    const statsRaw =
+      statsRes.status === 200 && Array.isArray(statsRes.data) && statsRes.data.length > 0
+        ? (statsRes.data as Array<{ week?: number; total?: number; days?: number[] }>)
+        : [];
+
+    const contributorsRaw =
+      contributorsRes.status === 200 && Array.isArray(contributorsRes.data)
+        ? (contributorsRes.data as Array<{
+            login?: string;
+            avatar_url?: string;
+            html_url?: string;
+            contributions?: number;
+          }>)
+        : [];
+
+    const repoPayload =
+      repoRes.status === 200 && repoRes.data && typeof repoRes.data === 'object'
+        ? (repoRes.data as { topics?: unknown; language?: string | null })
+        : null;
+
+    // 1. Build weekly commit frequency & day-of-week distribution
+    let commitSource: 'stats' | 'recent-commits' = 'recent-commits';
+    let weeklyCommits: AnalyticsWeeklyCommitPoint[] = [];
+    const dayCounts = [0, 0, 0, 0, 0, 0, 0];
+    const nowMs = Date.now();
+    const thirtyDaysAgoMs = nowMs - 30 * 24 * 60 * 60 * 1000;
+
+    if (statsRaw.length >= 4) {
+      commitSource = 'stats';
+      weeklyCommits = statsRaw.slice(-52).map((entry) => {
+        const weekMs = (entry.week ?? 0) * 1000;
+        const iso = new Date(weekMs).toISOString().slice(0, 10);
+        const days = Array.isArray(entry.days) ? entry.days : [];
+        for (let dIdx = 0; dIdx < 7; dIdx += 1) {
+          dayCounts[dIdx] += typeof days[dIdx] === 'number' ? days[dIdx] : 0;
+        }
+        return {
+          weekStart: iso,
+          label: formatAnalyticsWeekLabel(iso),
+          commits: typeof entry.total === 'number' ? entry.total : 0,
+        };
+      });
+    } else {
+      // Synthesize 12-week cadence from the recent 100 commits
+      const currentWeekStart = getUtcWeekStartMs(nowMs);
+      const weekBuckets = new Map<number, number>();
+      for (let i = 11; i >= 0; i -= 1) {
+        weekBuckets.set(currentWeekStart - i * 7 * 24 * 60 * 60 * 1000, 0);
+      }
+      for (const c of commitsRaw) {
+        const dateStr = c.commit?.author?.date || c.commit?.committer?.date;
+        if (!dateStr) continue;
+        const ts = Date.parse(dateStr);
+        if (!Number.isFinite(ts)) continue;
+        const dayIdx = new Date(ts).getUTCDay();
+        dayCounts[dayIdx] += 1;
+        const bucket = getUtcWeekStartMs(ts);
+        if (weekBuckets.has(bucket)) {
+          weekBuckets.set(bucket, (weekBuckets.get(bucket) ?? 0) + 1);
+        }
+      }
+      weeklyCommits = Array.from(weekBuckets.entries())
+        .sort((a, b) => a[0] - b[0])
+        .map(([ms, commits]) => {
+          const iso = new Date(ms).toISOString().slice(0, 10);
+          return {
+            weekStart: iso,
+            label: formatAnalyticsWeekLabel(iso),
+            commits,
+          };
+        });
+    }
+
+    // Recent 30-day commit count (prefer stats last 4 weeks if stats > recent 100 cap, else exact 30d count)
+    let exactRecent30d = 0;
+    const recentAuthorCounts = new Map<
+      string,
+      { login: string; avatarUrl: string; htmlUrl: string; commits: number }
+    >();
+
+    for (const c of commitsRaw) {
+      const dateStr = c.commit?.author?.date || c.commit?.committer?.date;
+      if (dateStr) {
+        const ts = Date.parse(dateStr);
+        if (Number.isFinite(ts) && ts >= thirtyDaysAgoMs) {
+          exactRecent30d += 1;
+        }
+      }
+      const login = c.author?.login || c.commit?.author?.name || '';
+      if (!login) continue;
+      const key = login.toLowerCase();
+      const existing = recentAuthorCounts.get(key);
+      if (existing) {
+        existing.commits += 1;
+      } else {
+        recentAuthorCounts.set(key, {
+          login,
+          avatarUrl: c.author?.avatar_url || '',
+          htmlUrl:
+            c.author?.html_url ||
+            (c.author?.login
+              ? `${GITHUB_WEB_ORIGIN}/${encodeURIComponent(c.author.login)}`
+              : `${GITHUB_WEB_ORIGIN}/${safeOwner}/${safeRepo}/commits`),
+          commits: 1,
+        });
+      }
+    }
+
+    const last4WeeksTotal = weeklyCommits
+      .slice(-4)
+      .reduce((sum, w) => sum + w.commits, 0);
+    const prev4WeeksTotal = weeklyCommits
+      .slice(-8, -4)
+      .reduce((sum, w) => sum + w.commits, 0);
+
+    const commitsLast30d =
+      commitSource === 'stats' ? Math.max(last4WeeksTotal, exactRecent30d) : exactRecent30d;
+
+    const recent12Weeks = weeklyCommits.slice(-12);
+    const commitsPerWeekAvg =
+      recent12Weeks.length > 0
+        ? Math.round(
+            (recent12Weeks.reduce((sum, w) => sum + w.commits, 0) / recent12Weeks.length) * 10
+          ) / 10
+        : 0;
+    const peakWeekCommits = recent12Weeks.reduce((max, w) => Math.max(max, w.commits), 0);
+
+    let commitTrendPct: number | null = null;
+    if (prev4WeeksTotal >= 2) {
+      commitTrendPct = Math.round(((last4WeeksTotal - prev4WeeksTotal) / prev4WeeksTotal) * 100);
+    } else if (prev4WeeksTotal === 0 && last4WeeksTotal > 0) {
+      commitTrendPct = 100;
+    }
+
+    // 2. Contributor velocity & concentration
+    const recentCommitWindowCount = commitsRaw.length;
+    const recentActiveContributors = recentAuthorCounts.size;
+    const commitsPerActiveContributor =
+      recentActiveContributors > 0
+        ? Math.round((recentCommitWindowCount / recentActiveContributors) * 10) / 10
+        : 0;
+
+    let topRecentAuthorCommits = 0;
+    for (const item of recentAuthorCounts.values()) {
+      if (item.commits > topRecentAuthorCommits) {
+        topRecentAuthorCommits = item.commits;
+      }
+    }
+    const topContributorSharePct =
+      recentCommitWindowCount > 0
+        ? Math.round((topRecentAuthorCommits / recentCommitWindowCount) * 100)
+        : 0;
+
+    const concentrationLabel: GitHubRepoAnalyticsResponse['concentrationLabel'] =
+      recentCommitWindowCount === 0
+        ? 'No recent data'
+        : topContributorSharePct >= 75
+          ? 'Single-maintainer'
+          : topContributorSharePct >= 45
+            ? 'Core-led'
+            : 'Balanced';
+
+    const totalTopContributions = contributorsRaw.reduce(
+      (sum, c) => sum + (typeof c.contributions === 'number' ? c.contributions : 0),
+      0
+    );
+
+    let topContributors: AnalyticsContributorVelocityItem[] = [];
+    if (contributorsRaw.length > 0) {
+      topContributors = contributorsRaw
+        .filter((c) => typeof c.login === 'string' && c.login.length > 0)
+        .slice(0, 8)
+        .map((c) => {
+          const login = c.login!;
+          const recent = recentAuthorCounts.get(login.toLowerCase())?.commits ?? 0;
+          const total = typeof c.contributions === 'number' ? c.contributions : 0;
+          const sharePct =
+            totalTopContributions > 0 ? Math.round((total / totalTopContributions) * 100) : 0;
+          return {
+            login,
+            avatarUrl: c.avatar_url || '',
+            htmlUrl: c.html_url || `${GITHUB_WEB_ORIGIN}/${encodeURIComponent(login)}`,
+            totalContributions: total,
+            recentCommits: recent,
+            sharePct,
+          };
+        });
+    } else if (recentAuthorCounts.size > 0) {
+      topContributors = Array.from(recentAuthorCounts.values())
+        .sort((a, b) => b.commits - a.commits)
+        .slice(0, 8)
+        .map((a) => ({
+          login: a.login,
+          avatarUrl: a.avatarUrl,
+          htmlUrl: a.htmlUrl,
+          totalContributions: a.commits,
+          recentCommits: a.commits,
+          sharePct:
+            recentCommitWindowCount > 0
+              ? Math.round((a.commits / recentCommitWindowCount) * 100)
+              : 0,
+        }));
+    }
+
+    // 3. Topic cloud with deterministic weights
+    const rawTopics = Array.isArray(repoPayload?.topics)
+      ? (repoPayload.topics as unknown[]).filter(
+          (t): t is string => typeof t === 'string' && t.trim().length > 0
+        )
+      : [];
+
+    const topics: AnalyticsTopicItem[] = rawTopics.slice(0, 24).map((rawTopic, idx) => {
+      const clean = rawTopic.trim().toLowerCase();
+      // Deterministic prominence weight (5 down to 1) based on author topic order
+      const weight = idx < 2 ? 5 : idx < 5 ? 4 : idx < 10 ? 3 : idx < 16 ? 2 : 1;
+      return {
+        name: clean,
+        weight,
+        url: `${GITHUB_WEB_ORIGIN}/topics/${encodeURIComponent(clean)}`,
+      };
+    });
+
+    // 4. Activity level classification (factual thresholds)
+    const activityLevel: GitHubRepoAnalyticsResponse['activityLevel'] =
+      commitsLast30d >= 25 || (commitsLast30d >= 12 && recentActiveContributors >= 4)
+        ? 'High Velocity'
+        : commitsLast30d >= 5 || commitsPerWeekAvg >= 1.5
+          ? 'Steady Activity'
+          : commitsLast30d >= 1 || commitsPerWeekAvg >= 0.3
+            ? 'Occasional Updates'
+            : 'Low Recent Activity';
+
+    const dayOfWeek: AnalyticsDayBucket[] = DAY_LABELS.map((day, idx) => ({
+      day,
+      commits: dayCounts[idx],
+    }));
+
+    const payload: GitHubRepoAnalyticsResponse = {
+      owner,
+      repo,
+      fetchedAt: new Date().toISOString(),
+      activityLevel,
+      commitSource,
+      commitsLast30d,
+      commitsPerWeekAvg,
+      peakWeekCommits,
+      commitTrendPct,
+      weeklyCommits,
+      dayOfWeek,
+      recentCommitWindowCount,
+      recentActiveContributors,
+      commitsPerActiveContributor,
+      topContributorSharePct,
+      concentrationLabel,
+      topContributors,
+      topics,
+    };
+
+    const cacheTtlMs =
+      commitSource === 'stats' ? ANALYTICS_CACHE_TTL_MS : 2 * 60 * 1000;
+    setCached(cacheKey, 200, payload, null, cacheTtlMs);
+    res.json(payload);
+  } catch {
+    res.status(502).json({ error: 'Unable to load repository analytics right now.' });
+  }
 });
 
 const CONTRIBUTORS_CACHE_TTL_MS = 15 * 60 * 1000;
@@ -2500,13 +3202,214 @@ apiRouter.get('/github/repo/:owner/:repo/contents', async (req: Request, res: Re
     return;
   }
 
-  const endpoint = safePath
-    ? `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${safePath}`
-    : `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents`;
+  const branch = sanitizeBranchRef(req.query.branch);
+  const refQuery = branch && branch !== 'HEAD' ? `?ref=${encodeURIComponent(branch)}` : '';
 
-  const result = await fetchGitHubJson(endpoint);
+  const endpoint = safePath
+    ? `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${safePath}${refQuery}`
+    : `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents${refQuery}`;
+
+  let result = await fetchGitHubJson(endpoint);
+  // If a stale branch ref returned 404, retry default branch without ref param
+  if (result.status === 404 && refQuery) {
+    const fallbackEndpoint = safePath
+      ? `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${safePath}`
+      : `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents`;
+    result = await fetchGitHubJson(fallbackEndpoint);
+  }
   res.status(result.status).json(result.data);
 });
+
+const TREE_CACHE_TTL_MS = 15 * 60 * 1000;
+const MAX_TREE_ENTRIES = 4000;
+
+apiRouter.get('/github/repo/:owner/:repo/tree', async (req: Request, res: Response) => {
+  const { owner, repo } = req.params;
+  if (!isValidSegment(owner) || !isValidSegment(repo)) {
+    res.status(400).json({ error: 'Invalid repository owner or name.' });
+    return;
+  }
+
+  const branch = sanitizeBranchRef(req.query.branch);
+  const forceRefresh = req.query.refresh === '1';
+  const cacheKey = `tree:${owner.toLowerCase()}/${repo.toLowerCase()}:${branch}`;
+  if (!forceRefresh) {
+    const cached = getCached(cacheKey);
+    if (cached) {
+      res.status(cached.status).json(cached.data);
+      return;
+    }
+  }
+
+  const safeOwner = encodeURIComponent(owner);
+  const safeRepo = encodeURIComponent(repo);
+  const encodedBranch = branch.split('/').map(encodeURIComponent).join('/');
+
+  let result = await fetchGitHubJson(
+    `/repos/${safeOwner}/${safeRepo}/git/trees/${encodedBranch}?recursive=1`
+  );
+  if (result.status === 404 && branch !== 'HEAD') {
+    result = await fetchGitHubJson(`/repos/${safeOwner}/${safeRepo}/git/trees/HEAD?recursive=1`);
+  }
+
+  if (result.status !== 200 || !result.data || typeof result.data !== 'object') {
+    res.status(result.status >= 400 ? result.status : 502).json(
+      result.data && typeof result.data === 'object'
+        ? result.data
+        : { error: 'Unable to load repository file index right now.' }
+    );
+    return;
+  }
+
+  const payload = result.data as {
+    truncated?: boolean;
+    tree?: Array<{ path?: string; type?: string; size?: number }>;
+  };
+
+  const rawTree = Array.isArray(payload.tree) ? payload.tree : [];
+  const entries: GitHubRepoTreeEntry[] = [];
+  for (const item of rawTree) {
+    if (!item.path || (item.type !== 'blob' && item.type !== 'tree')) continue;
+    const segments = item.path.split('/');
+    entries.push({
+      path: item.path,
+      name: segments[segments.length - 1] || item.path,
+      type: item.type === 'tree' ? 'dir' : 'file',
+      size: typeof item.size === 'number' ? item.size : 0,
+    });
+    if (entries.length >= MAX_TREE_ENTRIES) break;
+  }
+
+  const responseBody: GitHubRepoTreeResponse = {
+    owner,
+    repo,
+    branch,
+    truncated: Boolean(payload.truncated) || rawTree.length > MAX_TREE_ENTRIES,
+    totalCount: rawTree.length,
+    entries,
+  };
+
+  setCached(cacheKey, 200, responseBody, null, TREE_CACHE_TTL_MS);
+  res.json(responseBody);
+});
+
+async function fetchRawFilePreview(
+  owner: string,
+  repo: string,
+  branch: string,
+  safePath: string,
+  rawPath: string
+): Promise<{
+  status: number;
+  payload?: {
+    name: string;
+    path: string;
+    size: number;
+    truncated: boolean;
+    binary: boolean;
+    content: string;
+    html_url: string;
+    download_url: string;
+  };
+}> {
+  const safeOwner = encodeURIComponent(owner);
+  const safeRepo = encodeURIComponent(repo);
+  const encodedBranch = branch.split('/').map(encodeURIComponent).join('/');
+  const rawUrl = `https://raw.githubusercontent.com/${safeOwner}/${safeRepo}/${encodedBranch}/${safePath}`;
+  const htmlUrl = `${GITHUB_WEB_ORIGIN}/${safeOwner}/${safeRepo}/blob/${encodedBranch}/${safePath}`;
+  const cleanPath = rawPath.trim().replace(/^\/+|\/+$/g, '');
+  const fileName = cleanPath.split('/').pop() || cleanPath;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
+  try {
+    const response = await fetch(rawUrl, {
+      headers: {
+        'User-Agent': 'GitStore-App',
+        Accept: 'text/plain, */*;q=0.5',
+      },
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      return { status: response.status };
+    }
+
+    const contentLengthHeader = response.headers.get('content-length');
+    if (contentLengthHeader) {
+      const declaredBytes = Number.parseInt(contentLengthHeader, 10);
+      if (Number.isFinite(declaredBytes) && declaredBytes > MAX_FILE_PREVIEW_BYTES) {
+        return {
+          status: 200,
+          payload: {
+            name: fileName,
+            path: cleanPath,
+            size: declaredBytes,
+            truncated: true,
+            binary: false,
+            content: '',
+            html_url: htmlUrl,
+            download_url: rawUrl,
+          },
+        };
+      }
+    }
+
+    const arrayBuffer = await response.arrayBuffer();
+    const buf = Buffer.from(arrayBuffer);
+    const size = buf.byteLength;
+
+    if (size > MAX_FILE_PREVIEW_BYTES) {
+      return {
+        status: 200,
+        payload: {
+          name: fileName,
+          path: cleanPath,
+          size,
+          truncated: true,
+          binary: false,
+          content: '',
+          html_url: htmlUrl,
+          download_url: rawUrl,
+        },
+      };
+    }
+
+    const isBinary = buf.subarray(0, 1024).includes(0);
+    if (isBinary) {
+      return {
+        status: 200,
+        payload: {
+          name: fileName,
+          path: cleanPath,
+          size,
+          truncated: false,
+          binary: true,
+          content: '',
+          html_url: htmlUrl,
+          download_url: rawUrl,
+        },
+      };
+    }
+
+    return {
+      status: 200,
+      payload: {
+        name: fileName,
+        path: cleanPath,
+        size,
+        truncated: false,
+        binary: false,
+        content: buf.toString('utf-8'),
+        html_url: htmlUrl,
+        download_url: rawUrl,
+      },
+    };
+  } catch {
+    return { status: 0 };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 
 apiRouter.get('/github/repo/:owner/:repo/file', async (req: Request, res: Response) => {
   const { owner, repo } = req.params;
@@ -2522,8 +3425,35 @@ apiRouter.get('/github/repo/:owner/:repo/file', async (req: Request, res: Respon
     return;
   }
 
+  const branch = sanitizeBranchRef(req.query.branch);
+  const cacheKey = `file:${owner.toLowerCase()}/${repo.toLowerCase()}:${branch}:${safePath}`;
+  const cached = getCached(cacheKey);
+  if (cached) {
+    res.status(cached.status).json(cached.data);
+    return;
+  }
+
+  // Fast path: raw.githubusercontent.com avoids GitHub REST API rate limits
+  const rawTry = await fetchRawFilePreview(owner, repo, branch, safePath, rawPath);
+  if (rawTry.status === 200 && rawTry.payload) {
+    setCached(cacheKey, 200, rawTry.payload, null, CACHE_TTL_MS);
+    res.json(rawTry.payload);
+    return;
+  }
+
+  if (rawTry.status === 404 && branch !== 'HEAD') {
+    const headTry = await fetchRawFilePreview(owner, repo, 'HEAD', safePath, rawPath);
+    if (headTry.status === 200 && headTry.payload) {
+      setCached(cacheKey, 200, headTry.payload, null, CACHE_TTL_MS);
+      res.json(headTry.payload);
+      return;
+    }
+  }
+
+  // Fallback to GitHub Contents API
+  const refQuery = branch && branch !== 'HEAD' ? `?ref=${encodeURIComponent(branch)}` : '';
   const result = await fetchGitHubJson(
-    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${safePath}`
+    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${safePath}${refQuery}`
   );
 
   if (result.status !== 200 || !result.data || typeof result.data !== 'object') {
@@ -2549,15 +3479,18 @@ apiRouter.get('/github/repo/:owner/:repo/file', async (req: Request, res: Respon
 
   const size = fileData.size ?? 0;
   if (size > MAX_FILE_PREVIEW_BYTES) {
-    res.json({
+    const truncatedPayload = {
       name: fileData.name ?? '',
       path: fileData.path ?? rawPath,
       size,
       truncated: true,
+      binary: false,
       content: '',
       html_url: fileData.html_url ?? '',
       download_url: fileData.download_url ?? null,
-    });
+    };
+    setCached(cacheKey, 200, truncatedPayload, null, CACHE_TTL_MS);
+    res.json(truncatedPayload);
     return;
   }
 
@@ -2566,21 +3499,24 @@ apiRouter.get('/github/repo/:owner/:repo/file', async (req: Request, res: Respon
     const buf = Buffer.from(fileData.content.replace(/\n/g, ''), 'base64');
     const isBinary = buf.subarray(0, 1024).includes(0);
     if (isBinary) {
-      res.json({
+      const binaryPayload = {
         name: fileData.name ?? '',
         path: fileData.path ?? rawPath,
         size,
+        truncated: false,
         binary: true,
         content: '',
         html_url: fileData.html_url ?? '',
         download_url: fileData.download_url ?? null,
-      });
+      };
+      setCached(cacheKey, 200, binaryPayload, null, CACHE_TTL_MS);
+      res.json(binaryPayload);
       return;
     }
     decoded = buf.toString('utf-8');
   }
 
-  res.json({
+  const okPayload = {
     name: fileData.name ?? '',
     path: fileData.path ?? rawPath,
     size,
@@ -2589,7 +3525,9 @@ apiRouter.get('/github/repo/:owner/:repo/file', async (req: Request, res: Respon
     content: decoded,
     html_url: fileData.html_url ?? '',
     download_url: fileData.download_url ?? null,
-  });
+  };
+  setCached(cacheKey, 200, okPayload, null, CACHE_TTL_MS);
+  res.json(okPayload);
 });
 
 interface AiBriefRecommendation {

@@ -5,12 +5,14 @@ import {
   Check,
   Download,
   GitCompareArrows,
+  MoreHorizontal,
   Package,
   Scale,
 } from 'lucide-react';
 import type { StarSparklineSeries, StoreApp } from '../types/store';
 import { formatCompactNumber, getSourceZipUrl } from '../lib/githubApi';
 import { computeRepoHealth, type HealthTone } from '../lib/repoHealth';
+import { useStoreQuickActions } from '../context/StoreQuickActionsContext';
 import StarGrowthSparkline from './StarGrowthSparkline';
 
 export interface AppCardTrendingMeta {
@@ -132,6 +134,14 @@ export default function AppCard({
   onToggleCompare,
 }: AppCardProps) {
   const [imgError, setImgError] = useState(false);
+  const quickActions = useStoreQuickActions();
+  const isMenuOpen = quickActions?.activeMenuAppId === app.id;
+
+  const handleCardContextMenu = (event: React.MouseEvent<HTMLElement>) => {
+    if (!quickActions) return;
+    event.preventDefault();
+    quickActions.openQuickMenuAtPoint(app, event.clientX, event.clientY);
+  };
 
   const normalizedLicenseKey = app.licenseKey?.toLowerCase() ?? null;
   const isLicenseFilterable = Boolean(normalizedLicenseKey && onFilterByLicense);
@@ -149,7 +159,14 @@ export default function AppCard({
   if (variant === 'trending') {
     const fullName = `${app.owner}/${app.repo}`;
     return (
-      <article className="group flex flex-col justify-between rounded-xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#121620] p-5 transition-transform duration-150 ease-out hover:-translate-y-0.5 hover:border-slate-300 dark:hover:border-slate-700">
+      <article
+        onContextMenu={handleCardContextMenu}
+        className={`group flex flex-col justify-between rounded-xl border bg-white dark:bg-[#121620] p-5 transition-transform duration-150 ease-out hover:-translate-y-0.5 ${
+          isMenuOpen
+            ? 'border-[#1D4ED8]/50 dark:border-[#60A5FA]/50'
+            : 'border-slate-200/90 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+        }`}
+      >
         <div>
           {/* Top unboxed metadata row: Rank, Language, Star Gain */}
           <div className="flex items-center justify-between gap-3 text-xs">
@@ -265,12 +282,31 @@ export default function AppCard({
               )}
             </button>
 
+            {quickActions && (
+              <button
+                type="button"
+                data-quick-menu-trigger="true"
+                onClick={(e) => quickActions.openQuickMenuFromElement(app, e.currentTarget)}
+                aria-haspopup="menu"
+                aria-expanded={isMenuOpen}
+                aria-label={`Quick actions for ${fullName}`}
+                title="Quick actions (or right-click card)"
+                className={`inline-flex items-center justify-center w-8 h-8 rounded-lg border transition-colors cursor-pointer ${
+                  isMenuOpen
+                    ? 'border-[#1D4ED8]/40 bg-[#1D4ED8]/10 text-[#1D4ED8] dark:border-[#60A5FA]/40 dark:bg-[#3B82F6]/20 dark:text-[#60A5FA]'
+                    : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-700'
+                }`}
+              >
+                <MoreHorizontal className="w-3.5 h-3.5" />
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => onSelect(app)}
-              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-[#111318] dark:text-slate-100 bg-[#F1F3F7] dark:bg-[#1B2230] hover:bg-[#1D4ED8] dark:hover:bg-[#2563EB] hover:text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#111318] dark:text-slate-100 bg-[#F1F3F7] dark:bg-[#1B2230] hover:bg-[#1D4ED8] dark:hover:bg-[#2563EB] hover:text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <span>View Details</span>
+              <span>Details</span>
               <ArrowUpRight className="w-3.5 h-3.5" />
             </button>
           </div>
@@ -280,7 +316,14 @@ export default function AppCard({
   }
 
   return (
-    <article className="group flex flex-col bg-white dark:bg-[#121620] border border-slate-200/90 dark:border-slate-800 rounded-xl overflow-hidden transition-transform duration-150 ease-out hover:-translate-y-0.5 hover:border-slate-300 dark:hover:border-slate-700">
+    <article
+      onContextMenu={handleCardContextMenu}
+      className={`group flex flex-col bg-white dark:bg-[#121620] border rounded-xl overflow-hidden transition-transform duration-150 ease-out hover:-translate-y-0.5 ${
+        isMenuOpen
+          ? 'border-[#1D4ED8]/50 dark:border-[#60A5FA]/50'
+          : 'border-slate-200/90 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+      }`}
+    >
       {/* 4:3 visual lead */}
       <button
         type="button"
@@ -483,7 +526,7 @@ export default function AppCard({
             {formatCompactNumber(app.stars)} stars
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             {onToggleCompare && (
               <button
                 type="button"
@@ -495,13 +538,13 @@ export default function AppCard({
                     : `Select ${app.name} to compare`
                 }
                 title={isCompared ? 'Selected for comparison' : 'Compare repository'}
-                className={`inline-flex items-center justify-center w-9 h-9 rounded-lg border transition-colors cursor-pointer ${
+                className={`inline-flex items-center justify-center w-8 h-8 rounded-lg border transition-colors cursor-pointer ${
                   isCompared
                     ? 'border-[#1D4ED8]/30 bg-[#1D4ED8]/8 text-[#1D4ED8] dark:border-[#60A5FA]/40 dark:bg-[#3B82F6]/15 dark:text-[#60A5FA]'
                     : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-700'
                 }`}
               >
-                <GitCompareArrows className="w-4 h-4" />
+                <GitCompareArrows className="w-3.5 h-3.5" />
               </button>
             )}
 
@@ -509,14 +552,14 @@ export default function AppCard({
               type="button"
               onClick={() => onToggleSave(app)}
               aria-label={isSaved ? `Remove ${app.name} from library` : `Save ${app.name} to library`}
-              className={`inline-flex items-center justify-center w-9 h-9 rounded-lg border transition-colors cursor-pointer ${
+              className={`inline-flex items-center justify-center w-8 h-8 rounded-lg border transition-colors cursor-pointer ${
                 isSaved
                   ? 'border-[#1D4ED8]/30 bg-[#1D4ED8]/8 text-[#1D4ED8] dark:border-[#60A5FA]/40 dark:bg-[#3B82F6]/15 dark:text-[#60A5FA]'
                   : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-700'
               }`}
               title={isSaved ? 'Saved in Library' : 'Save to Library'}
             >
-              {isSaved ? <Check className="w-4 h-4" /> : <Bookmark className="w-4 h-4" />}
+              {isSaved ? <Check className="w-3.5 h-3.5" /> : <Bookmark className="w-3.5 h-3.5" />}
             </button>
 
             <a
@@ -524,15 +567,34 @@ export default function AppCard({
               rel="noopener noreferrer"
               aria-label={`Download ${app.name} source zip`}
               title="Download source ZIP"
-              className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-700 transition-colors"
+              className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-700 transition-colors"
             >
-              <Download className="w-4 h-4" />
+              <Download className="w-3.5 h-3.5" />
             </a>
+
+            {quickActions && (
+              <button
+                type="button"
+                data-quick-menu-trigger="true"
+                onClick={(e) => quickActions.openQuickMenuFromElement(app, e.currentTarget)}
+                aria-haspopup="menu"
+                aria-expanded={isMenuOpen}
+                aria-label={`Quick actions for ${app.name}`}
+                title="Quick actions (or right-click card)"
+                className={`inline-flex items-center justify-center w-8 h-8 rounded-lg border transition-colors cursor-pointer ${
+                  isMenuOpen
+                    ? 'border-[#1D4ED8]/40 bg-[#1D4ED8]/10 text-[#1D4ED8] dark:border-[#60A5FA]/40 dark:bg-[#3B82F6]/20 dark:text-[#60A5FA]'
+                    : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-700'
+                }`}
+              >
+                <MoreHorizontal className="w-3.5 h-3.5" />
+              </button>
+            )}
 
             <button
               type="button"
               onClick={() => onSelect(app)}
-              className="inline-flex items-center gap-1 px-3.5 py-2 text-xs font-medium text-[#111318] dark:text-slate-100 bg-[#F1F3F7] dark:bg-[#1B2230] hover:bg-[#1D4ED8] dark:hover:bg-[#2563EB] hover:text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-[#111318] dark:text-slate-100 bg-[#F1F3F7] dark:bg-[#1B2230] hover:bg-[#1D4ED8] dark:hover:bg-[#2563EB] hover:text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <span>View</span>
               <ArrowUpRight className="w-3.5 h-3.5" />

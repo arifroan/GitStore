@@ -11,11 +11,15 @@ import type {
   GitHubOrgReposResponse,
   GitHubRelease,
   GitHubReleaseAsset,
+  GitHubRepoAnalyticsResponse,
+  GitHubRepoDependenciesResponse,
   GitHubRepoResponse,
+  GitHubRepoTreeResponse,
   GitHubSimilarReposResponse,
   GitHubStarGrowthResponse,
   GitHubStarHistoryResponse,
   GitHubTrendingResponse,
+  GitHubUserStarredResponse,
   LatestReleaseSummary,
   LibraryItem,
   RepoVisitRecord,
@@ -106,6 +110,41 @@ export function parseGitHubOrgInput(input: string): string | null {
       }
       const parts = parsed.pathname.split('/').filter(Boolean);
       const candidate = parts[0] === 'orgs' ? parts[1] : parts[0];
+      if (candidate && ORG_LOGIN_PATTERN.test(candidate)) {
+        return candidate;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  const candidate = trimmed.replace(/^@+/, '').replace(/^\/+|\/+$/g, '');
+  return ORG_LOGIN_PATTERN.test(candidate) ? candidate : null;
+}
+
+/**
+ * Parses a GitHub username ("torvalds", "@torvalds", "https://github.com/torvalds",
+ * or "https://github.com/torvalds?tab=stars") into a validated GitHub login handle.
+ */
+export function parseGitHubUsernameInput(input: string): string | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+
+  const normalizedUrl = /^https?:\/\//i.test(trimmed)
+    ? trimmed
+    : trimmed.toLowerCase().startsWith('github.com/')
+      ? `https://${trimmed}`
+      : null;
+
+  if (normalizedUrl) {
+    try {
+      const parsed = new URL(normalizedUrl);
+      if (parsed.hostname !== 'github.com' && parsed.hostname !== 'www.github.com') {
+        return null;
+      }
+      const parts = parsed.pathname.split('/').filter(Boolean);
+      const candidate = parts[0];
       if (candidate && ORG_LOGIN_PATTERN.test(candidate)) {
         return candidate;
       }
@@ -621,6 +660,23 @@ export async function fetchGitHubOrgRepos(
   return handleApiResponse<GitHubOrgReposResponse>(res);
 }
 
+export async function fetchGitHubUserStarredRepos(
+  username: string,
+  options: {
+    refresh?: boolean;
+    limit?: number;
+  } = {}
+): Promise<GitHubUserStarredResponse> {
+  const params = new URLSearchParams();
+  if (options.refresh) params.set('refresh', '1');
+  if (options.limit) params.set('limit', String(options.limit));
+  const qs = params.toString();
+  const res = await fetch(
+    `/api/github/user/${encodeURIComponent(username)}/starred${qs ? `?${qs}` : ''}`
+  );
+  return handleApiResponse<GitHubUserStarredResponse>(res);
+}
+
 export async function fetchGitHubReleases(owner: string, repo: string): Promise<GitHubRelease[]> {
   const res = await fetch(
     `/api/github/repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases`
@@ -630,10 +686,12 @@ export async function fetchGitHubReleases(owner: string, repo: string): Promise<
 
 export async function fetchGitHubReadme(
   owner: string,
-  repo: string
+  repo: string,
+  options?: { force?: boolean }
 ): Promise<{ name: string; path: string; html_url: string; markdown: string }> {
+  const qs = options?.force ? '?refresh=1' : '';
   const res = await fetch(
-    `/api/github/repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/readme`
+    `/api/github/repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/readme${qs}`
   );
   return handleApiResponse<{ name: string; path: string; html_url: string; markdown: string }>(res);
 }
@@ -646,6 +704,66 @@ export async function fetchGitHubLanguages(
     `/api/github/repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/languages`
   );
   return handleApiResponse<Record<string, number>>(res);
+}
+
+const dependenciesClientCache = new Map<string, GitHubRepoDependenciesResponse>();
+
+export async function fetchGitHubRepoDependencies(
+  owner: string,
+  repo: string,
+  options?: { branch?: string; force?: boolean }
+): Promise<GitHubRepoDependenciesResponse> {
+  const branch = options?.branch?.trim() || 'HEAD';
+  const cacheKey = `${owner.toLowerCase()}/${repo.toLowerCase()}:${branch}`;
+
+  if (!options?.force) {
+    const cached = dependenciesClientCache.get(cacheKey);
+    if (cached) return cached;
+  }
+
+  const params = new URLSearchParams();
+  if (branch && branch !== 'HEAD') params.set('branch', branch);
+  if (options?.force) params.set('refresh', '1');
+  const qs = params.toString();
+
+  const res = await fetch(
+    `/api/github/repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/dependencies${qs ? `?${qs}` : ''}`
+  );
+  const data = await handleApiResponse<GitHubRepoDependenciesResponse>(res);
+
+  if (dependenciesClientCache.size >= 40) {
+    const oldest = dependenciesClientCache.keys().next().value;
+    if (oldest) dependenciesClientCache.delete(oldest);
+  }
+  dependenciesClientCache.set(cacheKey, data);
+  return data;
+}
+
+const analyticsClientCache = new Map<string, GitHubRepoAnalyticsResponse>();
+
+export async function fetchGitHubRepoAnalytics(
+  owner: string,
+  repo: string,
+  options?: { force?: boolean }
+): Promise<GitHubRepoAnalyticsResponse> {
+  const cacheKey = `${owner.toLowerCase()}/${repo.toLowerCase()}`;
+  if (!options?.force) {
+    const cached = analyticsClientCache.get(cacheKey);
+    if (cached) return cached;
+  }
+
+  const qs = options?.force ? '?refresh=1' : '';
+  const res = await fetch(
+    `/api/github/repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/analytics${qs}`
+  );
+  const data = await handleApiResponse<GitHubRepoAnalyticsResponse>(res);
+
+  if (analyticsClientCache.size >= 40) {
+    const oldest = analyticsClientCache.keys().next().value;
+    if (oldest) analyticsClientCache.delete(oldest);
+  }
+  analyticsClientCache.set(cacheKey, data);
+  return data;
 }
 
 const similarReposClientCache = new Map<string, GitHubSimilarReposResponse>();
@@ -738,28 +856,104 @@ export function mapSimilarRepoToStoreApp(item: SimilarRepoItem): StoreApp {
   };
 }
 
+const contentsClientCache = new Map<string, GitHubContentEntry[]>();
+const filePreviewClientCache = new Map<string, GitHubFilePreview>();
+
 export async function fetchGitHubContents(
   owner: string,
   repo: string,
-  dirPath = ''
+  dirPath = '',
+  options?: { branch?: string; force?: boolean }
 ): Promise<GitHubContentEntry[]> {
-  const params = dirPath ? `?path=${encodeURIComponent(dirPath)}` : '';
+  const normalizedPath = dirPath.trim().replace(/^\/+|\/+$/g, '');
+  const branch = options?.branch?.trim() || 'HEAD';
+  const cacheKey = `${owner.toLowerCase()}/${repo.toLowerCase()}:${branch}:${normalizedPath}`;
+
+  if (!options?.force) {
+    const cached = contentsClientCache.get(cacheKey);
+    if (cached) return cached;
+  }
+
+  const params = new URLSearchParams();
+  if (normalizedPath) params.set('path', normalizedPath);
+  if (branch && branch !== 'HEAD') params.set('branch', branch);
+  const qs = params.toString();
+
   const res = await fetch(
-    `/api/github/repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents${params}`
+    `/api/github/repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents${qs ? `?${qs}` : ''}`
   );
   const data = await handleApiResponse<GitHubContentEntry[] | GitHubContentEntry>(res);
-  return Array.isArray(data) ? data : [data];
+  const list = Array.isArray(data) ? data : [data];
+
+  if (contentsClientCache.size >= 80) {
+    const oldest = contentsClientCache.keys().next().value;
+    if (oldest) contentsClientCache.delete(oldest);
+  }
+  contentsClientCache.set(cacheKey, list);
+  return list;
 }
 
 export async function fetchGitHubFilePreview(
   owner: string,
   repo: string,
-  filePath: string
+  filePath: string,
+  options?: { branch?: string; force?: boolean }
 ): Promise<GitHubFilePreview> {
+  const normalizedPath = filePath.trim().replace(/^\/+|\/+$/g, '');
+  const branch = options?.branch?.trim() || 'HEAD';
+  const cacheKey = `${owner.toLowerCase()}/${repo.toLowerCase()}:${branch}:${normalizedPath}`;
+
+  if (!options?.force) {
+    const cached = filePreviewClientCache.get(cacheKey);
+    if (cached) return cached;
+  }
+
+  const params = new URLSearchParams({ path: normalizedPath });
+  if (branch && branch !== 'HEAD') params.set('branch', branch);
+
   const res = await fetch(
-    `/api/github/repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/file?path=${encodeURIComponent(filePath)}`
+    `/api/github/repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/file?${params.toString()}`
   );
-  return handleApiResponse<GitHubFilePreview>(res);
+  const data = await handleApiResponse<GitHubFilePreview>(res);
+
+  if (filePreviewClientCache.size >= 60) {
+    const oldest = filePreviewClientCache.keys().next().value;
+    if (oldest) filePreviewClientCache.delete(oldest);
+  }
+  filePreviewClientCache.set(cacheKey, data);
+  return data;
+}
+
+const repoTreeClientCache = new Map<string, GitHubRepoTreeResponse>();
+
+export async function fetchGitHubRepoTree(
+  owner: string,
+  repo: string,
+  options?: { branch?: string; force?: boolean }
+): Promise<GitHubRepoTreeResponse> {
+  const branch = options?.branch?.trim() || 'HEAD';
+  const cacheKey = `${owner.toLowerCase()}/${repo.toLowerCase()}:${branch}`;
+  if (!options?.force) {
+    const cached = repoTreeClientCache.get(cacheKey);
+    if (cached) return cached;
+  }
+
+  const params = new URLSearchParams();
+  if (branch && branch !== 'HEAD') params.set('branch', branch);
+  if (options?.force) params.set('refresh', '1');
+  const qs = params.toString();
+
+  const res = await fetch(
+    `/api/github/repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/tree${qs ? `?${qs}` : ''}`
+  );
+  const data = await handleApiResponse<GitHubRepoTreeResponse>(res);
+
+  if (repoTreeClientCache.size >= 30) {
+    const oldest = repoTreeClientCache.keys().next().value;
+    if (oldest) repoTreeClientCache.delete(oldest);
+  }
+  repoTreeClientCache.set(cacheKey, data);
+  return data;
 }
 
 export async function fetchGitHubLatestCommit(

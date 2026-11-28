@@ -35,6 +35,29 @@
           "enum": ["github.com", "google.com", "other"],
           "description": "Sign-in provider identifier."
         },
+        "starsAutoImport": {
+          "type": "boolean",
+          "description": "Optional preference to automatically import the user's GitHub starred repositories into the My Stars collection."
+        },
+        "starsUsername": {
+          "type": "string",
+          "maxLength": 39,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9-]+$",
+          "description": "Optional GitHub username whose public starred repositories are auto-imported."
+        },
+        "starsCollectionId": {
+          "type": "string",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Optional linked LibraryCollection ID for the dedicated My Stars collection."
+        },
+        "starsLastSyncedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Optional server timestamp when GitHub starred repositories were last synced."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -299,6 +322,157 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "SharedLibrary": {
+      "title": "SharedLibrary",
+      "description": "An immutable public-facing snapshot of a user's curated GitHub repository collection shareable via URL or QR code.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 32,
+          "minLength": 8,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unguessable share identifier matching the document ID."
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Creator Firebase Auth UID."
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 80,
+          "minLength": 1,
+          "description": "Public display title of the shared collection or library."
+        },
+        "curator": {
+          "type": "string",
+          "maxLength": 60,
+          "minLength": 1,
+          "description": "Optional public curator handle or display name (no email or PII)."
+        },
+        "color": {
+          "type": "string",
+          "enum": ["blue", "emerald", "amber", "violet", "rose", "slate"],
+          "description": "Accent color token for the shared collection."
+        },
+        "itemCount": {
+          "type": "number",
+          "description": "Number of repositories included in this shared snapshot (1 to 100)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the share snapshot was published."
+        }
+      },
+      "required": ["id", "ownerUid", "title", "color", "itemCount", "createdAt"]
+    },
+    "SharedLibraryItem": {
+      "title": "SharedLibraryItem",
+      "description": "A single curated GitHub repository belonging to a public SharedLibrary snapshot.",
+      "type": "object",
+      "properties": {
+        "shareId": {
+          "type": "string",
+          "maxLength": 32,
+          "minLength": 8,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent SharedLibrary document ID."
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Creator Firebase Auth UID matching the parent SharedLibrary."
+        },
+        "fullName": {
+          "type": "string",
+          "maxLength": 205,
+          "minLength": 3,
+          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+          "description": "Canonical GitHub owner/repo slug."
+        },
+        "owner": {
+          "type": "string",
+          "maxLength": 100,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_.-]+$",
+          "description": "GitHub repository owner."
+        },
+        "repo": {
+          "type": "string",
+          "maxLength": 100,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_.-]+$",
+          "description": "GitHub repository name."
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120,
+          "minLength": 1,
+          "description": "Human-readable display name."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Short repository summary."
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 60,
+          "minLength": 1,
+          "description": "Storefront category label."
+        },
+        "language": {
+          "type": "string",
+          "maxLength": 60,
+          "minLength": 1,
+          "description": "Primary programming language."
+        },
+        "stars": {
+          "type": "number",
+          "description": "GitHub star count at share time."
+        },
+        "defaultBranch": {
+          "type": "string",
+          "maxLength": 100,
+          "minLength": 1,
+          "description": "Default git branch."
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional curator note shared publicly."
+        },
+        "tags": {
+          "type": "array",
+          "description": "Optional bounded list of up to 5 short tags."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the shared item was published."
+        }
+      },
+      "required": [
+        "shareId",
+        "ownerUid",
+        "fullName",
+        "owner",
+        "repo",
+        "name",
+        "description",
+        "category",
+        "language",
+        "stars",
+        "defaultBranch",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -317,6 +491,14 @@
     "/users/{userId}/organizations/{orgId}": {
       "schema": { "$ref": "#/entities/ConnectedOrganization" },
       "description": "Per-user connected GitHub Organizations tracked and synced into library collections."
+    },
+    "/sharedLibraries/{shareId}": {
+      "schema": { "$ref": "#/entities/SharedLibrary" },
+      "description": "Public read-only snapshot metadata for shared curated repository collections."
+    },
+    "/sharedLibraries/{shareId}/items/{itemId}": {
+      "schema": { "$ref": "#/entities/SharedLibraryItem" },
+      "description": "Repositories included in a public shared collection snapshot."
     }
   }
 }
