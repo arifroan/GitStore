@@ -16,6 +16,7 @@ import {
   Package,
   Scale,
   Share2,
+  Star,
   Terminal,
   ThumbsUp,
   Users,
@@ -217,6 +218,7 @@ export default function RepoDetailView({
   const [toastFeedback, setToastFeedback] = useState<{ label: string; detail: string } | null>(null);
   const shareToastTimerRef = useRef<number | null>(null);
   const cloneCopiedTimerRef = useRef<number | null>(null);
+  const cmdCopiedTimerRef = useRef<number | null>(null);
 
   // Dependencies tab state (lazy-loaded on tab activation)
   const [dependenciesData, setDependenciesData] = useState<GitHubRepoDependenciesResponse | null>(null);
@@ -270,6 +272,7 @@ export default function RepoDetailView({
     setAnalyticsLoading(false);
     setAnalyticsError(null);
     setAnalyticsLoaded(false);
+    setCopiedCmd(false);
     setCloneCopied(false);
     setShareStatus('idle');
     setToastFeedback(null);
@@ -280,6 +283,10 @@ export default function RepoDetailView({
     if (cloneCopiedTimerRef.current !== null) {
       window.clearTimeout(cloneCopiedTimerRef.current);
       cloneCopiedTimerRef.current = null;
+    }
+    if (cmdCopiedTimerRef.current !== null) {
+      window.clearTimeout(cmdCopiedTimerRef.current);
+      cmdCopiedTimerRef.current = null;
     }
     setInstallMethod(initialApp?.installHint ? 'hint' : 'git');
 
@@ -668,16 +675,6 @@ export default function RepoDetailView({
     return `git clone https://github.com/${owner}/${repo}.git`;
   }, [installMethod, initialApp, owner, repo]);
 
-  const handleCopyCommand = async () => {
-    try {
-      await navigator.clipboard.writeText(activeInstallCommand);
-      setCopiedCmd(true);
-      setTimeout(() => setCopiedCmd(false), 1800);
-    } catch {
-      // Clipboard blocked
-    }
-  };
-
   useEffect(() => {
     return () => {
       if (shareToastTimerRef.current !== null) {
@@ -685,6 +682,9 @@ export default function RepoDetailView({
       }
       if (cloneCopiedTimerRef.current !== null) {
         window.clearTimeout(cloneCopiedTimerRef.current);
+      }
+      if (cmdCopiedTimerRef.current !== null) {
+        window.clearTimeout(cmdCopiedTimerRef.current);
       }
     };
   }, []);
@@ -720,6 +720,21 @@ export default function RepoDetailView({
       shareToastTimerRef.current = null;
     }, 2200);
   }, []);
+
+  const handleCopyCommand = async () => {
+    const ok = await copyTextWithFallback(activeInstallCommand);
+    if (ok) {
+      setCopiedCmd(true);
+      if (cmdCopiedTimerRef.current !== null) {
+        window.clearTimeout(cmdCopiedTimerRef.current);
+      }
+      cmdCopiedTimerRef.current = window.setTimeout(() => {
+        setCopiedCmd(false);
+        cmdCopiedTimerRef.current = null;
+      }, 2200);
+      showToastFeedback('Copied!', activeInstallCommand);
+    }
+  };
 
   useEffect(() => {
     if (
@@ -901,100 +916,141 @@ export default function RepoDetailView({
   }, [languages]);
 
   return (
-    <div className="max-w-[1280px] mx-auto px-6 py-8">
-      {/* Breadcrumb bar */}
-      <div className="flex flex-wrap items-center justify-between gap-4 pb-6 border-b border-slate-200 dark:border-slate-800">
-        <div className="flex items-center gap-2 text-sm text-slate-500 dark:text-slate-400 min-w-0">
-          <button
-            type="button"
-            onClick={onBack}
-            className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-200 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <ArrowLeft className="w-4 h-4" />
-            <span>Storefront</span>
-          </button>
-          <span aria-hidden="true">/</span>
-          <span className="truncate">{currentStoreApp.category}</span>
-          <span aria-hidden="true">/</span>
-          <span className="font-mono text-xs text-[#111318] dark:text-slate-100 truncate">
-            {owner}/{repo}
-          </span>
-        </div>
+    <div
+      key={`${owner}/${repo}`}
+      className="repo-detail-container max-w-[1280px] mx-auto px-6 py-8"
+    >
+      {/* Sticky Repository Header (keeps name, stars, and quick actions visible on scroll) */}
+      <header className="repo-detail-header sticky top-16 z-30 -mx-6 -mt-8 px-6 py-3 bg-[#F8F9FB]/92 dark:bg-[#0B0E14]/92 backdrop-blur-md border-b border-slate-200/90 dark:border-slate-800/90 transition-colors">
+        <div className="flex items-center justify-between gap-3 min-w-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={onBack}
+              aria-label="Back to Storefront"
+              className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-700 dark:text-slate-200 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <ArrowLeft className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">Storefront</span>
+            </button>
 
-        <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 text-xs font-medium text-slate-600 dark:text-slate-400 shrink-0">
-          {safeHomepage && (
+            <span
+              className="h-4 w-px bg-slate-200 dark:bg-slate-800 shrink-0"
+              aria-hidden="true"
+            />
+
+            <div className="flex items-center gap-2 min-w-0">
+              {repoData?.owner?.avatar_url && (
+                <img
+                  src={repoData.owner.avatar_url}
+                  alt=""
+                  referrerPolicy="no-referrer"
+                  className="w-5 h-5 rounded-md border border-slate-200 dark:border-slate-700 object-cover bg-white dark:bg-[#121620] shrink-0"
+                />
+              )}
+              <span className="font-display text-sm font-semibold text-[#111318] dark:text-slate-100 truncate">
+                {displayName}
+              </span>
+              <span className="hidden xl:inline font-mono text-xs text-slate-500 dark:text-slate-400 truncate">
+                {owner}/{repo}
+              </span>
+              <span
+                className="inline-flex items-center gap-1 font-mono text-xs font-medium text-slate-700 dark:text-slate-300 tabular-nums shrink-0 pl-1"
+                title={`${stars.toLocaleString('en-US')} GitHub stars`}
+              >
+                <Star
+                  className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400 fill-amber-500/20 shrink-0"
+                  aria-hidden="true"
+                />
+                <span>{formatCompactNumber(stars)}</span>
+              </span>
+              <span
+                className="hidden md:inline text-slate-300 dark:text-slate-700 shrink-0"
+                aria-hidden="true"
+              >
+                ·
+              </span>
+              <span className="hidden md:inline font-mono text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
+                {primaryLanguage}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 sm:gap-2.5 text-xs font-medium text-slate-600 dark:text-slate-400 shrink-0">
+            {safeHomepage && (
+              <a
+                href={safeHomepage}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="hidden lg:inline-flex items-center gap-1.5 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] transition-colors whitespace-nowrap"
+              >
+                <Globe className="w-3.5 h-3.5" />
+                <span>Website</span>
+              </a>
+            )}
             <a
-              href={safeHomepage}
+              href={safeGitHubUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] transition-colors whitespace-nowrap"
+              className="hidden md:inline-flex items-center gap-1.5 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] transition-colors whitespace-nowrap"
             >
-              <Globe className="w-3.5 h-3.5" />
-              <span>Website</span>
+              <span>GitHub</span>
+              <ExternalLink className="w-3.5 h-3.5" />
             </a>
-          )}
-          <a
-            href={safeGitHubUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] transition-colors whitespace-nowrap"
-          >
-            <span>View on GitHub</span>
-            <ExternalLink className="w-3.5 h-3.5" />
-          </a>
-          <button
-            type="button"
-            disabled={upvoting}
-            onClick={() => void handleToggleUpvote()}
-            aria-pressed={hasUpvoted}
-            aria-label={hasUpvoted ? `Remove upvote from ${owner}/${repo}` : `Upvote ${owner}/${repo}`}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums disabled:opacity-60 ${
-              hasUpvoted
-                ? 'border-[#1D4ED8]/35 bg-[#1D4ED8]/8 text-[#1D4ED8] dark:border-[#60A5FA]/40 dark:bg-[#3B82F6]/15 dark:text-[#60A5FA]'
-                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] text-[#111318] dark:text-slate-100 hover:border-slate-300 dark:hover:border-slate-600'
-            }`}
-          >
-            <ThumbsUp className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-            <span>{hasUpvoted ? 'Upvoted' : 'Upvote'}</span>
-            {upvoteCount > 0 && <span className="font-mono">({upvoteCount})</span>}
-          </button>
-          <button
-            type="button"
-            onClick={handleCopyCloneUrl}
-            title={safeCloneUrl}
-            aria-label={`Copy Git clone URL ${safeCloneUrl} to clipboard`}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              cloneCopied
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-400'
-                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] text-[#111318] dark:text-slate-100 hover:border-slate-300 dark:hover:border-slate-600'
-            }`}
-          >
-            {cloneCopied ? (
-              <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-            ) : (
-              <Terminal className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" aria-hidden="true" />
-            )}
-            <span>{cloneCopied ? 'Copied!' : 'Copy Clone URL'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleShare}
-            aria-label={`Generate a persistent shareable link for ${owner}/${repo}`}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              shareStatus === 'copied'
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-400'
-                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] text-[#111318] dark:text-slate-100 hover:border-slate-300 dark:hover:border-slate-600'
-            }`}
-          >
-            {shareStatus === 'copied' ? (
-              <Check className="w-3.5 h-3.5 shrink-0" />
-            ) : (
-              <Share2 className="w-3.5 h-3.5 shrink-0" />
-            )}
-            <span>{shareStatus === 'copied' ? 'Link Copied' : 'Share'}</span>
-          </button>
+            <button
+              type="button"
+              disabled={upvoting}
+              onClick={() => void handleToggleUpvote()}
+              aria-pressed={hasUpvoted}
+              aria-label={hasUpvoted ? `Remove upvote from ${owner}/${repo}` : `Upvote ${owner}/${repo}`}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums disabled:opacity-60 ${
+                hasUpvoted
+                  ? 'border-[#1D4ED8]/35 bg-[#1D4ED8]/8 text-[#1D4ED8] dark:border-[#60A5FA]/40 dark:bg-[#3B82F6]/15 dark:text-[#60A5FA]'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] text-[#111318] dark:text-slate-100 hover:border-slate-300 dark:hover:border-slate-600'
+              }`}
+            >
+              <ThumbsUp className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span className="hidden sm:inline">{hasUpvoted ? 'Upvoted' : 'Upvote'}</span>
+              {upvoteCount > 0 && <span className="font-mono">({upvoteCount})</span>}
+            </button>
+            <button
+              type="button"
+              onClick={handleCopyCloneUrl}
+              title={safeCloneUrl}
+              aria-label={`Copy Git clone URL ${safeCloneUrl} to clipboard`}
+              className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                cloneCopied
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-400'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] text-[#111318] dark:text-slate-100 hover:border-slate-300 dark:hover:border-slate-600'
+              }`}
+            >
+              {cloneCopied ? (
+                <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              ) : (
+                <Terminal className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" aria-hidden="true" />
+              )}
+              <span>{cloneCopied ? 'Copied!' : 'Clone URL'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleShare}
+              aria-label={`Generate a persistent shareable link for ${owner}/${repo}`}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                shareStatus === 'copied'
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-400'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] text-[#111318] dark:text-slate-100 hover:border-slate-300 dark:hover:border-slate-600'
+              }`}
+            >
+              {shareStatus === 'copied' ? (
+                <Check className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <Share2 className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span className="hidden sm:inline">{shareStatus === 'copied' ? 'Link Copied' : 'Share'}</span>
+            </button>
+          </div>
         </div>
-      </div>
+      </header>
 
       {/* Shared Curated Finding Banner */}
       {sharedFinding &&
@@ -1813,7 +1869,7 @@ export default function RepoDetailView({
           </div>
 
           {/* Right Sticky Contiguous Download & Metadata Modules (4 cols) */}
-          <aside className="lg:col-span-4 lg:sticky lg:top-24 space-y-5">
+          <aside className="lg:col-span-4 lg:sticky lg:top-[136px] space-y-5">
             <div className="bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 p-6">
               <div className="flex items-baseline justify-between gap-3">
                 <h2 className="font-display text-lg font-semibold text-[#111318] dark:text-slate-100">
@@ -2068,21 +2124,31 @@ export default function RepoDetailView({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-[#F8F9FB] dark:bg-[#0E121B] px-3 py-2.5">
-                  <code className="flex-1 font-mono text-xs text-[#111318] dark:text-slate-100 truncate">
-                    {activeInstallCommand}
-                  </code>
+                <div className="flex items-stretch gap-2">
+                  <div className="flex-1 min-w-0 rounded-lg border border-slate-200 dark:border-slate-800 bg-[#F8F9FB] dark:bg-[#0E121B] px-3 py-2.5 flex items-center">
+                    <code
+                      title={activeInstallCommand}
+                      className="block w-full font-mono text-xs text-[#111318] dark:text-slate-100 truncate select-all"
+                    >
+                      {activeInstallCommand}
+                    </code>
+                  </div>
                   <button
                     type="button"
-                    onClick={handleCopyCommand}
-                    aria-label="Copy install command"
-                    className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] shrink-0 cursor-pointer"
+                    onClick={() => void handleCopyCommand()}
+                    aria-label={`Quick copy install command: ${activeInstallCommand}`}
+                    className={`px-3.5 py-2.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      copiedCmd
+                        ? 'bg-emerald-600 text-white dark:bg-emerald-500 dark:text-[#0B0E14]'
+                        : 'bg-[#111318] hover:bg-[#1D4ED8] dark:bg-slate-100 dark:text-[#0B0E14] dark:hover:bg-[#3B82F6] dark:hover:text-white text-white'
+                    }`}
                   >
                     {copiedCmd ? (
-                      <Check className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                      <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                     ) : (
-                      <Copy className="w-3.5 h-3.5" />
+                      <Copy className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                     )}
+                    <span>{copiedCmd ? 'Copied!' : 'Quick Copy'}</span>
                   </button>
                 </div>
               </div>
