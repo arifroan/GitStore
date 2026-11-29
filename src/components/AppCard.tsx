@@ -463,7 +463,9 @@ export default function AppCard({
           <div className="min-w-0 flex-1">
             <div className="flex items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-1.5 min-w-0 truncate">
-                <span className="font-medium text-[#111318] dark:text-slate-100">Health</span>
+                <span className="font-medium text-[#111318] dark:text-slate-100">
+                  Grade {health.grade}
+                </span>
                 <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
                 <span className={`font-medium ${toneStyle.text}`}>{health.tier}</span>
               </div>
@@ -478,17 +480,17 @@ export default function AppCard({
             </div>
           </div>
 
-          {/* Hover/focus breakdown popover showing 3 factor progress bars */}
+          {/* Hover/focus breakdown popover showing 4 factor progress bars */}
           <div
             role="tooltip"
             className="pointer-events-none opacity-0 translate-y-1 group-hover/health:opacity-100 group-hover/health:translate-y-0 group-focus-within/health:opacity-100 group-focus-within/health:translate-y-0 transition-all duration-150 absolute bottom-full inset-x-0 mb-2 z-20 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161B27] p-3 shadow-lg"
           >
             <div className="flex items-center justify-between text-[11px] mb-2">
               <span className="font-medium text-[#111318] dark:text-slate-100">
-                Health Breakdown
+                Maintenance Grade
               </span>
               <span className={`font-mono font-semibold tabular-nums ${toneStyle.text}`}>
-                {health.score}/100 · {health.tier}
+                {health.grade} · {health.score}/100
               </span>
             </div>
             <div className="space-y-2">

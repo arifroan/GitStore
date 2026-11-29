@@ -315,8 +315,20 @@ export function inferCategoryFromRepo(repo: GitHubRepoResponse): Exclude<StoreCa
     .join(' ')
     .toLowerCase();
 
-  if (/\b(llm|ai|ml|diffusion|whisper|ollama|neural|transformer|inference|pytorch|agent|rag)\b/.test(haystack)) {
+  if (/\b(agent|agentic|workflow|automation|n8n|langgraph|crewai|autogen|mcp|zapier|orchestration)\b/.test(haystack)) {
+    return 'Automation & AI Agents';
+  }
+  if (/\b(llm|ai|ml|diffusion|whisper|ollama|neural|transformer|inference|pytorch|rag|mlx)\b/.test(haystack)) {
     return 'AI & Local ML';
+  }
+  if (/\b(flutter|react-native|expo|capacitor|ionic|kotlin-multiplatform|ios|android|mobile|cross-platform|nativescript)\b/.test(haystack)) {
+    return 'Mobile & Cross-Platform';
+  }
+  if (/\b(game-engine|gamedev|godot|bevy|threejs|three\.js|webgl|webgpu|babylon|raylib|pixijs|phaser|shader|3d-engine|unity)\b/.test(haystack)) {
+    return 'Game Dev & 3D Graphics';
+  }
+  if (/\b(dataframe|polars|pandas|airflow|dagster|dbt|spark|superset|metabase|jupyter|marimo|arrow|iceberg|bi|analytics|data-engineering|scikit)\b/.test(haystack)) {
+    return 'Data Science & Engineering';
   }
   if (/\b(security|privacy|password|vpn|wireguard|encrypt|encryption|auth|oauth|sso|vault|firewall|adblock|scanner|cve)\b/.test(haystack)) {
     return 'Security & Privacy';
@@ -330,7 +342,7 @@ export function inferCategoryFromRepo(repo: GitHubRepoResponse): Exclude<StoreCa
   if (/\b(react|nextjs|next\.js|vue|svelte|astro|vite|tailwind|css|ui-library|component-library|frontend|web-framework|bundler|deno|bun)\b/.test(haystack)) {
     return 'Web & UI Frameworks';
   }
-  if (/\b(video|audio|music|photo|3d|blender|godot|media|obs|ffmpeg|canvas|design|daw|svg|vector)\b/.test(haystack)) {
+  if (/\b(video|audio|music|photo|blender|media|obs|ffmpeg|canvas|design|daw|svg|vector)\b/.test(haystack)) {
     return 'Creative & Media';
   }
   if (/\b(self-hosted|homelab|home-automation|nextcloud|jellyfin|immich|rss|nas|media-server|sync)\b/.test(haystack)) {

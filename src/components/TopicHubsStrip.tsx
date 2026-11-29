@@ -3,9 +3,13 @@ import {
   Bot,
   Container,
   Cpu,
+  Database,
+  Gamepad2,
   Layers,
   Server,
+  Smartphone,
   Terminal,
+  Workflow,
 } from 'lucide-react';
 import { TOPIC_HUBS } from '../data/topicHubs';
 import type { TopicHub } from '../types/store';
@@ -30,6 +34,14 @@ function HubIcon({ icon }: { icon: TopicHub['icon'] }) {
       return <Layers className={cls} />;
     case 'container':
       return <Container className={cls} />;
+    case 'smartphone':
+      return <Smartphone className={cls} />;
+    case 'gamepad':
+      return <Gamepad2 className={cls} />;
+    case 'database':
+      return <Database className={cls} />;
+    case 'workflow':
+      return <Workflow className={cls} />;
   }
 }
 
@@ -58,7 +70,7 @@ export default function TopicHubsStrip({
           </span>
         </div>
 
-        <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
           {TOPIC_HUBS.map((hub) => {
             const isActive = activeHubId === hub.id;
             return (

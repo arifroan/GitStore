@@ -1,5 +1,6 @@
 import type { StoreApp, StoreCategory } from '../types/store';
 import { buildExtendedCuratedApps } from './curatedCatalogExtended';
+import { buildExpansionCuratedApps } from './curatedCatalogExpansion';
 
 export const HERO_SHOWCASE_IMAGE =
   '/src/assets/images/hero_storefront_showcase_1795208095338.jpg';
@@ -15,6 +16,10 @@ export const CATEGORY_COVERS: Record<Exclude<StoreCategory, 'All Apps'>, string>
   'Databases & Backend': '/src/assets/images/cat_databases_backend_1795296310448.jpg',
   'Security & Privacy': '/src/assets/images/cat_security_privacy_1795296314048.jpg',
   'DevOps & Cloud': '/src/assets/images/cat_devops_cloud_1795296308868.jpg',
+  'Mobile & Cross-Platform': '/src/assets/images/cat_mobile_cross_platform_1795899037109.jpg',
+  'Game Dev & 3D Graphics': '/src/assets/images/cat_game_dev_3d_1795899039218.jpg',
+  'Data Science & Engineering': '/src/assets/images/cat_data_science_1795899039567.jpg',
+  'Automation & AI Agents': '/src/assets/images/cat_automation_agents_1795899041212.jpg',
 };
 
 export const STORE_CATEGORIES: StoreCategory[] = [
@@ -22,11 +27,15 @@ export const STORE_CATEGORIES: StoreCategory[] = [
   'Developer Tools',
   'Desktop Apps',
   'AI & Local ML',
+  'Automation & AI Agents',
+  'Web & UI Frameworks',
+  'Mobile & Cross-Platform',
+  'Data Science & Engineering',
+  'Databases & Backend',
+  'Game Dev & 3D Graphics',
   'Creative & Media',
   'CLI & Systems',
   'Self-Hosted',
-  'Web & UI Frameworks',
-  'Databases & Backend',
   'Security & Privacy',
   'DevOps & Cloud',
 ];
@@ -348,15 +357,29 @@ const CORE_CURATED_APPS: StoreApp[] = [
   },
 ];
 
-export const CURATED_APPS: StoreApp[] = [
+function deduplicateApps(list: StoreApp[]): StoreApp[] {
+  const seen = new Set<string>();
+  const out: StoreApp[] = [];
+  for (const app of list) {
+    const key = app.id.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(app);
+  }
+  return out;
+}
+
+export const CURATED_APPS: StoreApp[] = deduplicateApps([
   ...CORE_CURATED_APPS,
   ...buildExtendedCuratedApps(CATEGORY_COVERS),
-];
+  ...buildExpansionCuratedApps(CATEGORY_COVERS),
+]);
 
 export const QUICK_LOOKUP_EXAMPLES = [
   'zed-industries/zed',
   'ollama/ollama',
-  'astral-sh/uv',
-  'jesseduffield/lazygit',
-  'sharkdp/bat',
+  'n8n-io/n8n',
+  'pola-rs/polars',
+  'bevyengine/bevy',
+  'tauri-apps/tauri',
 ];

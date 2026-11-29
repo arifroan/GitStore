@@ -58,6 +58,42 @@
           "format": "date-time",
           "description": "Optional server timestamp when GitHub starred repositories were last synced."
         },
+        "bio": {
+          "type": "string",
+          "maxLength": 280,
+          "description": "Optional short developer bio shown on the user's profile."
+        },
+        "role": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Optional developer role or headline (e.g. Staff Systems Engineer)."
+        },
+        "location": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Optional city or region displayed on the profile."
+        },
+        "websiteUrl": {
+          "type": "string",
+          "maxLength": 240,
+          "pattern": "^https://[^\\s]+$",
+          "description": "Optional personal website or portfolio URL (HTTPS only)."
+        },
+        "preferredStack": {
+          "type": "array",
+          "description": "Optional bounded list of up to 8 preferred technologies or languages (each 1-24 characters)."
+        },
+        "publicProfileEnabled": {
+          "type": "boolean",
+          "description": "Whether the user has published a public shareable curator profile."
+        },
+        "publicProfileSlug": {
+          "type": "string",
+          "maxLength": 32,
+          "minLength": 3,
+          "pattern": "^[a-z0-9-]+$",
+          "description": "Optional custom public curator profile URL slug."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -100,6 +136,11 @@
           "type": "string",
           "enum": ["blue", "emerald", "amber", "violet", "rose", "slate"],
           "description": "Accent color token for visual grouping."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 280,
+          "description": "Optional plain-text note describing the purpose or scope of the collection."
         },
         "createdAt": {
           "type": "string",
@@ -200,6 +241,10 @@
         "tags": {
           "type": "array",
           "description": "Optional bounded list of up to 5 short personal tags (each 1-24 characters)."
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "Optional flag indicating the repository is pinned to the top of the library and eligible for the public curator showcase."
         },
         "createdAt": {
           "type": "string",
@@ -473,6 +518,496 @@
         "defaultBranch",
         "createdAt"
       ]
+    },
+    "SharedRepository": {
+      "title": "SharedRepository",
+      "description": "An immutable public shareable snapshot of a single GitHub repository finding, including optional curator attribution, curated note, tags, and target view tab.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 32,
+          "minLength": 8,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique unguessable share identifier matching the document ID."
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Creator Firebase Auth UID for ownership and deletion control."
+        },
+        "fullName": {
+          "type": "string",
+          "maxLength": 205,
+          "minLength": 3,
+          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+          "description": "Canonical GitHub owner/repo slug."
+        },
+        "owner": {
+          "type": "string",
+          "maxLength": 100,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_.-]+$",
+          "description": "GitHub repository owner."
+        },
+        "repo": {
+          "type": "string",
+          "maxLength": 100,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_.-]+$",
+          "description": "GitHub repository name."
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120,
+          "minLength": 1,
+          "description": "Human-readable repository display name."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Short repository summary."
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 60,
+          "minLength": 1,
+          "description": "Storefront category label."
+        },
+        "language": {
+          "type": "string",
+          "maxLength": 60,
+          "minLength": 1,
+          "description": "Primary programming language."
+        },
+        "stars": {
+          "type": "number",
+          "description": "GitHub star count at share time."
+        },
+        "defaultBranch": {
+          "type": "string",
+          "maxLength": 100,
+          "minLength": 1,
+          "description": "Default git branch."
+        },
+        "curator": {
+          "type": "string",
+          "maxLength": 60,
+          "minLength": 1,
+          "description": "Optional public curator handle or display name (no email or PII)."
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional curated note explaining why this repository is notable."
+        },
+        "tags": {
+          "type": "array",
+          "description": "Optional bounded list of up to 5 short curator tags."
+        },
+        "activeTab": {
+          "type": "string",
+          "enum": ["overview", "readme", "analytics", "releases", "dependencies", "files", "details"],
+          "description": "Optional default tab to open when recipients visit the shared repository link."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the shared repository link was created."
+        }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "fullName",
+        "owner",
+        "repo",
+        "name",
+        "description",
+        "category",
+        "language",
+        "stars",
+        "defaultBranch",
+        "createdAt"
+      ]
+    },
+    "RepoUpvote": {
+      "title": "RepoUpvote",
+      "description": "A single verified user's upvote for a GitHub repository, keyed by user UID to prevent duplicate votes.",
+      "type": "object",
+      "properties": {
+        "repoKey": {
+          "type": "string",
+          "maxLength": 160,
+          "minLength": 3,
+          "pattern": "^[a-zA-Z0-9_.-]+$",
+          "description": "Normalized repository document key matching the parent path segment."
+        },
+        "fullName": {
+          "type": "string",
+          "maxLength": 205,
+          "minLength": 3,
+          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+          "description": "Canonical GitHub owner/repo slug."
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the voter matching the document ID."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the upvote was recorded."
+        }
+      },
+      "required": ["repoKey", "fullName", "ownerUid", "createdAt"]
+    },
+    "RepoReview": {
+      "title": "RepoReview",
+      "description": "A public community review and 1-5 star rating for a GitHub repository, keyed by author UID so each verified user maintains one editable review per repository.",
+      "type": "object",
+      "properties": {
+        "repoKey": {
+          "type": "string",
+          "maxLength": 160,
+          "minLength": 3,
+          "pattern": "^[a-zA-Z0-9_.-]+$",
+          "description": "Normalized repository document key matching the parent path segment."
+        },
+        "fullName": {
+          "type": "string",
+          "maxLength": 205,
+          "minLength": 3,
+          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+          "description": "Canonical GitHub owner/repo slug."
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the review author matching the document ID."
+        },
+        "authorName": {
+          "type": "string",
+          "maxLength": 60,
+          "minLength": 1,
+          "description": "Public display name or GitHub handle (emails stripped for PII isolation)."
+        },
+        "rating": {
+          "type": "number",
+          "description": "Integer star rating from 1 to 5."
+        },
+        "useCase": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Optional short use-case label (e.g. Production API, Local AI, Daily CLI)."
+        },
+        "body": {
+          "type": "string",
+          "maxLength": 600,
+          "minLength": 10,
+          "description": "Concise review text describing strengths, caveats, or workflow experience."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the review was first published."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the review was last edited."
+        }
+      },
+      "required": [
+        "repoKey",
+        "fullName",
+        "ownerUid",
+        "authorName",
+        "rating",
+        "body",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserCommunityActivity": {
+      "title": "UserCommunityActivity",
+      "description": "Private owner-scoped mirror of a user's community upvotes and repository reviews for instant Profile Activity Log loading without collection-group indexes.",
+      "type": "object",
+      "properties": {
+        "activityKey": {
+          "type": "string",
+          "maxLength": 180,
+          "minLength": 5,
+          "pattern": "^(upvote|review)__[a-zA-Z0-9_.-]+$",
+          "description": "Deterministic activity document ID matching kind__repoKey."
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID matching parent user document."
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["upvote", "review"],
+          "description": "Type of community interaction."
+        },
+        "repoKey": {
+          "type": "string",
+          "maxLength": 160,
+          "minLength": 3,
+          "pattern": "^[a-zA-Z0-9_.-]+$",
+          "description": "Normalized repository key."
+        },
+        "fullName": {
+          "type": "string",
+          "maxLength": 205,
+          "minLength": 3,
+          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+          "description": "Canonical GitHub owner/repo slug."
+        },
+        "rating": {
+          "type": "number",
+          "description": "Optional integer star rating (1-5) for review entries."
+        },
+        "useCase": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Optional short use-case label for review entries."
+        },
+        "body": {
+          "type": "string",
+          "maxLength": 600,
+          "description": "Optional review body excerpt for review entries."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the activity was recorded."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the activity was last updated."
+        }
+      },
+      "required": ["activityKey", "ownerUid", "kind", "repoKey", "fullName", "createdAt", "updatedAt"]
+    },
+    "PublicCuratorProfile": {
+      "title": "PublicCuratorProfile",
+      "description": "PII-free public developer curator profile shareable via ?curator=<slug>, strictly isolated from private /users/{uid} documents.",
+      "type": "object",
+      "properties": {
+        "slug": {
+          "type": "string",
+          "maxLength": 32,
+          "minLength": 3,
+          "pattern": "^[a-z0-9-]+$",
+          "description": "Unique lowercase public profile handle matching the document ID."
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID for write/delete authorization."
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 80,
+          "minLength": 1,
+          "description": "Public curator display name (emails stripped)."
+        },
+        "githubUsername": {
+          "type": "string",
+          "maxLength": 39,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9-]+$",
+          "description": "Optional public GitHub username."
+        },
+        "avatarUrl": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional public avatar image URL."
+        },
+        "bio": {
+          "type": "string",
+          "maxLength": 280,
+          "description": "Optional public curator bio."
+        },
+        "role": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Optional developer role or focus."
+        },
+        "location": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Optional city or region."
+        },
+        "websiteUrl": {
+          "type": "string",
+          "maxLength": 240,
+          "pattern": "^https://[^\\s]+$",
+          "description": "Optional public HTTPS website URL."
+        },
+        "preferredStack": {
+          "type": "array",
+          "description": "Optional bounded list of up to 8 preferred technologies (each 1-24 characters)."
+        },
+        "savedReposCount": {
+          "type": "number",
+          "description": "Summary count of saved repositories at publish time."
+        },
+        "collectionsCount": {
+          "type": "number",
+          "description": "Summary count of curated collections at publish time."
+        },
+        "reviewsCount": {
+          "type": "number",
+          "description": "Summary count of published community reviews."
+        },
+        "upvotesCount": {
+          "type": "number",
+          "description": "Summary count of community upvotes."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the public profile was first published."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the public profile was last refreshed."
+        }
+      },
+      "required": [
+        "slug",
+        "ownerUid",
+        "displayName",
+        "savedReposCount",
+        "collectionsCount",
+        "reviewsCount",
+        "upvotesCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PublicCuratorShowcaseItem": {
+      "title": "PublicCuratorShowcaseItem",
+      "description": "A featured repository belonging to a public curator profile showcase.",
+      "type": "object",
+      "properties": {
+        "slug": {
+          "type": "string",
+          "maxLength": 32,
+          "minLength": 3,
+          "pattern": "^[a-z0-9-]+$",
+          "description": "Parent PublicCuratorProfile slug."
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID matching the parent PublicCuratorProfile."
+        },
+        "fullName": {
+          "type": "string",
+          "maxLength": 205,
+          "minLength": 3,
+          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+          "description": "Canonical GitHub owner/repo slug."
+        },
+        "owner": {
+          "type": "string",
+          "maxLength": 100,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_.-]+$",
+          "description": "GitHub repository owner."
+        },
+        "repo": {
+          "type": "string",
+          "maxLength": 100,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_.-]+$",
+          "description": "GitHub repository name."
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120,
+          "minLength": 1,
+          "description": "Human-readable display name."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Short repository summary."
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 60,
+          "minLength": 1,
+          "description": "Storefront category label."
+        },
+        "language": {
+          "type": "string",
+          "maxLength": 60,
+          "minLength": 1,
+          "description": "Primary programming language."
+        },
+        "stars": {
+          "type": "number",
+          "description": "GitHub star count at publish time."
+        },
+        "defaultBranch": {
+          "type": "string",
+          "maxLength": 100,
+          "minLength": 1,
+          "description": "Default git branch."
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "Whether this item was explicitly pinned by the curator."
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional curator note shared publicly."
+        },
+        "tags": {
+          "type": "array",
+          "description": "Optional bounded list of up to 5 short tags."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the showcase item was published."
+        }
+      },
+      "required": [
+        "slug",
+        "ownerUid",
+        "fullName",
+        "owner",
+        "repo",
+        "name",
+        "description",
+        "category",
+        "language",
+        "stars",
+        "defaultBranch",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -486,11 +1021,15 @@
     },
     "/users/{userId}/library/{itemId}": {
       "schema": { "$ref": "#/entities/SavedRepository" },
-      "description": "Per-user synchronized collection of saved GitHub repositories with optional collection assignment, notes, and tags."
+      "description": "Per-user synchronized collection of saved GitHub repositories with optional collection assignment, notes, tags, and pin flag."
     },
     "/users/{userId}/organizations/{orgId}": {
       "schema": { "$ref": "#/entities/ConnectedOrganization" },
       "description": "Per-user connected GitHub Organizations tracked and synced into library collections."
+    },
+    "/users/{userId}/communityActivity/{activityKey}": {
+      "schema": { "$ref": "#/entities/UserCommunityActivity" },
+      "description": "Per-user mirror of authored community reviews and repository upvotes."
     },
     "/sharedLibraries/{shareId}": {
       "schema": { "$ref": "#/entities/SharedLibrary" },
@@ -499,6 +1038,26 @@
     "/sharedLibraries/{shareId}/items/{itemId}": {
       "schema": { "$ref": "#/entities/SharedLibraryItem" },
       "description": "Repositories included in a public shared collection snapshot."
+    },
+    "/sharedRepos/{shareId}": {
+      "schema": { "$ref": "#/entities/SharedRepository" },
+      "description": "Immutable public shareable links for individual curated GitHub repository findings."
+    },
+    "/repoUpvotes/{repoKey}/votes/{userId}": {
+      "schema": { "$ref": "#/entities/RepoUpvote" },
+      "description": "Per-repository community upvotes keyed by verified user UID."
+    },
+    "/repoReviews/{repoKey}/reviews/{userId}": {
+      "schema": { "$ref": "#/entities/RepoReview" },
+      "description": "Per-repository community reviews and star ratings keyed by verified user UID."
+    },
+    "/publicProfiles/{slug}": {
+      "schema": { "$ref": "#/entities/PublicCuratorProfile" },
+      "description": "PII-free public curator profile documents keyed by custom slug."
+    },
+    "/publicProfiles/{slug}/showcase/{itemId}": {
+      "schema": { "$ref": "#/entities/PublicCuratorShowcaseItem" },
+      "description": "Featured repositories displayed on a public curator profile page."
     }
   }
 }

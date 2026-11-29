@@ -7,9 +7,10 @@ import {
   MAX_MANIFEST_BYTES,
   parsePackageJsonManifest,
   parseRequirementsTxtManifest,
-} from '../src/lib/dependencyParser';
+} from '../src/lib/dependencyParser.ts';
 import type {
   AnalyticsContributorVelocityItem,
+  AnalyticsDailyCommitPoint,
   AnalyticsDayBucket,
   AnalyticsTopicItem,
   AnalyticsWeeklyCommitPoint,
@@ -1511,7 +1512,40 @@ apiRouter.get('/github/repo/:owner/:repo/analytics', async (req: Request, res: R
         });
     }
 
-    // Recent 30-day commit count (prefer stats last 4 weeks if stats > recent 100 cap, else exact 30d count)
+    // Build granular 30-day daily commit timeline (merging stats/commit_activity days + recent commits)
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const nowUtcDate = new Date(nowMs);
+    const todayUtcMs = Date.UTC(
+      nowUtcDate.getUTCFullYear(),
+      nowUtcDate.getUTCMonth(),
+      nowUtcDate.getUTCDate()
+    );
+    const dailyDates: string[] = [];
+    const statsDailyMap = new Map<string, number>();
+    const commitsDailyMap = new Map<string, number>();
+
+    for (let offset = 29; offset >= 0; offset -= 1) {
+      const iso = new Date(todayUtcMs - offset * DAY_MS).toISOString().slice(0, 10);
+      dailyDates.push(iso);
+      statsDailyMap.set(iso, 0);
+      commitsDailyMap.set(iso, 0);
+    }
+
+    if (statsRaw.length > 0) {
+      for (const entry of statsRaw.slice(-6)) {
+        if (typeof entry.week !== 'number' || !Array.isArray(entry.days)) continue;
+        const weekStartMs = entry.week * 1000;
+        for (let dIdx = 0; dIdx < 7; dIdx += 1) {
+          const dayIso = new Date(weekStartMs + dIdx * DAY_MS).toISOString().slice(0, 10);
+          if (statsDailyMap.has(dayIso)) {
+            const count = typeof entry.days[dIdx] === 'number' ? Math.max(0, entry.days[dIdx]) : 0;
+            statsDailyMap.set(dayIso, (statsDailyMap.get(dayIso) ?? 0) + count);
+          }
+        }
+      }
+    }
+
+    // Recent 30-day commit count & author velocity
     let exactRecent30d = 0;
     const recentAuthorCounts = new Map<
       string,
@@ -1522,8 +1556,14 @@ apiRouter.get('/github/repo/:owner/:repo/analytics', async (req: Request, res: R
       const dateStr = c.commit?.author?.date || c.commit?.committer?.date;
       if (dateStr) {
         const ts = Date.parse(dateStr);
-        if (Number.isFinite(ts) && ts >= thirtyDaysAgoMs) {
-          exactRecent30d += 1;
+        if (Number.isFinite(ts)) {
+          if (ts >= thirtyDaysAgoMs) {
+            exactRecent30d += 1;
+          }
+          const dayIso = new Date(ts).toISOString().slice(0, 10);
+          if (commitsDailyMap.has(dayIso)) {
+            commitsDailyMap.set(dayIso, (commitsDailyMap.get(dayIso) ?? 0) + 1);
+          }
         }
       }
       const login = c.author?.login || c.commit?.author?.name || '';
@@ -1546,6 +1586,26 @@ apiRouter.get('/github/repo/:owner/:repo/analytics', async (req: Request, res: R
       }
     }
 
+    const mergedDailyCounts = dailyDates.map((iso) =>
+      Math.max(statsDailyMap.get(iso) ?? 0, commitsDailyMap.get(iso) ?? 0)
+    );
+    const dailyCommitsLast30d: AnalyticsDailyCommitPoint[] = dailyDates.map((iso, idx) => {
+      const startIdx = Math.max(0, idx - 6);
+      let windowSum = 0;
+      for (let j = startIdx; j <= idx; j += 1) {
+        windowSum += mergedDailyCounts[j];
+      }
+      const rollingAvg = Math.round((windowSum / (idx - startIdx + 1)) * 10) / 10;
+      return {
+        date: iso,
+        label: formatAnalyticsWeekLabel(iso),
+        commits: mergedDailyCounts[idx],
+        rollingAvg,
+      };
+    });
+
+    const dailyTotal30d = mergedDailyCounts.reduce((sum, n) => sum + n, 0);
+
     const last4WeeksTotal = weeklyCommits
       .slice(-4)
       .reduce((sum, w) => sum + w.commits, 0);
@@ -1554,7 +1614,9 @@ apiRouter.get('/github/repo/:owner/:repo/analytics', async (req: Request, res: R
       .reduce((sum, w) => sum + w.commits, 0);
 
     const commitsLast30d =
-      commitSource === 'stats' ? Math.max(last4WeeksTotal, exactRecent30d) : exactRecent30d;
+      commitSource === 'stats'
+        ? Math.max(dailyTotal30d, last4WeeksTotal, exactRecent30d)
+        : Math.max(dailyTotal30d, exactRecent30d);
 
     const recent12Weeks = weeklyCommits.slice(-12);
     const commitsPerWeekAvg =
@@ -1685,6 +1747,7 @@ apiRouter.get('/github/repo/:owner/:repo/analytics', async (req: Request, res: R
       commitsPerWeekAvg,
       peakWeekCommits,
       commitTrendPct,
+      dailyCommitsLast30d,
       weeklyCommits,
       dayOfWeek,
       recentCommitWindowCount,

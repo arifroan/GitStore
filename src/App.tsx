@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
+  Compass,
   Download,
+  Replace,
   SlidersHorizontal,
 } from 'lucide-react';
 import {
   CURATED_APPS,
   HERO_SHOWCASE_IMAGE,
+  STORE_CATEGORIES,
 } from './data/curatedApps';
 import {
   fetchGitHubOrgRepos,
@@ -32,16 +35,24 @@ import type {
   StarsSyncOutcome,
   StoreApp,
   TopicHub,
+  UserCommunityActivityItem,
+  UserDeveloperProfile,
 } from './types/store';
 import Header from './components/Header';
 import AppCard from './components/AppCard';
 import RepoDetailView from './components/RepoDetailView';
 import LibraryDrawer from './components/LibraryDrawer';
+import LibraryWorkspaceView from './components/LibraryWorkspaceView';
+import ProfileView, { type ProfileTabId } from './components/ProfileView';
+import PublicCuratorProfileView from './components/PublicCuratorProfileView';
 import OpenRepoModal from './components/OpenRepoModal';
 import AuthModal from './components/AuthModal';
 import TopRankingsSection from './components/TopRankingsSection';
 import TrendingReposSection from './components/TrendingReposSection';
 import TopicHubsStrip from './components/TopicHubsStrip';
+import OpenSourceAlternativesSection from './components/OpenSourceAlternativesSection';
+import DiscoveryHubSection from './components/DiscoveryHubSection';
+import StackFinderModal from './components/StackFinderModal';
 import CuratedCatalogSection, {
   INITIAL_CURATED_CATALOG_STATE,
   type CuratedCatalogState,
@@ -54,29 +65,46 @@ import SearchAutocomplete from './components/SearchAutocomplete';
 import CompareBar from './components/CompareBar';
 import RepoCompareModal from './components/RepoCompareModal';
 import SharedLibraryView from './components/SharedLibraryView';
+import { NetworkToast, OfflineStatusBar } from './components/NetworkStatusUI';
+import { useNetworkStatus } from './hooks/useNetworkStatus';
 import {
+  buildPublicCuratorProfileUrl,
+  parseCuratorSlugFromSearch,
+  parseRepoShareRouteFromSearch,
   parseShareRouteFromSearch,
+  type ActiveRepoShareRoute,
   type ActiveShareRoute,
   type SharedLibrarySnapshot,
+  type SharedRepoFinding,
 } from './lib/libraryShare';
 import { useFirebaseAuth } from './contexts/FirebaseAuthContext';
 import { StoreQuickActionsProvider } from './context/StoreQuickActionsContext';
 import {
+  batchDeleteSavedRepositories,
+  batchUpdateSavedRepositoriesCuration,
   clearSavedRepositories,
   deleteConnectedOrganization,
   deleteLibraryCollection,
+  deleteRepoReview,
   deleteSavedRepository,
   ensureUserProfile,
+  fetchSharedRepoLink,
   generateCollectionId,
+  publishPublicCuratorProfile,
   sanitizeCollectionColor,
+  sanitizeCollectionDescription,
   sanitizeCollectionId,
   sanitizePersonalNote,
   sanitizePersonalTags,
   subscribeUserCollections,
+  subscribeUserCommunityActivity,
   subscribeUserLibrary,
   subscribeUserOrganizations,
+  toggleRepoUpvote,
   toOrgDocId,
+  unpublishPublicCuratorProfile,
   updateSavedRepositoryCuration,
+  updateUserDeveloperProfile,
   updateUserStarsSyncConfig,
   upsertConnectedOrganization,
   upsertLibraryCollection,
@@ -100,6 +128,20 @@ const DEFAULT_STARS_SYNC_CONFIG: GitHubStarsSyncConfig = {
   username: null,
   collectionId: null,
   lastSyncedAt: null,
+};
+const DEFAULT_DEVELOPER_PROFILE: UserDeveloperProfile = {
+  displayName: '',
+  githubUsername: null,
+  photoUrl: null,
+  bio: '',
+  role: '',
+  location: '',
+  websiteUrl: '',
+  preferredStack: [],
+  publicProfileEnabled: false,
+  publicProfileSlug: null,
+  createdAt: null,
+  updatedAt: null,
 };
 const ORG_COLLECTION_COLORS: CollectionColor[] = [
   'blue',
@@ -242,6 +284,15 @@ export default function App() {
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
 
+  // Real-time browser offline/online status and toast notifications
+  const {
+    isOffline,
+    checkIsOffline,
+    networkToast,
+    notifyOfflineBlocked,
+    dismissNetworkToast,
+  } = useNetworkStatus();
+
   // Firebase Auth & Sync State
   const {
     user,
@@ -269,6 +320,12 @@ export default function App() {
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [openRepoModalOpen, setOpenRepoModalOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [activeWorkspaceView, setActiveWorkspaceView] = useState<'store' | 'library' | 'profile'>(
+    'store'
+  );
+  const [profileInitialTab, setProfileInitialTab] = useState<ProfileTabId>('profile');
+  const [userProfile, setUserProfile] = useState<UserDeveloperProfile>(DEFAULT_DEVELOPER_PROFILE);
+  const [communityActivity, setCommunityActivity] = useState<UserCommunityActivityItem[]>([]);
 
   const libraryRef = useRef<LibraryItem[]>(library);
   const collectionsRef = useRef<LibraryCollection[]>(collections);
@@ -292,18 +349,141 @@ export default function App() {
   const [compareList, setCompareList] = useState<StoreApp[]>([]);
   const [compareModalOpen, setCompareModalOpen] = useState(false);
 
+  // Interactive Stack Finder Modal State
+  const [stackFinderOpen, setStackFinderOpen] = useState(false);
+
   // Public Shared Library Collection Route (?share=... or ?collection=...)
   const [activeShareRoute, setActiveShareRoute] = useState<ActiveShareRoute>(() =>
     typeof window !== 'undefined' ? parseShareRouteFromSearch(window.location.search) : null
   );
 
+  // Public Shared Single-Repository Finding Route (?r=<shareId> or ?repo=<owner>/<repo>)
+  const [activeRepoShareRoute, setActiveRepoShareRoute] = useState<ActiveRepoShareRoute>(() =>
+    typeof window !== 'undefined' ? parseRepoShareRouteFromSearch(window.location.search) : null
+  );
+  const [sharedRepoFinding, setSharedRepoFinding] = useState<SharedRepoFinding | null>(null);
+  const [sharedRepoLoading, setSharedRepoLoading] = useState(false);
+  const [sharedRepoError, setSharedRepoError] = useState<string | null>(null);
+
+  // Public Shareable Curator Profile Route (?curator=<slug>)
+  const [activeCuratorSlug, setActiveCuratorSlug] = useState<string | null>(() =>
+    typeof window !== 'undefined' ? parseCuratorSlugFromSearch(window.location.search) : null
+  );
+
   useEffect(() => {
     const handlePopState = () => {
       setActiveShareRoute(parseShareRouteFromSearch(window.location.search));
+      setActiveRepoShareRoute(parseRepoShareRouteFromSearch(window.location.search));
+      setActiveCuratorSlug(parseCuratorSlugFromSearch(window.location.search));
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
+
+  useEffect(() => {
+    if (!activeRepoShareRoute) {
+      setSharedRepoLoading(false);
+      setSharedRepoError(null);
+      return;
+    }
+
+    let cancelled = false;
+
+    const openFromFinding = (finding: SharedRepoFinding) => {
+      const curatedMatch =
+        CURATED_APPS.find(
+          (a) =>
+            a.owner.toLowerCase() === finding.owner.toLowerCase() &&
+            a.repo.toLowerCase() === finding.repo.toLowerCase()
+        ) ?? null;
+
+      const validCategories: ReadonlySet<StoreApp['category']> = new Set([
+        'Developer Tools',
+        'Desktop Apps',
+        'AI & Local ML',
+        'Creative & Media',
+        'CLI & Systems',
+        'Self-Hosted',
+        'Web & UI Frameworks',
+        'Databases & Backend',
+        'Security & Privacy',
+        'DevOps & Cloud',
+        'Mobile & Cross-Platform',
+        'Game Dev & 3D Graphics',
+        'Data Science & Engineering',
+        'Automation & AI Agents',
+      ]);
+      const safeCategory: StoreApp['category'] = validCategories.has(
+        finding.category as StoreApp['category']
+      )
+        ? (finding.category as StoreApp['category'])
+        : 'Developer Tools';
+
+      const fallbackInitialApp: StoreApp | null =
+        curatedMatch ??
+        (finding.source === 'cloud'
+          ? {
+              id: finding.fullName,
+              owner: finding.owner,
+              repo: finding.repo,
+              name: finding.name || finding.repo,
+              tagline: finding.description || '',
+              description: finding.description || '',
+              category: safeCategory,
+              platforms: ['macos', 'windows', 'linux'],
+              language: finding.language || 'Multi-language',
+              license: 'Open Source',
+              stars: finding.stars || 0,
+              forks: 0,
+              latestVersion: finding.defaultBranch || 'main',
+              updatedAt: finding.createdAt,
+              defaultBranch: finding.defaultBranch || 'main',
+              coverImage: '',
+            }
+          : null);
+
+      setSharedRepoFinding(finding);
+      setSharedRepoError(null);
+      setSharedRepoLoading(false);
+      setSelectedRepo({
+        owner: finding.owner,
+        repo: finding.repo,
+        initialApp: fallbackInitialApp,
+      });
+    };
+
+    if (activeRepoShareRoute.kind === 'url') {
+      openFromFinding(activeRepoShareRoute.finding);
+      return;
+    }
+
+    setSharedRepoLoading(true);
+    setSharedRepoError(null);
+
+    void fetchSharedRepoLink(activeRepoShareRoute.shareId)
+      .then((finding) => {
+        if (cancelled) return;
+        if (!finding) {
+          setSharedRepoLoading(false);
+          setSharedRepoError(
+            'This shared repository link could not be found or may have been removed.'
+          );
+          return;
+        }
+        openFromFinding(finding);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setSharedRepoLoading(false);
+        setSharedRepoError(
+          'Unable to load this shared repository link right now. Please try again shortly.'
+        );
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeRepoShareRoute]);
 
   const canSyncCloud = Boolean(authReady && user && user.emailVerified);
 
@@ -413,18 +593,21 @@ export default function App() {
     []
   );
 
-  const checkRepoReleases = useCallback(async (slugs: string[], signal?: AbortSignal) => {
-    if (slugs.length === 0) return;
-    try {
-      const batch = await fetchLatestReleasesBatch(slugs, signal);
-      if (signal?.aborted) return;
-      if (Object.keys(batch).length > 0) {
-        setLatestReleases((prev) => ({ ...prev, ...batch }));
+  const checkRepoReleases = useCallback(
+    async (slugs: string[], signal?: AbortSignal) => {
+      if (slugs.length === 0 || checkIsOffline()) return;
+      try {
+        const batch = await fetchLatestReleasesBatch(slugs, signal);
+        if (signal?.aborted) return;
+        if (Object.keys(batch).length > 0) {
+          setLatestReleases((prev) => ({ ...prev, ...batch }));
+        }
+      } catch {
+        // Ignore abort or transient network errors; indicator simply remains off
       }
-    } catch {
-      // Ignore abort or transient network errors; indicator simply remains off
-    }
-  }, []);
+    },
+    [checkIsOffline]
+  );
 
   // Automatically check latest releases for visited repos referenced in recent search history
   useEffect(() => {
@@ -500,12 +683,21 @@ export default function App() {
       setCollections(loadCollections());
       setConnectedOrgs(loadConnectedOrgs());
       setStarsSyncConfig(loadStarsSyncConfig());
+      setUserProfile(DEFAULT_DEVELOPER_PROFILE);
+      setCommunityActivity([]);
       return;
     }
 
     if (!user.emailVerified) {
       setSyncStatus('unverified');
       setSyncError(null);
+      setUserProfile({
+        ...DEFAULT_DEVELOPER_PROFILE,
+        displayName: user.displayName || githubUsername || '',
+        githubUsername,
+        photoUrl: user.photoURL,
+      });
+      setCommunityActivity([]);
       return;
     }
 
@@ -513,6 +705,7 @@ export default function App() {
     let unsubscribeLibrary: (() => void) | null = null;
     let unsubscribeCollections: (() => void) | null = null;
     let unsubscribeOrgs: (() => void) | null = null;
+    let unsubscribeActivity: (() => void) | null = null;
 
     setSyncStatus('syncing');
     setSyncError(null);
@@ -523,6 +716,7 @@ export default function App() {
         // Ensure Master Gate parent /users/{uid} exists before reading/writing subcollections
         const profile = await ensureUserProfile(user, githubUsername);
         if (cancelled) return;
+        setUserProfile(profile.profile);
         if (profile.githubUsername && profile.githubUsername !== githubUsername) {
           setSyncedGitHubUsername(profile.githubUsername);
         }
@@ -561,6 +755,7 @@ export default function App() {
                 id: col.id,
                 name: col.name,
                 color: col.color,
+                description: col.description,
               })
             )
           );
@@ -656,6 +851,18 @@ export default function App() {
             }
           }
         );
+
+        unsubscribeActivity = subscribeUserCommunityActivity(
+          user,
+          (remoteActivity) => {
+            if (!cancelled) {
+              setCommunityActivity(remoteActivity);
+            }
+          },
+          () => {
+            // Non-blocking: activity log degrades silently if temporarily unavailable
+          }
+        );
       } catch (err) {
         if (!cancelled) {
           setSyncStatus('error');
@@ -673,6 +880,7 @@ export default function App() {
       if (unsubscribeLibrary) unsubscribeLibrary();
       if (unsubscribeCollections) unsubscribeCollections();
       if (unsubscribeOrgs) unsubscribeOrgs();
+      if (unsubscribeActivity) unsubscribeActivity();
     };
   }, [authReady, user]);
 
@@ -798,15 +1006,21 @@ export default function App() {
     }
   };
 
-  const handleCreateCollection = (name: string, color: CollectionColor) => {
+  const handleCreateCollection = (
+    name: string,
+    color: CollectionColor,
+    description?: string
+  ) => {
     const cleanName = name.trim().slice(0, 40);
     if (!cleanName) return;
     const safeColor = sanitizeCollectionColor(color);
+    const safeDesc = sanitizeCollectionDescription(description);
     const nowIso = new Date().toISOString();
     const newCol: LibraryCollection = {
       id: generateCollectionId(cleanName),
       name: cleanName,
       color: safeColor,
+      description: safeDesc,
       createdAt: nowIso,
       updatedAt: nowIso,
     };
@@ -819,6 +1033,7 @@ export default function App() {
             id: newCol.id,
             name: newCol.name,
             color: newCol.color,
+            description: safeDesc,
           })
         )
         .catch((err) => {
@@ -828,19 +1043,39 @@ export default function App() {
     }
   };
 
-  const handleUpdateCollection = (id: string, name: string, color: CollectionColor) => {
+  const handleUpdateCollection = (
+    id: string,
+    name: string,
+    color: CollectionColor,
+    description?: string
+  ) => {
     const cleanName = name.trim().slice(0, 40);
     if (!cleanName) return;
     const safeColor = sanitizeCollectionColor(color);
+    const safeDesc =
+      description !== undefined ? sanitizeCollectionDescription(description) : undefined;
     const nowIso = new Date().toISOString();
 
     setCollections((prev) =>
       prev.map((col) =>
-        col.id === id ? { ...col, name: cleanName, color: safeColor, updatedAt: nowIso } : col
+        col.id === id
+          ? {
+              ...col,
+              name: cleanName,
+              color: safeColor,
+              description: safeDesc !== undefined ? safeDesc : col.description,
+              updatedAt: nowIso,
+            }
+          : col
       )
     );
     if (canSyncCloud && user) {
-      void upsertLibraryCollection(user, { id, name: cleanName, color: safeColor }).catch((err) => {
+      void upsertLibraryCollection(user, {
+        id,
+        name: cleanName,
+        color: safeColor,
+        description: safeDesc,
+      }).catch((err) => {
         setSyncStatus('error');
         setSyncError(err instanceof Error ? err.message : 'Failed to update collection in cloud.');
       });
@@ -863,7 +1098,7 @@ export default function App() {
 
   const handleUpdateItemCuration = (
     fullName: string,
-    patch: { collectionId?: string | null; note?: string; tags?: string[] }
+    patch: { collectionId?: string | null; note?: string; tags?: string[]; pinned?: boolean }
   ) => {
     const target = library.find((item) => item.fullName === fullName);
     if (!target) return;
@@ -878,6 +1113,9 @@ export default function App() {
     if ('tags' in patch) {
       sanitizedPatch.tags = sanitizePersonalTags(patch.tags);
     }
+    if (typeof patch.pinned === 'boolean') {
+      sanitizedPatch.pinned = patch.pinned;
+    }
 
     setLibrary((prev) =>
       prev.map((item) => (item.fullName === fullName ? { ...item, ...sanitizedPatch } : item))
@@ -889,6 +1127,197 @@ export default function App() {
         setSyncError(err instanceof Error ? err.message : 'Failed to save note or collection change.');
       });
     }
+  };
+
+  const handleBulkMoveToCollection = (fullNames: string[], collectionId: string | null) => {
+    if (fullNames.length === 0) return;
+    const targetSet = new Set(fullNames);
+    const safeColId = sanitizeCollectionId(collectionId);
+    const matched = library.filter((item) => targetSet.has(item.fullName));
+    if (matched.length === 0) return;
+
+    setLibrary((prev) =>
+      prev.map((item) =>
+        targetSet.has(item.fullName) ? { ...item, collectionId: safeColId } : item
+      )
+    );
+    if (canSyncCloud && user) {
+      void batchUpdateSavedRepositoriesCuration(
+        user,
+        matched.map((item) => ({
+          owner: item.owner,
+          repo: item.repo,
+          patch: { collectionId: safeColId },
+        }))
+      ).catch((err) => {
+        setSyncStatus('error');
+        setSyncError(err instanceof Error ? err.message : 'Failed to move selected repositories.');
+      });
+    }
+  };
+
+  const handleBulkAddTag = (fullNames: string[], rawTag: string) => {
+    const cleanTag = rawTag.trim().replace(/\s+/g, ' ').slice(0, 24);
+    if (!cleanTag || fullNames.length === 0) return;
+    const targetSet = new Set(fullNames);
+    const updates: Array<{ owner: string; repo: string; patch: { tags: string[] } }> = [];
+
+    setLibrary((prev) =>
+      prev.map((item) => {
+        if (!targetSet.has(item.fullName)) return item;
+        const existing = item.tags ?? [];
+        if (
+          existing.length >= 5 ||
+          existing.some((t) => t.toLowerCase() === cleanTag.toLowerCase())
+        ) {
+          return item;
+        }
+        const nextTags = sanitizePersonalTags([...existing, cleanTag]);
+        updates.push({ owner: item.owner, repo: item.repo, patch: { tags: nextTags } });
+        return { ...item, tags: nextTags };
+      })
+    );
+
+    if (canSyncCloud && user && updates.length > 0) {
+      void batchUpdateSavedRepositoriesCuration(user, updates).catch((err) => {
+        setSyncStatus('error');
+        setSyncError(err instanceof Error ? err.message : 'Failed to tag selected repositories.');
+      });
+    }
+  };
+
+  const handleBulkTogglePin = (fullNames: string[], pinned: boolean) => {
+    if (fullNames.length === 0) return;
+    const targetSet = new Set(fullNames);
+    const matched = library.filter((item) => targetSet.has(item.fullName));
+    if (matched.length === 0) return;
+
+    setLibrary((prev) =>
+      prev.map((item) => (targetSet.has(item.fullName) ? { ...item, pinned } : item))
+    );
+    if (canSyncCloud && user) {
+      void batchUpdateSavedRepositoriesCuration(
+        user,
+        matched.map((item) => ({
+          owner: item.owner,
+          repo: item.repo,
+          patch: { pinned },
+        }))
+      ).catch((err) => {
+        setSyncStatus('error');
+        setSyncError(err instanceof Error ? err.message : 'Failed to update pinned repositories.');
+      });
+    }
+  };
+
+  const handleBulkRemove = (fullNames: string[]) => {
+    if (fullNames.length === 0) return;
+    const targetSet = new Set(fullNames);
+    const matched = library.filter((item) => targetSet.has(item.fullName));
+    if (matched.length === 0) return;
+
+    setLibrary((prev) => prev.filter((item) => !targetSet.has(item.fullName)));
+    if (canSyncCloud && user) {
+      void batchDeleteSavedRepositories(
+        user,
+        matched.map((item) => ({ owner: item.owner, repo: item.repo }))
+      ).catch((err) => {
+        setSyncStatus('error');
+        setSyncError(err instanceof Error ? err.message : 'Failed to remove selected repositories.');
+      });
+    }
+  };
+
+  const handleSaveUserProfile = async (patch: {
+    displayName: string;
+    githubUsername: string | null;
+    role: string;
+    location: string;
+    websiteUrl: string;
+    bio: string;
+    preferredStack: string[];
+  }) => {
+    if (!canSyncCloud || !user) {
+      throw new Error('Sign in with a verified account to save your profile.');
+    }
+    await ensureUserProfile(user, patch.githubUsername ?? githubUsername);
+    await updateUserDeveloperProfile(user, patch);
+    setUserProfile((prev) => ({
+      ...prev,
+      displayName: patch.displayName,
+      githubUsername: patch.githubUsername,
+      role: patch.role,
+      location: patch.location,
+      websiteUrl: patch.websiteUrl,
+      bio: patch.bio,
+      preferredStack: patch.preferredStack,
+      updatedAt: new Date().toISOString(),
+    }));
+    if (patch.githubUsername) {
+      setSyncedGitHubUsername(patch.githubUsername);
+    }
+  };
+
+  const handlePublishPublicProfile = async (slug: string): Promise<string> => {
+    if (!canSyncCloud || !user) {
+      throw new Error('Sign in with a verified account to publish your public showcase.');
+    }
+    const showcaseItems = [...library]
+      .sort((a, b) => {
+        const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
+        if (pinDiff !== 0) return pinDiff;
+        return b.stars - a.stars;
+      })
+      .slice(0, 12);
+
+    const reviewsCount = communityActivity.filter((a) => a.kind === 'review').length;
+    const upvotesCount = communityActivity.filter((a) => a.kind === 'upvote').length;
+
+    const publishedSlug = await publishPublicCuratorProfile(user, {
+      slug,
+      previousSlug: userProfile.publicProfileSlug,
+      profile: {
+        ...userProfile,
+        displayName: userProfile.displayName || user.displayName || githubUsername || 'Curator',
+        githubUsername: userProfile.githubUsername ?? githubUsername,
+        photoUrl: userProfile.photoUrl ?? user.photoURL,
+      },
+      showcaseItems,
+      stats: {
+        savedReposCount: library.length,
+        collectionsCount: collections.length,
+        reviewsCount,
+        upvotesCount,
+      },
+    });
+
+    setUserProfile((prev) => ({
+      ...prev,
+      publicProfileEnabled: true,
+      publicProfileSlug: publishedSlug,
+      updatedAt: new Date().toISOString(),
+    }));
+    return publishedSlug;
+  };
+
+  const handleUnpublishPublicProfile = async () => {
+    if (!canSyncCloud || !user) return;
+    await unpublishPublicCuratorProfile(user, userProfile.publicProfileSlug);
+    setUserProfile((prev) => ({
+      ...prev,
+      publicProfileEnabled: false,
+      updatedAt: new Date().toISOString(),
+    }));
+  };
+
+  const handleRemoveCommunityUpvote = async (owner: string, repo: string) => {
+    if (!canSyncCloud || !user) return;
+    await toggleRepoUpvote(user, owner, repo, true);
+  };
+
+  const handleDeleteCommunityReview = async (owner: string, repo: string) => {
+    if (!canSyncCloud || !user) return;
+    await deleteRepoReview(user, owner, repo);
   };
 
   const handleSaveToCollection = (app: StoreApp, collectionId: string | null) => {
@@ -1436,6 +1865,7 @@ export default function App() {
 
   // Automatic background sync when GitHub Stars auto-import is enabled
   useEffect(() => {
+    if (isOffline) return;
     if (!authReady) return;
     if (canSyncCloud && syncStatus !== 'synced') return;
     if (!starsSyncConfig.enabled || !starsSyncConfig.username) return;
@@ -1462,6 +1892,7 @@ export default function App() {
       // Error state is already recorded in starsSyncError for display inside LibraryDrawer
     });
   }, [
+    isOffline,
     authReady,
     canSyncCloud,
     syncStatus,
@@ -1472,7 +1903,21 @@ export default function App() {
     syncGitHubStarsIntoLibrary,
   ]);
 
+  const handleOpenRepoModal = () => {
+    if (checkIsOffline()) {
+      notifyOfflineBlocked('Opening remote GitHub repositories is paused while offline.');
+      return;
+    }
+    setOpenRepoModalOpen(true);
+  };
+
   const openRepository = (owner: string, repo: string, initialApp?: StoreApp | null) => {
+    if (checkIsOffline()) {
+      notifyOfflineBlocked(
+        'Repository navigation is paused while offline. Your saved library remains accessible.'
+      );
+      return;
+    }
     const matched =
       initialApp ??
       CURATED_APPS.find(
@@ -1505,6 +1950,13 @@ export default function App() {
       setActiveHub(null);
       setSearchResults([]);
       setSearchError(null);
+      return;
+    }
+
+    if (checkIsOffline()) {
+      notifyOfflineBlocked(
+        'Live GitHub search is unavailable while offline. Reconnect to search repositories.'
+      );
       return;
     }
 
@@ -1548,13 +2000,21 @@ export default function App() {
   };
 
   const handleExecuteSearch = (rawQuery: string) => {
+    const trimmed = rawQuery.trim();
+    const hasFilters = countActiveSearchFilters(searchFilters) > 0;
+    if ((trimmed || hasFilters) && checkIsOffline()) {
+      notifyOfflineBlocked(
+        'Live GitHub search is unavailable while offline. Reconnect to search repositories.'
+      );
+      return;
+    }
     setSearchInput(rawQuery);
     setActiveHub(null);
     void runGitHubSearch(rawQuery, searchSort, 1, true, searchFilters, null);
     const catalogEl = document.getElementById('catalog');
     if (
       catalogEl &&
-      (rawQuery.trim() || countActiveSearchFilters(searchFilters) > 0) &&
+      (trimmed || hasFilters) &&
       !parseRepoInput(rawQuery)
     ) {
       catalogEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -1562,9 +2022,15 @@ export default function App() {
   };
 
   const handleApplyFilters = (nextFilters: SearchFilterOptions) => {
-    setSearchFilters(nextFilters);
     const queryToUse = searchModeActive ? activeSearchQuery : searchInput;
     const hasFilters = countActiveSearchFilters(nextFilters) > 0;
+    if ((queryToUse.trim() || hasFilters) && checkIsOffline()) {
+      notifyOfflineBlocked(
+        'Applying live GitHub search filters requires an internet connection.'
+      );
+      return;
+    }
+    setSearchFilters(nextFilters);
     if (queryToUse.trim() || hasFilters) {
       void runGitHubSearch(queryToUse, searchSort, 1, false, nextFilters, activeHub);
       const catalogEl = document.getElementById('catalog');
@@ -1577,6 +2043,12 @@ export default function App() {
   };
 
   const handleResetFilters = () => {
+    if (activeSearchQuery.trim() && checkIsOffline()) {
+      notifyOfflineBlocked(
+        'Refreshing live search results requires an internet connection.'
+      );
+      return;
+    }
     setSearchFilters(EMPTY_SEARCH_FILTERS);
     setActiveHub(null);
     if (activeSearchQuery.trim()) {
@@ -1587,6 +2059,12 @@ export default function App() {
   };
 
   const handleSelectTopicHub = (hub: TopicHub) => {
+    if (checkIsOffline()) {
+      notifyOfflineBlocked(
+        'Browsing live GitHub topic hubs is unavailable while offline.'
+      );
+      return;
+    }
     const nextFilters: SearchFilterOptions = {
       language: hub.filters?.language ?? '',
       license: hub.filters?.license ?? '',
@@ -1607,6 +2085,12 @@ export default function App() {
     repo: string,
     initialApp?: StoreApp | null
   ) => {
+    if (checkIsOffline()) {
+      notifyOfflineBlocked(
+        'Repository navigation is paused while offline. Your saved library remains accessible.'
+      );
+      return;
+    }
     recordSearchHistory(`${owner}/${repo}`);
     openRepository(owner, repo, initialApp);
   };
@@ -1624,30 +2108,123 @@ export default function App() {
   const clearShareUrlParams = useCallback(() => {
     if (typeof window === 'undefined') return;
     const url = new URL(window.location.href);
-    if (url.searchParams.has('share') || url.searchParams.has('collection')) {
-      url.searchParams.delete('share');
-      url.searchParams.delete('collection');
+    const shareKeys = ['share', 'collection', 'r', 'repo', 'tab', 'finding', 'curator'];
+    let changed = false;
+    for (const key of shareKeys) {
+      if (url.searchParams.has(key)) {
+        url.searchParams.delete(key);
+        changed = true;
+      }
+    }
+    if (changed) {
       window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
     }
   }, []);
 
   const handleCloseSharedRoute = useCallback(() => {
     setActiveShareRoute(null);
+    setActiveRepoShareRoute(null);
+    setActiveCuratorSlug(null);
+    setSharedRepoFinding(null);
+    setSharedRepoError(null);
+    setActiveWorkspaceView('store');
     clearShareUrlParams();
   }, [clearShareUrlParams]);
 
-  const handlePreviewSharedRoute = useCallback((route: ActiveShareRoute, shareUrl: string) => {
-    if (!route) return;
+  const handlePreviewSharedRoute = useCallback(
+    (route: ActiveShareRoute, shareUrl: string) => {
+      if (!route) return;
+      if (checkIsOffline()) {
+        notifyOfflineBlocked('Navigating to shared collections requires an internet connection.');
+        return;
+      }
+      setSelectedRepo(null);
+      setActiveCuratorSlug(null);
+      setActiveWorkspaceView('store');
+      setActiveShareRoute(route);
+      try {
+        const parsed = new URL(shareUrl);
+        window.history.pushState({}, '', `${parsed.pathname}${parsed.search}`);
+      } catch {
+        // Ignore history push failure in restricted contexts
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [checkIsOffline, notifyOfflineBlocked]
+  );
+
+  const handleOpenSharedRepoShareId = useCallback(
+    (shareId: string, shareUrl: string) => {
+      if (checkIsOffline()) {
+        notifyOfflineBlocked('Opening shared repository links requires an internet connection.');
+        return;
+      }
+      setActiveShareRoute(null);
+      setActiveCuratorSlug(null);
+      setActiveWorkspaceView('store');
+      setActiveRepoShareRoute({ kind: 'cloud', shareId });
+      try {
+        const parsed = new URL(shareUrl);
+        window.history.pushState({}, '', `${parsed.pathname}${parsed.search}`);
+      } catch {
+        // Ignore history push failure in restricted contexts
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [checkIsOffline, notifyOfflineBlocked]
+  );
+
+  const handleOpenPublicProfile = useCallback(
+    (slug: string) => {
+      if (checkIsOffline()) {
+        notifyOfflineBlocked('Opening public curator profiles requires an internet connection.');
+        return;
+      }
+      setSelectedRepo(null);
+      setActiveShareRoute(null);
+      setActiveRepoShareRoute(null);
+      setSharedRepoFinding(null);
+      setSharedRepoError(null);
+      setActiveWorkspaceView('store');
+      setActiveCuratorSlug(slug);
+      try {
+        const parsed = new URL(buildPublicCuratorProfileUrl(slug));
+        window.history.pushState({}, '', `${parsed.pathname}${parsed.search}`);
+      } catch {
+        // Ignore history push failure
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [checkIsOffline, notifyOfflineBlocked]
+  );
+
+  const handleOpenLibraryWorkspace = useCallback(() => {
     setSelectedRepo(null);
-    setActiveShareRoute(route);
-    try {
-      const parsed = new URL(shareUrl);
-      window.history.pushState({}, '', `${parsed.pathname}${parsed.search}`);
-    } catch {
-      // Ignore history push failure in restricted contexts
-    }
+    setActiveShareRoute(null);
+    setActiveRepoShareRoute(null);
+    setActiveCuratorSlug(null);
+    setSharedRepoFinding(null);
+    setSharedRepoError(null);
+    clearShareUrlParams();
+    setActiveWorkspaceView('library');
     window.scrollTo({ top: 0, behavior: 'smooth' });
-  }, []);
+  }, [clearShareUrlParams]);
+
+  const handleOpenProfileWorkspace = useCallback(
+    (tab: ProfileTabId = 'profile') => {
+      setSelectedRepo(null);
+      setActiveShareRoute(null);
+      setActiveRepoShareRoute(null);
+      setActiveCuratorSlug(null);
+      setSharedRepoFinding(null);
+      setSharedRepoError(null);
+      clearShareUrlParams();
+      setProfileInitialTab(tab);
+      setActiveWorkspaceView('profile');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [clearShareUrlParams]
+  );
 
   const handleImportSharedCollection = useCallback(
     (snapshot: SharedLibrarySnapshot): { collectionName: string; addedCount: number } => {
@@ -1716,14 +2293,99 @@ export default function App() {
     [collections, library, canSyncCloud, user]
   );
 
+  const handleSaveBundleToCollection = useCallback(
+    (
+      title: string,
+      color: CollectionColor,
+      bundleApps: StoreApp[]
+    ): { collectionName: string; addedCount: number } => {
+      const nowIso = new Date().toISOString();
+      const desiredName = title.trim().slice(0, 40) || 'Starter Stack';
+      let targetCollection =
+        collections.find((c) => c.name.toLowerCase() === desiredName.toLowerCase()) ?? null;
+
+      if (!targetCollection) {
+        targetCollection = {
+          id: generateCollectionId(desiredName),
+          name: desiredName,
+          color: sanitizeCollectionColor(color),
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        setCollections((prev) => [...prev, targetCollection!]);
+        if (canSyncCloud && user) {
+          void upsertLibraryCollection(user, targetCollection).catch((err) => {
+            setSyncStatus('error');
+            setSyncError(err instanceof Error ? err.message : 'Failed to sync starter stack.');
+          });
+        }
+      }
+
+      const targetCollectionId = targetCollection.id;
+      const existingLower = new Set(library.map((item) => item.fullName.toLowerCase()));
+      const newItems: LibraryItem[] = [];
+
+      for (const app of bundleApps) {
+        const lower = app.id.toLowerCase();
+        if (existingLower.has(lower)) continue;
+        existingLower.add(lower);
+        newItems.push({
+          fullName: app.id,
+          owner: app.owner,
+          repo: app.repo,
+          name: app.name || app.repo,
+          description: app.description || app.tagline || 'Open-source repository on GitHub.',
+          category: app.category || 'Developer Tools',
+          language: app.language || 'Multi-language',
+          stars: app.stars || 0,
+          defaultBranch: app.defaultBranch || 'main',
+          installCommand: app.installHint?.command,
+          collectionId: targetCollectionId,
+          savedAt: nowIso,
+        });
+      }
+
+      if (newItems.length > 0) {
+        setLibrary((prev) => [...newItems, ...prev]);
+        if (canSyncCloud && user) {
+          void upsertSavedRepositoriesBatch(user, newItems).catch((err) => {
+            setSyncStatus('error');
+            setSyncError(err instanceof Error ? err.message : 'Failed to sync saved stack items.');
+          });
+        }
+      }
+
+      return {
+        collectionName: targetCollection.name,
+        addedCount: newItems.length,
+      };
+    },
+    [collections, library, canSyncCloud, user]
+  );
+
   const handleJumpToSection = (sectionId: string) => {
-    const needsStoreReturn = Boolean(selectedRepo || activeShareRoute);
+    const needsStoreReturn = Boolean(
+      selectedRepo ||
+        activeShareRoute ||
+        activeRepoShareRoute ||
+        activeCuratorSlug ||
+        activeWorkspaceView !== 'store'
+    );
     const needsSearchClear =
-      (sectionId === 'trending' || sectionId === 'hubs') && searchModeActive;
+      (sectionId === 'trending' ||
+        sectionId === 'hubs' ||
+        sectionId === 'alternatives' ||
+        sectionId === 'discover') &&
+      searchModeActive;
 
     if (needsStoreReturn) {
       setSelectedRepo(null);
       setActiveShareRoute(null);
+      setActiveRepoShareRoute(null);
+      setActiveCuratorSlug(null);
+      setSharedRepoFinding(null);
+      setSharedRepoError(null);
+      setActiveWorkspaceView('store');
       clearShareUrlParams();
     }
     if (needsSearchClear) {
@@ -1759,16 +2421,30 @@ export default function App() {
       <Header
         libraryCount={library.length}
         isSignedIn={Boolean(user)}
-        activeView={selectedRepo || activeShareRoute ? 'detail' : 'store'}
+        activeView={
+          selectedRepo || activeShareRoute || activeRepoShareRoute || activeCuratorSlug
+            ? 'detail'
+            : activeWorkspaceView
+        }
         onGoHome={() => {
           setSelectedRepo(null);
           setActiveShareRoute(null);
+          setActiveRepoShareRoute(null);
+          setActiveCuratorSlug(null);
+          setSharedRepoFinding(null);
+          setSharedRepoError(null);
+          setActiveWorkspaceView('store');
           clearShareUrlParams();
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
         onJumpToSection={handleJumpToSection}
-        onOpenRepoModal={() => setOpenRepoModalOpen(true)}
-        onOpenAuth={() => (user ? setLibraryOpen(true) : setAuthModalOpen(true))}
+        onOpenRepoModal={handleOpenRepoModal}
+        onOpenProfile={() => handleOpenProfileWorkspace('profile')}
+        onOpenLibrary={() => setLibraryOpen(true)}
+      />
+
+      <OfflineStatusBar
+        isOffline={isOffline}
         onOpenLibrary={() => setLibraryOpen(true)}
       />
 
@@ -1787,14 +2463,64 @@ export default function App() {
             collections={collections}
             isCompared={comparedSet.has(`${selectedRepo.owner}/${selectedRepo.repo}`)}
             comparedSet={comparedSet}
-            onBack={() => setSelectedRepo(null)}
-            onSelectRepo={openRepository}
+            user={user}
+            githubUsername={githubUsername}
+            sharedFinding={sharedRepoFinding}
+            onDismissSharedFinding={() => {
+              setSharedRepoFinding(null);
+              setActiveRepoShareRoute(null);
+              clearShareUrlParams();
+            }}
+            onOpenAuth={() => (user ? setLibraryOpen(true) : setAuthModalOpen(true))}
+            onBack={() => {
+              setSelectedRepo(null);
+              setActiveRepoShareRoute(null);
+              setSharedRepoFinding(null);
+              setSharedRepoError(null);
+              clearShareUrlParams();
+            }}
+            onSelectRepo={(nextOwner, nextRepo, nextInitialApp) => {
+              setSharedRepoFinding(null);
+              setActiveRepoShareRoute(null);
+              clearShareUrlParams();
+              openRepository(nextOwner, nextRepo, nextInitialApp);
+            }}
             onToggleSave={handleToggleSave}
             onUpdateItemCuration={handleUpdateItemCuration}
             onToggleCompare={handleToggleCompare}
             onOpenCompare={() => setCompareModalOpen(true)}
             onReleaseSnapshot={recordRepoVisit}
           />
+        ) : sharedRepoLoading ? (
+          <div className="max-w-xl mx-auto px-6 py-20 text-center">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] p-10">
+              <div className="mx-auto w-8 h-8 rounded-full border-2 border-slate-200 dark:border-slate-700 border-t-[#1D4ED8] dark:border-t-[#60A5FA] animate-spin" />
+              <h1 className="mt-4 font-display text-lg font-semibold text-[#111318] dark:text-slate-100">
+                Loading shared repository
+              </h1>
+              <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400">
+                Fetching curated finding details...
+              </p>
+            </div>
+          </div>
+        ) : sharedRepoError ? (
+          <div className="max-w-xl mx-auto px-6 py-20 text-center">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] p-10">
+              <h1 className="font-display text-xl font-semibold text-[#111318] dark:text-slate-100">
+                Shared link unavailable
+              </h1>
+              <p className="mt-2 text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                {sharedRepoError}
+              </p>
+              <button
+                type="button"
+                onClick={handleCloseSharedRoute}
+                className="mt-6 px-4 py-2 text-sm font-medium rounded-lg bg-[#111318] dark:bg-slate-100 text-white dark:text-[#0B0E14] hover:bg-[#1D4ED8] dark:hover:bg-[#3B82F6] dark:hover:text-white transition-colors cursor-pointer"
+              >
+                Explore Storefront
+              </button>
+            </div>
+          </div>
         ) : activeShareRoute ? (
           <SharedLibraryView
             route={activeShareRoute}
@@ -1803,6 +2529,74 @@ export default function App() {
             onInspectRepo={(owner, repo, initialApp) => openRepository(owner, repo, initialApp)}
             onToggleSave={handleToggleSave}
             onImportCollection={handleImportSharedCollection}
+          />
+        ) : activeCuratorSlug ? (
+          <PublicCuratorProfileView
+            slug={activeCuratorSlug}
+            savedSet={savedSet}
+            onBack={handleCloseSharedRoute}
+            onInspectRepo={(owner, repo) => openRepository(owner, repo)}
+            onToggleSave={handleToggleSave}
+          />
+        ) : activeWorkspaceView === 'library' ? (
+          <LibraryWorkspaceView
+            items={library}
+            collections={collections}
+            curatedApps={CURATED_APPS}
+            user={user}
+            githubUsername={githubUsername}
+            onGoStorefront={() => setActiveWorkspaceView('store')}
+            onOpenProfile={() => handleOpenProfileWorkspace('profile')}
+            onInspect={(owner, repo) => openRepository(owner, repo)}
+            onRemove={handleRemoveLibraryItem}
+            onCreateCollection={handleCreateCollection}
+            onUpdateCollection={handleUpdateCollection}
+            onDeleteCollection={handleDeleteCollection}
+            onUpdateItemCuration={handleUpdateItemCuration}
+            onBulkMoveToCollection={handleBulkMoveToCollection}
+            onBulkAddTag={handleBulkAddTag}
+            onBulkTogglePin={handleBulkTogglePin}
+            onBulkRemove={handleBulkRemove}
+            onPreviewSharedRoute={handlePreviewSharedRoute}
+          />
+        ) : activeWorkspaceView === 'profile' ? (
+          <ProfileView
+            initialTab={profileInitialTab}
+            user={user}
+            githubUsername={githubUsername}
+            userProfile={userProfile}
+            syncStatus={syncStatus}
+            syncError={syncError}
+            verificationSent={verificationSent}
+            authLoading={authLoading}
+            items={library}
+            collections={collections}
+            connectedOrganizations={connectedOrgs}
+            starsSyncConfig={starsSyncConfig}
+            starsSyncing={starsSyncing}
+            starsSyncError={starsSyncError}
+            communityActivity={communityActivity}
+            onGoStorefront={() => setActiveWorkspaceView('store')}
+            onOpenLibraryWorkspace={handleOpenLibraryWorkspace}
+            onOpenAuth={() => setAuthModalOpen(true)}
+            onSignOut={() => void signOutUser()}
+            onSendVerification={() => void sendVerification()}
+            onRefreshAuth={() => void refreshAuthUser()}
+            onSaveProfile={handleSaveUserProfile}
+            onPublishPublicProfile={handlePublishPublicProfile}
+            onUnpublishPublicProfile={handleUnpublishPublicProfile}
+            onPreviewPublicProfile={handleOpenPublicProfile}
+            onPreviewSharedRoute={handlePreviewSharedRoute}
+            onOpenSharedRepoShareId={handleOpenSharedRepoShareId}
+            onInspectRepo={(owner, repo) => openRepository(owner, repo)}
+            onRemoveUpvote={handleRemoveCommunityUpvote}
+            onDeleteReview={handleDeleteCommunityReview}
+            onConnectOrganization={handleConnectOrganization}
+            onSyncOrganization={handleSyncOrganization}
+            onDisconnectOrganization={handleDisconnectOrganization}
+            onEnableAutoImportStars={handleEnableAutoImportStars}
+            onDisableAutoImportStars={handleDisableAutoImportStars}
+            onSyncGitHubStars={handleSyncGitHubStars}
           />
         ) : (
           <>
@@ -1837,6 +2631,7 @@ export default function App() {
                         repoVisits={repoVisits}
                         latestReleases={latestReleases}
                         onCheckRepoReleases={checkRepoReleases}
+                        isOffline={isOffline}
                       />
 
                       {/* Quick-search links + Advanced Filters drawer toggle */}
@@ -1850,6 +2645,12 @@ export default function App() {
                                 <button
                                   type="button"
                                   onClick={() => {
+                                    if (checkIsOffline()) {
+                                      notifyOfflineBlocked(
+                                        'Live GitHub search is unavailable while offline. Reconnect to search repositories.'
+                                      );
+                                      return;
+                                    }
                                     setSearchInput(term);
                                     setActiveHub(null);
                                     void runGitHubSearch(term, 'stars', 1, true, searchFilters, null);
@@ -1866,24 +2667,44 @@ export default function App() {
                           )}
                         </div>
 
-                        <button
-                          type="button"
-                          aria-expanded={heroFiltersOpen}
-                          onClick={() => setHeroFiltersOpen((prev) => !prev)}
-                          className={`inline-flex items-center gap-1.5 font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                            heroFiltersOpen || countActiveSearchFilters(searchFilters) > 0
-                              ? 'text-[#1D4ED8] dark:text-[#60A5FA]'
-                              : 'text-slate-600 dark:text-slate-300 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA]'
-                          }`}
-                        >
-                          <SlidersHorizontal className="w-3.5 h-3.5" />
-                          <span>
-                            Advanced Filters
-                            {countActiveSearchFilters(searchFilters) > 0
-                              ? ` (${countActiveSearchFilters(searchFilters)})`
-                              : ''}
-                          </span>
-                        </button>
+                        <div className="flex flex-wrap items-center gap-4">
+                          <button
+                            type="button"
+                            onClick={() => handleJumpToSection('alternatives')}
+                            className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-300 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] hover:underline underline-offset-2 transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            <Replace className="w-3.5 h-3.5" />
+                            <span>OSS Alternatives</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setStackFinderOpen(true)}
+                            className="inline-flex items-center gap-1.5 font-medium text-[#1D4ED8] dark:text-[#60A5FA] hover:underline underline-offset-2 transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            <Compass className="w-3.5 h-3.5" />
+                            <span>Stack Finder</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            aria-expanded={heroFiltersOpen}
+                            onClick={() => setHeroFiltersOpen((prev) => !prev)}
+                            className={`inline-flex items-center gap-1.5 font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                              heroFiltersOpen || countActiveSearchFilters(searchFilters) > 0
+                                ? 'text-[#1D4ED8] dark:text-[#60A5FA]'
+                                : 'text-slate-600 dark:text-slate-300 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA]'
+                            }`}
+                          >
+                            <SlidersHorizontal className="w-3.5 h-3.5" />
+                            <span>
+                              Advanced Filters
+                              {countActiveSearchFilters(searchFilters) > 0
+                                ? ` (${countActiveSearchFilters(searchFilters)})`
+                                : ''}
+                            </span>
+                          </button>
+                        </div>
                       </div>
 
                       {heroFiltersOpen && (
@@ -1901,9 +2722,11 @@ export default function App() {
                     <div className="mt-10 pt-6 border-t border-slate-100 dark:border-slate-800/80 grid grid-cols-3 gap-6 max-w-lg">
                       <div>
                         <div className="font-mono text-lg font-semibold text-[#111318] dark:text-slate-100 tabular-nums">
-                          100%
+                          {CURATED_APPS.length}+
                         </div>
-                        <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Official GitHub binaries</div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                          Curated apps in {STORE_CATEGORIES.length - 1} domains
+                        </div>
                       </div>
                       <div>
                         <div className="font-mono text-lg font-semibold text-[#111318] dark:text-slate-100 tabular-nums">
@@ -1915,7 +2738,7 @@ export default function App() {
                         <div className="font-mono text-lg font-semibold text-[#111318] dark:text-slate-100 tabular-nums">
                           Live API
                         </div>
-                        <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">README & source explorer</div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Health grades & release radar</div>
                       </div>
                     </div>
                   </div>
@@ -1965,6 +2788,14 @@ export default function App() {
                               spotlightApp.defaultBranch
                             )}
                             rel="noopener noreferrer"
+                            onClick={(e) => {
+                              if (checkIsOffline()) {
+                                e.preventDefault();
+                                notifyOfflineBlocked(
+                                  'Downloading source archives requires an internet connection.'
+                                );
+                              }
+                            }}
                             className="px-3.5 py-2 rounded-lg border border-white/30 bg-white/10 hover:bg-white/20 text-white text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
                           >
                             <Download className="w-3.5 h-3.5" />
@@ -1996,6 +2827,37 @@ export default function App() {
                 }
                 onToggleSave={handleToggleSave}
                 onToggleCompare={handleToggleCompare}
+              />
+            )}
+
+            {/* Section 3.5: Dedicated Open-Source Alternatives Directory */}
+            {!searchModeActive && (
+              <OpenSourceAlternativesSection
+                apps={CURATED_APPS}
+                savedSet={savedSet}
+                savedCollectionByRepo={savedCollectionByRepo}
+                collections={collections}
+                comparedSet={comparedSet}
+                onSelectApp={(selected) =>
+                  openRepository(selected.owner, selected.repo, selected)
+                }
+                onToggleSave={handleToggleSave}
+                onToggleCompare={handleToggleCompare}
+                onSaveBundleToCollection={handleSaveBundleToCollection}
+              />
+            )}
+
+            {/* Section 3.75: Curated Discovery Hub (Starter Stacks, Live Release Radar, Spotlights) */}
+            {!searchModeActive && (
+              <DiscoveryHubSection
+                apps={CURATED_APPS}
+                savedSet={savedSet}
+                onSelectApp={(selected) =>
+                  openRepository(selected.owner, selected.repo, selected)
+                }
+                onToggleSave={handleToggleSave}
+                onSaveBundleToCollection={handleSaveBundleToCollection}
+                onOpenStackFinder={() => setStackFinderOpen(true)}
               />
             )}
 
@@ -2045,6 +2907,12 @@ export default function App() {
                             key={opt.id}
                             type="button"
                             onClick={() => {
+                              if (checkIsOffline()) {
+                                notifyOfflineBlocked(
+                                  'Sorting live GitHub search results requires an internet connection.'
+                                );
+                                return;
+                              }
                               setSearchSort(opt.id);
                               void runGitHubSearch(
                                 activeSearchQuery,
@@ -2244,7 +3112,7 @@ export default function App() {
               }
               onToggleSave={handleToggleSave}
               onToggleCompare={handleToggleCompare}
-              onOpenRepoModal={() => setOpenRepoModalOpen(true)}
+              onOpenRepoModal={handleOpenRepoModal}
             />
           </>
         )}
@@ -2261,14 +3129,14 @@ export default function App() {
           <div className="flex items-center gap-5">
             <button
               type="button"
-              onClick={() => (user ? setLibraryOpen(true) : setAuthModalOpen(true))}
+              onClick={() => handleOpenProfileWorkspace('profile')}
               className="hover:text-[#111318] dark:hover:text-slate-100 transition-colors cursor-pointer"
             >
               {user
                 ? githubUsername
                   ? `@${githubUsername}`
-                  : `Account (${user.displayName || 'Synced'})`
-                : 'Sign in with GitHub'}
+                  : `Profile (${user.displayName || 'Synced'})`
+                : 'Profile & Sync'}
             </button>
             <button
               type="button"
@@ -2279,14 +3147,14 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setOpenRepoModalOpen(true)}
+              onClick={handleOpenRepoModal}
               className="hover:text-[#111318] dark:hover:text-slate-100 transition-colors cursor-pointer"
             >
               Open Any Repo
             </button>
             <button
               type="button"
-              onClick={() => setLibraryOpen(true)}
+              onClick={handleOpenLibraryWorkspace}
               className="hover:text-[#111318] dark:hover:text-slate-100 transition-colors cursor-pointer tabular-nums"
             >
               Library ({library.length})
@@ -2295,6 +3163,14 @@ export default function App() {
               href="https://github.com/explore"
               target="_blank"
               rel="noopener noreferrer"
+              onClick={(e) => {
+                if (checkIsOffline()) {
+                  e.preventDefault();
+                  notifyOfflineBlocked(
+                    'External navigation to GitHub Explore is unavailable while offline.'
+                  );
+                }
+              }}
               className="hover:text-[#111318] dark:hover:text-slate-100 transition-colors"
             >
               GitHub Explore
@@ -2303,7 +3179,7 @@ export default function App() {
         </div>
       </footer>
 
-      {/* Slide-over Library Drawer */}
+      {/* Slide-over Quick Library Drawer */}
       <LibraryDrawer
         open={libraryOpen}
         items={library}
@@ -2319,6 +3195,8 @@ export default function App() {
         verificationSent={verificationSent}
         authLoading={authLoading}
         onClose={() => setLibraryOpen(false)}
+        onOpenFullLibrary={handleOpenLibraryWorkspace}
+        onOpenProfile={handleOpenProfileWorkspace}
         onOpenAuth={() => {
           setLibraryOpen(false);
           setAuthModalOpen(true);
@@ -2333,11 +3211,6 @@ export default function App() {
         onUpdateCollection={handleUpdateCollection}
         onDeleteCollection={handleDeleteCollection}
         onUpdateItemCuration={handleUpdateItemCuration}
-        onConnectOrganization={handleConnectOrganization}
-        onSyncOrganization={handleSyncOrganization}
-        onDisconnectOrganization={handleDisconnectOrganization}
-        onEnableAutoImportStars={handleEnableAutoImportStars}
-        onDisableAutoImportStars={handleDisableAutoImportStars}
         onSyncGitHubStars={handleSyncGitHubStars}
         onPreviewSharedRoute={handlePreviewSharedRoute}
       />
@@ -2347,6 +3220,8 @@ export default function App() {
         open={openRepoModalOpen}
         onClose={() => setOpenRepoModalOpen(false)}
         onOpenRepo={(owner, repo) => openRepository(owner, repo)}
+        isOffline={isOffline}
+        onOfflineBlocked={notifyOfflineBlocked}
       />
 
       {/* Firebase Authentication Modal (GitHub & Google) */}
@@ -2376,6 +3251,22 @@ export default function App() {
         onRemoveSlot={handleRemoveCompareSlot}
         onSwap={handleSwapCompare}
         onInspect={(owner, repo, initialApp) => openRepository(owner, repo, initialApp)}
+      />
+
+      {/* Interactive 4-Step Stack Finder Wizard */}
+      <StackFinderModal
+        open={stackFinderOpen}
+        apps={CURATED_APPS}
+        onClose={() => setStackFinderOpen(false)}
+        onSelectApp={(selected) => openRepository(selected.owner, selected.repo, selected)}
+        onSaveBundleToCollection={handleSaveBundleToCollection}
+      />
+
+      {/* Subtle Offline / Reconnect Toast Notification */}
+      <NetworkToast
+        toast={networkToast}
+        onDismiss={dismissNetworkToast}
+        offsetForBottomBar={!compareModalOpen && compareList.length > 0}
       />
     </div>
     </StoreQuickActionsProvider>

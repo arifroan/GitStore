@@ -43,6 +43,18 @@ service cloud.firestore {
       return id is string && id.size() >= 8 && id.size() <= 32 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidSlug(slug) {
+      return slug is string && slug.size() >= 3 && slug.size() <= 32 && slug.matches('^[a-z0-9-]+$');
+    }
+
+    function isValidRepoKey(key) {
+      return key is string && key.size() >= 3 && key.size() <= 160 && key.matches('^[a-zA-Z0-9_.\\-]+$');
+    }
+
+    function isValidActivityKey(key) {
+      return key is string && key.size() >= 5 && key.size() <= 180 && key.matches('^(upvote|review)__[a-zA-Z0-9_.\\-]+$');
+    }
+
     function isValidTag(tag) {
       return tag is string && tag.size() >= 1 && tag.size() <= 24;
     }
@@ -58,6 +70,20 @@ service cloud.firestore {
         && (tags.size() < 5 || isValidTag(tags[4]));
     }
 
+    // Pillar 5: Total Array Guarding for bounded preferredStack list (max 8 items)
+    function isValidStackList(stack) {
+      return stack is list
+        && stack.size() <= 8
+        && (stack.size() < 1 || isValidTag(stack[0]))
+        && (stack.size() < 2 || isValidTag(stack[1]))
+        && (stack.size() < 3 || isValidTag(stack[2]))
+        && (stack.size() < 4 || isValidTag(stack[3]))
+        && (stack.size() < 5 || isValidTag(stack[4]))
+        && (stack.size() < 6 || isValidTag(stack[5]))
+        && (stack.size() < 7 || isValidTag(stack[6]))
+        && (stack.size() < 8 || isValidTag(stack[7]));
+    }
+
     // --- Validation Blueprint: UserProfile ---
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll(['uid', 'displayName', 'provider', 'createdAt', 'updatedAt'])
@@ -71,6 +97,13 @@ service cloud.firestore {
           'starsUsername',
           'starsCollectionId',
           'starsLastSyncedAt',
+          'bio',
+          'role',
+          'location',
+          'websiteUrl',
+          'preferredStack',
+          'publicProfileEnabled',
+          'publicProfileSlug',
           'createdAt',
           'updatedAt'
         ])
@@ -101,6 +134,18 @@ service cloud.firestore {
         ))
         && (!('starsCollectionId' in data) || isValidCollectionId(data.starsCollectionId))
         && (!('starsLastSyncedAt' in data) || data.starsLastSyncedAt is timestamp)
+        && (!('bio' in data) || (data.bio is string && data.bio.size() <= 280))
+        && (!('role' in data) || (data.role is string && data.role.size() <= 80))
+        && (!('location' in data) || (data.location is string && data.location.size() <= 80))
+        && (!('websiteUrl' in data) || (
+          data.websiteUrl is string
+          && data.websiteUrl.size() >= 9
+          && data.websiteUrl.size() <= 240
+          && data.websiteUrl.matches('^https://[^\\s]+$')
+        ))
+        && (!('preferredStack' in data) || isValidStackList(data.preferredStack))
+        && (!('publicProfileEnabled' in data) || data.publicProfileEnabled is bool)
+        && (!('publicProfileSlug' in data) || isValidSlug(data.publicProfileSlug))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -108,7 +153,7 @@ service cloud.firestore {
     // --- Validation Blueprint: LibraryCollection ---
     function isValidLibraryCollection(data, userId, collectionId) {
       return data.keys().hasAll(['id', 'ownerUid', 'name', 'color', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'ownerUid', 'name', 'color', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'name', 'color', 'description', 'createdAt', 'updatedAt'])
         && isValidCollectionId(data.id)
         && data.id == collectionId
         && data.ownerUid is string
@@ -122,6 +167,7 @@ service cloud.firestore {
         && data.name.size() <= 40
         && data.color is string
         && data.color in ['blue', 'emerald', 'amber', 'violet', 'rose', 'slate']
+        && (!('description' in data) || (data.description is string && data.description.size() <= 280))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -220,6 +266,7 @@ service cloud.firestore {
           'collectionId',
           'note',
           'tags',
+          'pinned',
           'createdAt',
           'updatedAt'
         ])
@@ -262,6 +309,53 @@ service cloud.firestore {
         && (!('collectionId' in data) || data.collectionId == null || isValidCollectionId(data.collectionId))
         && (!('note' in data) || (data.note is string && data.note.size() <= 500))
         && (!('tags' in data) || isValidTagList(data.tags))
+        && (!('pinned' in data) || data.pinned is bool)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Validation Blueprint: UserCommunityActivity ---
+    function isValidUserCommunityActivity(data, userId, activityKey) {
+      return data.keys().hasAll([
+          'activityKey',
+          'ownerUid',
+          'kind',
+          'repoKey',
+          'fullName',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'activityKey',
+          'ownerUid',
+          'kind',
+          'repoKey',
+          'fullName',
+          'rating',
+          'useCase',
+          'body',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidActivityKey(data.activityKey)
+        && data.activityKey == activityKey
+        && data.ownerUid is string
+        && data.ownerUid.size() >= 1
+        && data.ownerUid.size() <= 128
+        && data.ownerUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerUid == userId
+        && data.ownerUid == request.auth.uid
+        && data.kind is string
+        && data.kind in ['upvote', 'review']
+        && isValidRepoKey(data.repoKey)
+        && data.activityKey == data.kind + '__' + data.repoKey
+        && data.fullName is string
+        && data.fullName.size() >= 3
+        && data.fullName.size() <= 205
+        && data.fullName.matches('^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')
+        && (!('rating' in data) || (data.rating is int && data.rating >= 1 && data.rating <= 5))
+        && (!('useCase' in data) || (data.useCase is string && data.useCase.size() <= 40))
+        && (!('body' in data) || (data.body is string && data.body.size() <= 600))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -362,6 +456,466 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    // --- Validation Blueprint: SharedRepository ---
+    function isValidSharedRepository(data, shareId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerUid',
+          'fullName',
+          'owner',
+          'repo',
+          'name',
+          'description',
+          'category',
+          'language',
+          'stars',
+          'defaultBranch',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerUid',
+          'fullName',
+          'owner',
+          'repo',
+          'name',
+          'description',
+          'category',
+          'language',
+          'stars',
+          'defaultBranch',
+          'curator',
+          'note',
+          'tags',
+          'activeTab',
+          'createdAt'
+        ])
+        && isValidShareId(data.id)
+        && data.id == shareId
+        && data.ownerUid is string
+        && data.ownerUid.size() >= 1
+        && data.ownerUid.size() <= 128
+        && data.ownerUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerUid == request.auth.uid
+        && data.fullName is string
+        && data.fullName.size() >= 3
+        && data.fullName.size() <= 205
+        && data.fullName.matches('^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')
+        && data.owner is string
+        && data.owner.size() >= 1
+        && data.owner.size() <= 100
+        && data.owner.matches('^[A-Za-z0-9_.-]+$')
+        && data.repo is string
+        && data.repo.size() >= 1
+        && data.repo.size() <= 100
+        && data.repo.matches('^[A-Za-z0-9_.-]+$')
+        && data.fullName == data.owner + '/' + data.repo
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 120
+        && data.description is string
+        && data.description.size() <= 500
+        && data.category is string
+        && data.category.size() >= 1
+        && data.category.size() <= 60
+        && data.language is string
+        && data.language.size() >= 1
+        && data.language.size() <= 60
+        && data.stars is number
+        && data.stars >= 0
+        && data.stars <= 10000000
+        && data.defaultBranch is string
+        && data.defaultBranch.size() >= 1
+        && data.defaultBranch.size() <= 100
+        && (!('curator' in data) || (data.curator is string && data.curator.size() >= 1 && data.curator.size() <= 60))
+        && (!('note' in data) || (data.note is string && data.note.size() <= 500))
+        && (!('tags' in data) || isValidTagList(data.tags))
+        && (!('activeTab' in data) || (
+          data.activeTab is string
+          && data.activeTab in ['overview', 'readme', 'analytics', 'releases', 'dependencies', 'files', 'details']
+        ))
+        && data.createdAt is timestamp;
+    }
+
+    // --- Validation Blueprint: RepoUpvote ---
+    function isValidRepoUpvote(data, repoKey, userId) {
+      return data.keys().hasAll(['repoKey', 'fullName', 'ownerUid', 'createdAt'])
+        && data.keys().hasOnly(['repoKey', 'fullName', 'ownerUid', 'createdAt'])
+        && isValidRepoKey(data.repoKey)
+        && data.repoKey == repoKey
+        && data.fullName is string
+        && data.fullName.size() >= 3
+        && data.fullName.size() <= 205
+        && data.fullName.matches('^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')
+        && data.ownerUid is string
+        && data.ownerUid.size() >= 1
+        && data.ownerUid.size() <= 128
+        && data.ownerUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerUid == userId
+        && data.ownerUid == request.auth.uid
+        && data.createdAt is timestamp;
+    }
+
+    // --- Validation Blueprint: RepoReview ---
+    function isValidRepoReview(data, repoKey, userId) {
+      return data.keys().hasAll([
+          'repoKey',
+          'fullName',
+          'ownerUid',
+          'authorName',
+          'rating',
+          'body',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'repoKey',
+          'fullName',
+          'ownerUid',
+          'authorName',
+          'rating',
+          'useCase',
+          'body',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidRepoKey(data.repoKey)
+        && data.repoKey == repoKey
+        && data.fullName is string
+        && data.fullName.size() >= 3
+        && data.fullName.size() <= 205
+        && data.fullName.matches('^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')
+        && data.ownerUid is string
+        && data.ownerUid.size() >= 1
+        && data.ownerUid.size() <= 128
+        && data.ownerUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerUid == userId
+        && data.ownerUid == request.auth.uid
+        && data.authorName is string
+        && data.authorName.size() >= 1
+        && data.authorName.size() <= 60
+        && data.rating is int
+        && data.rating >= 1
+        && data.rating <= 5
+        && (!('useCase' in data) || (data.useCase is string && data.useCase.size() <= 40))
+        && data.body is string
+        && data.body.size() >= 10
+        && data.body.size() <= 600
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Validation Blueprint: PublicCuratorProfile ---
+    function isValidPublicCuratorProfile(data, slug) {
+      return data.keys().hasAll([
+          'slug',
+          'ownerUid',
+          'displayName',
+          'savedReposCount',
+          'collectionsCount',
+          'reviewsCount',
+          'upvotesCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'slug',
+          'ownerUid',
+          'displayName',
+          'githubUsername',
+          'avatarUrl',
+          'bio',
+          'role',
+          'location',
+          'websiteUrl',
+          'preferredStack',
+          'savedReposCount',
+          'collectionsCount',
+          'reviewsCount',
+          'upvotesCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidSlug(data.slug)
+        && data.slug == slug
+        && data.ownerUid is string
+        && data.ownerUid.size() >= 1
+        && data.ownerUid.size() <= 128
+        && data.ownerUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerUid == request.auth.uid
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 80
+        && (!('githubUsername' in data) || (
+          data.githubUsername is string
+          && data.githubUsername.size() >= 1
+          && data.githubUsername.size() <= 39
+          && data.githubUsername.matches('^[A-Za-z0-9-]+$')
+        ))
+        && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 500))
+        && (!('bio' in data) || (data.bio is string && data.bio.size() <= 280))
+        && (!('role' in data) || (data.role is string && data.role.size() <= 80))
+        && (!('location' in data) || (data.location is string && data.location.size() <= 80))
+        && (!('websiteUrl' in data) || (
+          data.websiteUrl is string
+          && data.websiteUrl.size() >= 9
+          && data.websiteUrl.size() <= 240
+          && data.websiteUrl.matches('^https://[^\\s]+$')
+        ))
+        && (!('preferredStack' in data) || isValidStackList(data.preferredStack))
+        && data.savedReposCount is int
+        && data.savedReposCount >= 0
+        && data.savedReposCount <= 100000
+        && data.collectionsCount is int
+        && data.collectionsCount >= 0
+        && data.collectionsCount <= 1000
+        && data.reviewsCount is int
+        && data.reviewsCount >= 0
+        && data.reviewsCount <= 10000
+        && data.upvotesCount is int
+        && data.upvotesCount >= 0
+        && data.upvotesCount <= 100000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Validation Blueprint: PublicCuratorShowcaseItem ---
+    function isValidPublicCuratorShowcaseItem(data, slug) {
+      return data.keys().hasAll([
+          'slug',
+          'ownerUid',
+          'fullName',
+          'owner',
+          'repo',
+          'name',
+          'description',
+          'category',
+          'language',
+          'stars',
+          'defaultBranch',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'slug',
+          'ownerUid',
+          'fullName',
+          'owner',
+          'repo',
+          'name',
+          'description',
+          'category',
+          'language',
+          'stars',
+          'defaultBranch',
+          'pinned',
+          'note',
+          'tags',
+          'createdAt'
+        ])
+        && isValidSlug(data.slug)
+        && data.slug == slug
+        && data.ownerUid is string
+        && data.ownerUid.size() >= 1
+        && data.ownerUid.size() <= 128
+        && data.ownerUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerUid == request.auth.uid
+        && data.fullName is string
+        && data.fullName.size() >= 3
+        && data.fullName.size() <= 205
+        && data.fullName.matches('^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')
+        && data.owner is string
+        && data.owner.size() >= 1
+        && data.owner.size() <= 100
+        && data.owner.matches('^[A-Za-z0-9_.-]+$')
+        && data.repo is string
+        && data.repo.size() >= 1
+        && data.repo.size() <= 100
+        && data.repo.matches('^[A-Za-z0-9_.-]+$')
+        && data.fullName == data.owner + '/' + data.repo
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 120
+        && data.description is string
+        && data.description.size() <= 500
+        && data.category is string
+        && data.category.size() >= 1
+        && data.category.size() <= 60
+        && data.language is string
+        && data.language.size() >= 1
+        && data.language.size() <= 60
+        && data.stars is number
+        && data.stars >= 0
+        && data.stars <= 10000000
+        && data.defaultBranch is string
+        && data.defaultBranch.size() >= 1
+        && data.defaultBranch.size() <= 100
+        && (!('pinned' in data) || data.pinned is bool)
+        && (!('note' in data) || (data.note is string && data.note.size() <= 500))
+        && (!('tags' in data) || isValidTagList(data.tags))
+        && data.createdAt is timestamp;
+    }
+
+    // --- Collection: /publicProfiles/{slug} ---
+    match /publicProfiles/{slug} {
+      allow get: if isValidSlug(slug);
+
+      // Pillar 8: Secure List Query — owners only
+      allow list: if isSignedIn()
+        && resource.data.ownerUid == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidSlug(slug)
+        && isValidPublicCuratorProfile(incoming(), slug)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow update: if isVerifiedUser()
+        && isValidSlug(slug)
+        && isValidPublicCuratorProfile(incoming(), slug)
+        && existing().ownerUid == request.auth.uid
+        && incoming().slug == existing().slug
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName',
+          'githubUsername',
+          'avatarUrl',
+          'bio',
+          'role',
+          'location',
+          'websiteUrl',
+          'preferredStack',
+          'savedReposCount',
+          'collectionsCount',
+          'reviewsCount',
+          'upvotesCount',
+          'updatedAt'
+        ])
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow delete: if isVerifiedUser()
+        && isValidSlug(slug)
+        && existing().ownerUid == request.auth.uid;
+
+      // --- Subcollection: /publicProfiles/{slug}/showcase/{itemId} ---
+      match /showcase/{itemId} {
+        allow get: if isValidSlug(slug)
+          && isValidId(itemId);
+
+        // Pillar 8: Secure List Query — bound strictly to parent slug without get()/exists()
+        allow list: if isValidSlug(slug)
+          && resource.data.slug == slug;
+
+        allow create: if isVerifiedUser()
+          && isValidSlug(slug)
+          && isValidId(itemId)
+          && isValidPublicCuratorShowcaseItem(incoming(), slug)
+          && incoming().createdAt == request.time
+          && existsAfter(/databases/$(database)/documents/publicProfiles/$(slug))
+          && getAfter(/databases/$(database)/documents/publicProfiles/$(slug)).data.ownerUid == request.auth.uid;
+
+        allow update: if false;
+
+        allow delete: if isVerifiedUser()
+          && isValidSlug(slug)
+          && isValidId(itemId)
+          && existing().ownerUid == request.auth.uid;
+      }
+    }
+
+    // --- Collection: /repoUpvotes/{repoKey}/votes/{userId} ---
+    match /repoUpvotes/{repoKey}/votes/{userId} {
+      allow get: if isValidRepoKey(repoKey)
+        && isValidId(userId);
+
+      // Pillar 8: Secure List Query — strictly bounded to single repoKey without get()/exists()
+      allow list: if isValidRepoKey(repoKey)
+        && resource.data.repoKey == repoKey;
+
+      allow create: if isVerifiedUser()
+        && isOwner(userId)
+        && isValidRepoKey(repoKey)
+        && isValidId(userId)
+        && isValidRepoUpvote(incoming(), repoKey, userId)
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow update: if false;
+
+      allow delete: if isVerifiedUser()
+        && isOwner(userId)
+        && isValidRepoKey(repoKey)
+        && isValidId(userId)
+        && existing().ownerUid == request.auth.uid;
+    }
+
+    // --- Collection: /repoReviews/{repoKey}/reviews/{userId} ---
+    match /repoReviews/{repoKey}/reviews/{userId} {
+      allow get: if isValidRepoKey(repoKey)
+        && isValidId(userId);
+
+      // Pillar 8: Secure List Query — strictly bounded to single repoKey without get()/exists()
+      allow list: if isValidRepoKey(repoKey)
+        && resource.data.repoKey == repoKey;
+
+      allow create: if isVerifiedUser()
+        && isOwner(userId)
+        && isValidRepoKey(repoKey)
+        && isValidId(userId)
+        && isValidRepoReview(incoming(), repoKey, userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow update: if isVerifiedUser()
+        && isOwner(userId)
+        && isValidRepoKey(repoKey)
+        && isValidId(userId)
+        && isValidRepoReview(incoming(), repoKey, userId)
+        && incoming().repoKey == existing().repoKey
+        && incoming().fullName == existing().fullName
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'authorName',
+          'rating',
+          'useCase',
+          'body',
+          'updatedAt'
+        ])
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow delete: if isVerifiedUser()
+        && isOwner(userId)
+        && isValidRepoKey(repoKey)
+        && isValidId(userId)
+        && existing().ownerUid == request.auth.uid;
+    }
+
+    // --- Collection: /sharedRepos/{shareId} ---
+    match /sharedRepos/{shareId} {
+      allow get: if isValidShareId(shareId);
+
+      // Pillar 8: Secure List Query — only owners can list their own shared repo links
+      allow list: if isSignedIn()
+        && resource.data.ownerUid == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidShareId(shareId)
+        && isValidSharedRepository(incoming(), shareId)
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow update: if false;
+
+      allow delete: if isVerifiedUser()
+        && isValidShareId(shareId)
+        && existing().ownerUid == request.auth.uid;
+    }
+
     // --- Collection: /sharedLibraries/{shareId} ---
     match /sharedLibraries/{shareId} {
       allow get: if isValidShareId(shareId);
@@ -451,6 +1005,19 @@ service cloud.firestore {
               || incoming().starsLastSyncedAt == request.time
             )
           )
+          // Action 3: Edit developer profile & public curator showcase settings
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName',
+            'githubUsername',
+            'bio',
+            'role',
+            'location',
+            'websiteUrl',
+            'preferredStack',
+            'publicProfileEnabled',
+            'publicProfileSlug',
+            'updatedAt'
+          ])
         );
 
       allow delete: if false;
@@ -485,7 +1052,7 @@ service cloud.firestore {
           && incoming().ownerUid == existing().ownerUid
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'color', 'updatedAt'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'color', 'description', 'updatedAt'])
           && exists(/databases/$(database)/documents/users/$(userId));
 
         allow delete: if isVerifiedUser()
@@ -549,6 +1116,49 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/users/$(userId));
       }
 
+      // --- Subcollection: /users/{userId}/communityActivity/{activityKey} ---
+      match /communityActivity/{activityKey} {
+        allow get: if isOwner(userId)
+          && isValidId(userId)
+          && isValidActivityKey(activityKey)
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        // Pillar 8: Secure List Query — validates resource.data without get()/exists()
+        allow list: if isOwner(userId)
+          && isValidId(userId)
+          && resource.data.ownerUid == request.auth.uid;
+
+        allow create: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidActivityKey(activityKey)
+          && isValidUserCommunityActivity(incoming(), userId, activityKey)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidActivityKey(activityKey)
+          && isValidUserCommunityActivity(incoming(), userId, activityKey)
+          && incoming().activityKey == existing().activityKey
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().kind == existing().kind
+          && incoming().repoKey == existing().repoKey
+          && incoming().fullName == existing().fullName
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['rating', 'useCase', 'body', 'updatedAt'])
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow delete: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidActivityKey(activityKey)
+          && exists(/databases/$(database)/documents/users/$(userId));
+      }
+
       // --- Subcollection: /users/{userId}/library/{itemId} ---
       match /library/{itemId} {
         allow get: if isOwner(userId)
@@ -594,13 +1204,15 @@ service cloud.firestore {
               'collectionId',
               'note',
               'tags',
+              'pinned',
               'updatedAt'
             ])
-            // Action 2: Update personal curation fields only (collection, note, tags)
+            // Action 2: Update personal curation fields only (collection, note, tags, pinned)
             || incoming().diff(existing()).affectedKeys().hasOnly([
               'collectionId',
               'note',
               'tags',
+              'pinned',
               'updatedAt'
             ])
           )

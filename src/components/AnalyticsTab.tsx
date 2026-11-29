@@ -17,6 +17,8 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
+  ComposedChart,
+  Line,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -25,6 +27,7 @@ import {
 import { useTheme } from '../contexts/ThemeContext';
 import { formatCompactNumber, toSafeExternalUrl } from '../lib/githubApi';
 import type {
+  AnalyticsDailyCommitPoint,
   AnalyticsWeeklyCommitPoint,
   GitHubRepoAnalyticsResponse,
 } from '../types/store';
@@ -59,6 +62,37 @@ function CommitFrequencyTooltip({ active, payload }: CommitTooltipProps) {
       </div>
       <div className="mt-0.5 font-mono font-semibold text-[#111318] dark:text-slate-100 tabular-nums">
         {point.commits.toLocaleString('en-US')} commit{point.commits === 1 ? '' : 's'}
+      </div>
+    </div>
+  );
+}
+
+interface DailyCommitTooltipProps {
+  active?: boolean;
+  payload?: Array<{ payload?: AnalyticsDailyCommitPoint }>;
+}
+
+function DailyCommitActivityTooltip({ active, payload }: DailyCommitTooltipProps) {
+  if (!active || !payload || payload.length === 0) return null;
+  const point = payload[0]?.payload;
+  if (!point) return null;
+
+  return (
+    <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161C29] px-3 py-2 shadow-md text-xs">
+      <div className="font-mono text-slate-500 dark:text-slate-400">
+        {point.label} ({point.date} UTC)
+      </div>
+      <div className="mt-1 flex items-center justify-between gap-4 font-mono tabular-nums">
+        <span className="text-slate-600 dark:text-slate-300">Commits</span>
+        <span className="font-semibold text-[#111318] dark:text-slate-100">
+          {point.commits.toLocaleString('en-US')}
+        </span>
+      </div>
+      <div className="mt-0.5 flex items-center justify-between gap-4 font-mono tabular-nums">
+        <span className="text-slate-600 dark:text-slate-300">7-day avg</span>
+        <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+          {point.rollingAvg.toFixed(1)} / day
+        </span>
       </div>
     </div>
   );
@@ -118,6 +152,26 @@ export default function AnalyticsTab({
     const peak = visibleWeeklyCommits.reduce((max, w) => Math.max(max, w.commits), 0);
     return { total, peak };
   }, [visibleWeeklyCommits]);
+
+  const daily30dSeries = useMemo(() => data?.dailyCommitsLast30d ?? [], [data?.dailyCommitsLast30d]);
+
+  const daily30dSummary = useMemo(() => {
+    if (daily30dSeries.length === 0) {
+      return { total: 0, activeDays: 0, avgPerDay: 0, peakDay: null as AnalyticsDailyCommitPoint | null };
+    }
+    let total = 0;
+    let activeDays = 0;
+    let peakDay: AnalyticsDailyCommitPoint | null = null;
+    for (const point of daily30dSeries) {
+      total += point.commits;
+      if (point.commits > 0) activeDays += 1;
+      if (!peakDay || point.commits > peakDay.commits) {
+        peakDay = point;
+      }
+    }
+    const avgPerDay = Math.round((total / daily30dSeries.length) * 10) / 10;
+    return { total, activeDays, avgPerDay, peakDay };
+  }, [daily30dSeries]);
 
   const effectiveTopics = useMemo(() => {
     if (data?.topics && data.topics.length > 0) {
@@ -327,6 +381,101 @@ export default function AnalyticsTab({
                 : ''}
             </div>
           </div>
+        </div>
+
+        {/* Granular 30-Day Daily Commit Activity Chart (Recharts) */}
+        <div className="px-5 sm:px-6 py-5 border-b border-slate-200 dark:border-slate-800">
+          <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
+            <div>
+              <h3 className="text-sm font-semibold text-[#111318] dark:text-slate-100 flex items-center gap-2">
+                <Activity className="w-4 h-4 text-[#1D4ED8] dark:text-[#60A5FA] shrink-0" aria-hidden="true" />
+                <span>30-Day Daily Commit Activity</span>
+              </h3>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                {daily30dSummary.total.toLocaleString('en-US')} commits · {daily30dSummary.activeDays}/30 active days · {daily30dSummary.avgPerDay.toFixed(1)}/day avg
+                {daily30dSummary.peakDay && daily30dSummary.peakDay.commits > 0
+                  ? ` · Peak: ${daily30dSummary.peakDay.commits} (${daily30dSummary.peakDay.label})`
+                  : ''}
+              </p>
+            </div>
+
+            <div className="flex items-center gap-4 text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
+              <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                <span
+                  aria-hidden="true"
+                  className="inline-block w-2.5 h-2.5 rounded-[2px] bg-[#1D4ED8]/75 dark:bg-[#3B82F6]/80"
+                />
+                <span>Daily commits</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                <span
+                  aria-hidden="true"
+                  className="inline-block w-3 h-0.5 rounded-full bg-emerald-600 dark:bg-emerald-400"
+                />
+                <span>7-day avg</span>
+              </span>
+            </div>
+          </div>
+
+          {daily30dSeries.length === 0 ? (
+            <div className="py-10 text-center text-xs text-slate-500 dark:text-slate-400">
+              Daily commit history is not available for this repository.
+            </div>
+          ) : daily30dSummary.total === 0 ? (
+            <div className="py-8 px-4 rounded-lg border border-slate-100 dark:border-slate-800/80 bg-[#FAFBFD] dark:bg-[#0E121B] text-center text-xs text-slate-500 dark:text-slate-400">
+              0 commits recorded on the default branch over the last 30 days. Check the weekly cadence below for earlier maintenance activity.
+            </div>
+          ) : (
+            <div className="h-56 w-full" aria-label="30-day daily commit activity chart">
+              <ResponsiveContainer width="100%" height="100%">
+                <ComposedChart
+                  data={daily30dSeries}
+                  margin={{ top: 8, right: 8, left: -18, bottom: 0 }}
+                >
+                  <CartesianGrid
+                    strokeDasharray="3 3"
+                    vertical={false}
+                    stroke={isDark ? '#1E293B' : '#E2E8F0'}
+                  />
+                  <XAxis
+                    dataKey="label"
+                    tick={{ fontSize: 11, fill: isDark ? '#94A3B8' : '#64748B' }}
+                    tickLine={false}
+                    axisLine={false}
+                    minTickGap={24}
+                  />
+                  <YAxis
+                    allowDecimals={false}
+                    tick={{ fontSize: 11, fill: isDark ? '#94A3B8' : '#64748B' }}
+                    tickLine={false}
+                    axisLine={false}
+                  />
+                  <Tooltip
+                    content={<DailyCommitActivityTooltip />}
+                    cursor={{
+                      fill: isDark ? 'rgba(148, 163, 184, 0.08)' : 'rgba(15, 23, 42, 0.04)',
+                    }}
+                  />
+                  <Bar
+                    dataKey="commits"
+                    name="Daily commits"
+                    fill={isDark ? 'rgba(59, 130, 246, 0.72)' : 'rgba(29, 78, 216, 0.72)'}
+                    radius={[3, 3, 0, 0]}
+                    maxBarSize={18}
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="rollingAvg"
+                    name="7-day avg"
+                    stroke={isDark ? '#34D399' : '#059669'}
+                    strokeWidth={2}
+                    dot={false}
+                    activeDot={{ r: 3.5, strokeWidth: 0, fill: isDark ? '#34D399' : '#059669' }}
+                  />
+                </ComposedChart>
+              </ResponsiveContainer>
+            </div>
+          )}
         </div>
 
         {/* Commit Frequency Bar Chart Section */}

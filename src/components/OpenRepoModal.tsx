@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowRight, X } from 'lucide-react';
+import { ArrowRight, WifiOff, X } from 'lucide-react';
 import { QUICK_LOOKUP_EXAMPLES } from '../data/curatedApps';
 import { parseRepoInput } from '../lib/githubApi';
 
@@ -7,12 +7,16 @@ interface OpenRepoModalProps {
   open: boolean;
   onClose: () => void;
   onOpenRepo: (owner: string, repo: string) => void;
+  isOffline?: boolean;
+  onOfflineBlocked?: (message?: string) => void;
 }
 
 export default function OpenRepoModal({
   open,
   onClose,
   onOpenRepo,
+  isOffline = false,
+  onOfflineBlocked,
 }: OpenRepoModalProps) {
   const [input, setInput] = useState('');
   const [error, setError] = useState('');
@@ -21,6 +25,11 @@ export default function OpenRepoModal({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isOffline) {
+      setError('You are currently offline. Reconnect to inspect remote GitHub repositories.');
+      onOfflineBlocked?.('Opening remote GitHub repositories is unavailable while offline.');
+      return;
+    }
     const parsed = parseRepoInput(input);
     if (!parsed) {
       setError('Enter a valid GitHub repository slug (e.g. ollama/ollama) or full GitHub URL.');
@@ -66,6 +75,16 @@ export default function OpenRepoModal({
           </button>
         </div>
 
+        {isOffline && (
+          <div
+            role="status"
+            className="mt-4 px-3 py-2 rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50/90 dark:bg-amber-950/35 text-xs text-amber-900 dark:text-amber-200 flex items-center gap-2"
+          >
+            <WifiOff className="w-3.5 h-3.5 shrink-0 text-amber-700 dark:text-amber-400" aria-hidden="true" />
+            <span>Working offline — repository lookup will resume once your connection returns.</span>
+          </div>
+        )}
+
         <form onSubmit={handleSubmit} className="mt-5">
           <label htmlFor="repo-lookup-input" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
             Repository URL or slug
@@ -85,7 +104,11 @@ export default function OpenRepoModal({
             />
             <button
               type="submit"
-              className="px-4 py-2.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] dark:bg-[#2563EB] dark:hover:bg-[#3B82F6] text-white text-sm font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className={`px-4 py-2.5 rounded-lg text-sm font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                isOffline
+                  ? 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-300/80 dark:hover:bg-slate-700'
+                  : 'bg-[#1D4ED8] hover:bg-[#1E40AF] dark:bg-[#2563EB] dark:hover:bg-[#3B82F6] text-white'
+              }`}
             >
               <span>Inspect</span>
               <ArrowRight className="w-4 h-4" />
@@ -108,6 +131,10 @@ export default function OpenRepoModal({
                   key={slug}
                   type="button"
                   onClick={() => {
+                    if (isOffline) {
+                      onOfflineBlocked?.('Opening remote GitHub repositories is unavailable while offline.');
+                      return;
+                    }
                     onOpenRepo(owner, repo);
                     onClose();
                   }}

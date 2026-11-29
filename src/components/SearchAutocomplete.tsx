@@ -8,6 +8,7 @@ import {
   Search,
   Star,
   TrendingUp,
+  WifiOff,
   X,
 } from 'lucide-react';
 import type { LatestReleaseSummary, RepoVisitRecord, StoreApp } from '../types/store';
@@ -32,6 +33,7 @@ interface SearchAutocompleteProps {
   repoVisits: Record<string, RepoVisitRecord>;
   latestReleases: Record<string, LatestReleaseSummary | null>;
   onCheckRepoReleases?: (slugs: string[]) => void;
+  isOffline?: boolean;
 }
 
 const TRENDING_SEARCHES = [
@@ -233,6 +235,7 @@ export default function SearchAutocomplete({
   repoVisits,
   latestReleases,
   onCheckRepoReleases,
+  isOffline = false,
 }: SearchAutocompleteProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
@@ -280,7 +283,7 @@ export default function SearchAutocomplete({
 
   // Debounced live GitHub repository suggestions
   useEffect(() => {
-    if (!isOpen || trimmed.length < 2 || directRepoRef) {
+    if (isOffline || !isOpen || trimmed.length < 2 || directRepoRef) {
       setLiveRepos([]);
       setLiveLoading(false);
       return;
@@ -310,7 +313,7 @@ export default function SearchAutocomplete({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [trimmed, isOpen, directRepoRef]);
+  }, [trimmed, isOpen, directRepoRef, isOffline]);
 
   // Build unified suggestion sections (matching YouTube / Google behavior)
   const {
@@ -463,7 +466,7 @@ export default function SearchAutocomplete({
 
   // Check latest releases on demand for any visited repo typed directly or matched in suggestions
   useEffect(() => {
-    if (!onCheckRepoReleases) return;
+    if (isOffline || !onCheckRepoReleases) return;
     const candidates: string[] = [];
 
     if (directRepoRef) {
@@ -486,7 +489,7 @@ export default function SearchAutocomplete({
     if (candidates.length > 0) {
       onCheckRepoReleases(candidates);
     }
-  }, [directRepoRef, isOpen, repoItems, repoVisits, latestReleases, onCheckRepoReleases]);
+  }, [directRepoRef, isOpen, repoItems, repoVisits, latestReleases, onCheckRepoReleases, isOffline]);
 
   // Compute new-release notifications for recent history & direct repo input
   const getNewReleaseForKey = (repoKey: string | null): LatestReleaseSummary | null => {
@@ -662,9 +665,19 @@ export default function SearchAutocomplete({
           </div>
           <button
             type="submit"
-            className="px-5 py-3 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] dark:bg-[#2563EB] dark:hover:bg-[#3B82F6] text-white text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            title={
+              isOffline
+                ? 'Working offline — live GitHub search requires an internet connection'
+                : undefined
+            }
+            className={`px-5 py-3 rounded-lg text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              isOffline
+                ? 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-300/80 dark:hover:bg-slate-700'
+                : 'bg-[#1D4ED8] hover:bg-[#1E40AF] dark:bg-[#2563EB] dark:hover:bg-[#3B82F6] text-white'
+            }`}
           >
-            Search GitHub
+            {isOffline && <WifiOff className="w-4 h-4 shrink-0" aria-hidden="true" />}
+            <span>{isOffline ? 'Offline' : 'Search GitHub'}</span>
           </button>
         </div>
       </form>
@@ -1002,6 +1015,12 @@ export default function SearchAutocomplete({
               </div>
             )}
           </div>
+          {isOffline && (
+            <div className="px-3.5 py-2 border-t border-slate-100 dark:border-slate-800 bg-amber-50/70 dark:bg-amber-950/30 flex items-center gap-2 text-[11px] text-amber-900 dark:text-amber-200">
+              <WifiOff className="w-3.5 h-3.5 shrink-0 text-amber-700 dark:text-amber-400" aria-hidden="true" />
+              <span>Working offline — live GitHub suggestions and search are paused.</span>
+            </div>
+          )}
         </div>
       )}
     </div>

@@ -16,8 +16,12 @@ import {
   Package,
   Scale,
   Share2,
+  Terminal,
+  ThumbsUp,
   Users,
+  X,
 } from 'lucide-react';
+import type { User } from 'firebase/auth';
 import type {
   GitHubContributorsSummary,
   GitHubLatestCommit,
@@ -32,6 +36,7 @@ import type {
   LatestReleaseSummary,
   LibraryCollection,
   LibraryItem,
+  RepoReviewItem,
   StoreApp,
 } from '../types/store';
 import {
@@ -72,6 +77,19 @@ import SourceBrowserTab from './SourceBrowserTab';
 import AnalyticsTab from './AnalyticsTab';
 import LicenseBadgeTooltip from './LicenseBadgeTooltip';
 import ReadmeTab from './ReadmeTab';
+import ShareRepoModal from './ShareRepoModal';
+import RepoHealthCard from './RepoHealthCard';
+import RepoCommunityPanel from './RepoCommunityPanel';
+import RepoAlternativesSection from './RepoAlternativesSection';
+import { computeRepoHealth } from '../lib/repoHealth';
+import { assessMaintenanceRisk } from '../lib/repoAlternatives';
+import {
+  deleteRepoReview,
+  fetchRepoCommunityData,
+  toggleRepoUpvote,
+  upsertRepoReview,
+} from '../lib/firebase';
+import type { RepoDetailTabId, SharedRepoFinding } from '../lib/libraryShare';
 
 interface RepoDetailViewProps {
   owner: string;
@@ -82,6 +100,11 @@ interface RepoDetailViewProps {
   collections?: LibraryCollection[];
   isCompared?: boolean;
   comparedSet?: Set<string>;
+  user?: User | null;
+  githubUsername?: string | null;
+  sharedFinding?: SharedRepoFinding | null;
+  onDismissSharedFinding?: () => void;
+  onOpenAuth?: () => void;
   onBack: () => void;
   onSelectRepo?: (owner: string, repo: string, initialApp?: StoreApp | null) => void;
   onToggleSave: (app: StoreApp) => void;
@@ -94,7 +117,7 @@ interface RepoDetailViewProps {
   onReleaseSnapshot?: (fullName: string, latest: LatestReleaseSummary | null) => void;
 }
 
-type DetailTab = 'overview' | 'readme' | 'analytics' | 'releases' | 'dependencies' | 'files' | 'details';
+type DetailTab = RepoDetailTabId;
 
 const PLATFORM_ORDER: AssetPlatform[] = [
   'macOS',
@@ -142,6 +165,11 @@ export default function RepoDetailView({
   collections = [],
   isCompared = false,
   comparedSet,
+  user = null,
+  githubUsername = null,
+  sharedFinding = null,
+  onDismissSharedFinding,
+  onOpenAuth,
   onBack,
   onSelectRepo,
   onToggleSave,
@@ -150,7 +178,8 @@ export default function RepoDetailView({
   onOpenCompare,
   onReleaseSnapshot,
 }: RepoDetailViewProps) {
-  const [activeTab, setActiveTab] = useState<DetailTab>('overview');
+  const [activeTab, setActiveTab] = useState<DetailTab>(sharedFinding?.activeTab ?? 'overview');
+  const [shareModalOpen, setShareModalOpen] = useState(false);
   const [repoData, setRepoData] = useState<GitHubRepoResponse | null>(null);
   const [releases, setReleases] = useState<GitHubRelease[]>([]);
   const [readme, setReadme] = useState<string>('');
@@ -183,9 +212,11 @@ export default function RepoDetailView({
     initialApp?.installHint ? 'hint' : 'git'
   );
   const [copiedCmd, setCopiedCmd] = useState(false);
+  const [cloneCopied, setCloneCopied] = useState(false);
   const [shareStatus, setShareStatus] = useState<'idle' | 'shared' | 'copied'>('idle');
-  const [shareToastVisible, setShareToastVisible] = useState(false);
+  const [toastFeedback, setToastFeedback] = useState<{ label: string; detail: string } | null>(null);
   const shareToastTimerRef = useRef<number | null>(null);
+  const cloneCopiedTimerRef = useRef<number | null>(null);
 
   // Dependencies tab state (lazy-loaded on tab activation)
   const [dependenciesData, setDependenciesData] = useState<GitHubRepoDependenciesResponse | null>(null);
@@ -201,11 +232,19 @@ export default function RepoDetailView({
   const [analyticsLoaded, setAnalyticsLoaded] = useState(false);
   const analyticsRequestIdRef = useRef(0);
 
+  // Firebase Community Upvotes & Reviews state
+  const [communityVoters, setCommunityVoters] = useState<string[]>([]);
+  const [communityReviews, setCommunityReviews] = useState<RepoReviewItem[]>([]);
+  const [communityLoading, setCommunityLoading] = useState(true);
+  const [communityError, setCommunityError] = useState<string | null>(null);
+  const [upvoting, setUpvoting] = useState(false);
+
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setError(null);
-    setActiveTab('overview');
+    setActiveTab(sharedFinding?.activeTab ?? 'overview');
+    setShareModalOpen(false);
     setReadme('');
     setReadmeMeta(null);
     setReadmeLoading(true);
@@ -231,11 +270,16 @@ export default function RepoDetailView({
     setAnalyticsLoading(false);
     setAnalyticsError(null);
     setAnalyticsLoaded(false);
+    setCloneCopied(false);
     setShareStatus('idle');
-    setShareToastVisible(false);
+    setToastFeedback(null);
     if (shareToastTimerRef.current !== null) {
       window.clearTimeout(shareToastTimerRef.current);
       shareToastTimerRef.current = null;
+    }
+    if (cloneCopiedTimerRef.current !== null) {
+      window.clearTimeout(cloneCopiedTimerRef.current);
+      cloneCopiedTimerRef.current = null;
     }
     setInstallMethod(initialApp?.installHint ? 'hint' : 'git');
 
@@ -373,9 +417,30 @@ export default function RepoDetailView({
       }
     }
 
+    async function loadCommunity() {
+      setCommunityLoading(true);
+      setCommunityError(null);
+      try {
+        const data = await fetchRepoCommunityData(owner, repo);
+        if (!cancelled) {
+          setCommunityVoters(data.voterUids);
+          setCommunityReviews(data.reviews);
+        }
+      } catch {
+        if (!cancelled) {
+          setCommunityError('Community reviews are temporarily unavailable.');
+        }
+      } finally {
+        if (!cancelled) {
+          setCommunityLoading(false);
+        }
+      }
+    }
+
     loadAll();
     loadStarGrowth();
     loadStarHistory();
+    void loadCommunity();
     return () => {
       cancelled = true;
     };
@@ -557,6 +622,7 @@ export default function RepoDetailView({
   const lastCommitTimestamp = latestCommit?.timestamp || repoData?.pushed_at || updatedAt;
   const safeHomepage = toSafeExternalUrl(repoData?.homepage || initialApp?.homepage);
   const safeGitHubUrl = `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+  const safeCloneUrl = `${safeGitHubUrl}.git`;
   const safeCommitUrl = toSafeExternalUrl(latestCommit?.htmlUrl);
   const safeCommitAvatarUrl = toSafeExternalUrl(latestCommit?.authorAvatarUrl);
   const safeLicenseUrl = toSafeExternalUrl(licenseDetails?.htmlUrl);
@@ -617,41 +683,71 @@ export default function RepoDetailView({
       if (shareToastTimerRef.current !== null) {
         window.clearTimeout(shareToastTimerRef.current);
       }
+      if (cloneCopiedTimerRef.current !== null) {
+        window.clearTimeout(cloneCopiedTimerRef.current);
+      }
     };
   }, []);
 
-  const triggerCopiedToast = useCallback(() => {
-    setShareStatus('copied');
-    setShareToastVisible(true);
-    if (shareToastTimerRef.current !== null) {
-      window.clearTimeout(shareToastTimerRef.current);
-    }
-    shareToastTimerRef.current = window.setTimeout(() => {
-      setShareStatus('idle');
-      setShareToastVisible(false);
-      shareToastTimerRef.current = null;
-    }, 2200);
-  }, []);
-
-  const handleShare = async () => {
+  const copyTextWithFallback = useCallback(async (text: string): Promise<boolean> => {
     try {
-      await navigator.clipboard.writeText(safeGitHubUrl);
-      triggerCopiedToast();
+      await navigator.clipboard.writeText(text);
+      return true;
     } catch {
-      // Fallback for restricted clipboard contexts
       const textarea = document.createElement('textarea');
-      textarea.value = safeGitHubUrl;
+      textarea.value = text;
       textarea.setAttribute('readonly', '');
       textarea.style.position = 'fixed';
       textarea.style.opacity = '0';
       document.body.appendChild(textarea);
       textarea.select();
       try {
-        document.execCommand('copy');
-        triggerCopiedToast();
+        return document.execCommand('copy');
       } finally {
         textarea.remove();
       }
+    }
+  }, []);
+
+  const showToastFeedback = useCallback((label: string, detail: string) => {
+    setToastFeedback({ label, detail });
+    if (shareToastTimerRef.current !== null) {
+      window.clearTimeout(shareToastTimerRef.current);
+    }
+    shareToastTimerRef.current = window.setTimeout(() => {
+      setShareStatus('idle');
+      setToastFeedback(null);
+      shareToastTimerRef.current = null;
+    }, 2200);
+  }, []);
+
+  useEffect(() => {
+    if (
+      sharedFinding &&
+      sharedFinding.owner.toLowerCase() === owner.toLowerCase() &&
+      sharedFinding.repo.toLowerCase() === repo.toLowerCase() &&
+      sharedFinding.activeTab
+    ) {
+      setActiveTab(sharedFinding.activeTab);
+    }
+  }, [sharedFinding, owner, repo]);
+
+  const handleShare = () => {
+    setShareModalOpen(true);
+  };
+
+  const handleCopyCloneUrl = async () => {
+    const ok = await copyTextWithFallback(safeCloneUrl);
+    if (ok) {
+      setCloneCopied(true);
+      if (cloneCopiedTimerRef.current !== null) {
+        window.clearTimeout(cloneCopiedTimerRef.current);
+      }
+      cloneCopiedTimerRef.current = window.setTimeout(() => {
+        setCloneCopied(false);
+        cloneCopiedTimerRef.current = null;
+      }, 2200);
+      showToastFeedback('Clone URL copied', safeCloneUrl);
     }
   };
 
@@ -679,6 +775,103 @@ export default function RepoDetailView({
     installHint: initialApp?.installHint,
     coverImage: initialApp?.coverImage || '',
     avatarUrl: repoData?.owner?.avatar_url || initialApp?.avatarUrl,
+  };
+
+  const repoHealth = useMemo(
+    () =>
+      computeRepoHealth(currentStoreApp, {
+        weeklyCommits: analyticsData?.commitsPerWeekAvg ?? undefined,
+        releaseCount: releases.length > 0 ? releases.length : undefined,
+        latestReleaseDate: latestRelease?.published_at ?? undefined,
+        contributorCount: contributors?.count ?? undefined,
+        hasLicense: Boolean(licenseSpdx),
+      }),
+    [
+      currentStoreApp,
+      analyticsData?.commitsPerWeekAvg,
+      releases.length,
+      latestRelease?.published_at,
+      contributors?.count,
+      licenseSpdx,
+    ]
+  );
+
+  const maintenanceRisk = useMemo(
+    () =>
+      assessMaintenanceRisk(currentStoreApp, repoHealth, {
+        lastCommitTimestamp,
+        analyticsActivityLevel: analyticsData?.activityLevel ?? null,
+      }),
+    [currentStoreApp, repoHealth, lastCommitTimestamp, analyticsData?.activityLevel]
+  );
+
+  const hasUpvoted = Boolean(user && communityVoters.includes(user.uid));
+  const upvoteCount = communityVoters.length;
+
+  const handleToggleUpvote = async () => {
+    if (!user) {
+      onOpenAuth?.();
+      return;
+    }
+    if (user.email && !user.emailVerified) {
+      onOpenAuth?.();
+      showToastFeedback('Verification required', 'Verify your email to upvote repositories');
+      return;
+    }
+    if (upvoting) return;
+    setUpvoting(true);
+    try {
+      const nextState = await toggleRepoUpvote(user, owner, repo, hasUpvoted);
+      setCommunityVoters((prev) =>
+        nextState
+          ? prev.includes(user.uid)
+            ? prev
+            : [...prev, user.uid]
+          : prev.filter((uid) => uid !== user.uid)
+      );
+      showToastFeedback(
+        nextState ? 'Upvoted repository' : 'Upvote removed',
+        `${owner}/${repo}`
+      );
+    } catch {
+      showToastFeedback('Action unavailable', 'Could not update upvote right now');
+    } finally {
+      setUpvoting(false);
+    }
+  };
+
+  const handleSubmitReview = async (payload: {
+    rating: number;
+    useCase: string;
+    body: string;
+  }) => {
+    if (!user) {
+      onOpenAuth?.();
+      return;
+    }
+    const authorLabel = githubUsername
+      ? `@${githubUsername}`
+      : user.displayName || 'Community Member';
+    const saved = await upsertRepoReview(user, {
+      owner,
+      repo,
+      authorName: authorLabel,
+      rating: payload.rating,
+      useCase: payload.useCase,
+      body: payload.body,
+    });
+    setCommunityReviews((prev) => {
+      const filtered = prev.filter((r) => r.ownerUid !== saved.ownerUid);
+      return [saved, ...filtered];
+    });
+    showToastFeedback('Review published', `${owner}/${repo}`);
+  };
+
+  const handleDeleteReview = async () => {
+    if (!user) return;
+    await deleteRepoReview(user, owner, repo);
+    setCommunityReviews((prev) => prev.filter((r) => r.ownerUid !== user.uid));
+    showToastFeedback('Review removed', `${owner}/${repo}`);
   };
 
   // Compute full language percentages with Other bucket when >7 languages exist
@@ -728,7 +921,7 @@ export default function RepoDetailView({
           </span>
         </div>
 
-        <div className="flex items-center gap-3 text-xs font-medium text-slate-600 dark:text-slate-400 shrink-0">
+        <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 text-xs font-medium text-slate-600 dark:text-slate-400 shrink-0">
           {safeHomepage && (
             <a
               href={safeHomepage}
@@ -751,8 +944,42 @@ export default function RepoDetailView({
           </a>
           <button
             type="button"
+            disabled={upvoting}
+            onClick={() => void handleToggleUpvote()}
+            aria-pressed={hasUpvoted}
+            aria-label={hasUpvoted ? `Remove upvote from ${owner}/${repo}` : `Upvote ${owner}/${repo}`}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums disabled:opacity-60 ${
+              hasUpvoted
+                ? 'border-[#1D4ED8]/35 bg-[#1D4ED8]/8 text-[#1D4ED8] dark:border-[#60A5FA]/40 dark:bg-[#3B82F6]/15 dark:text-[#60A5FA]'
+                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] text-[#111318] dark:text-slate-100 hover:border-slate-300 dark:hover:border-slate-600'
+            }`}
+          >
+            <ThumbsUp className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>{hasUpvoted ? 'Upvoted' : 'Upvote'}</span>
+            {upvoteCount > 0 && <span className="font-mono">({upvoteCount})</span>}
+          </button>
+          <button
+            type="button"
+            onClick={handleCopyCloneUrl}
+            title={safeCloneUrl}
+            aria-label={`Copy Git clone URL ${safeCloneUrl} to clipboard`}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              cloneCopied
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-400'
+                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] text-[#111318] dark:text-slate-100 hover:border-slate-300 dark:hover:border-slate-600'
+            }`}
+          >
+            {cloneCopied ? (
+              <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            ) : (
+              <Terminal className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" aria-hidden="true" />
+            )}
+            <span>{cloneCopied ? 'Copied!' : 'Copy Clone URL'}</span>
+          </button>
+          <button
+            type="button"
             onClick={handleShare}
-            aria-label={`Copy ${owner}/${repo} GitHub URL to clipboard`}
+            aria-label={`Generate a persistent shareable link for ${owner}/${repo}`}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               shareStatus === 'copied'
                 ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-400'
@@ -764,10 +991,75 @@ export default function RepoDetailView({
             ) : (
               <Share2 className="w-3.5 h-3.5 shrink-0" />
             )}
-            <span>{shareStatus === 'copied' ? 'Copied!' : 'Share'}</span>
+            <span>{shareStatus === 'copied' ? 'Link Copied' : 'Share'}</span>
           </button>
         </div>
       </div>
+
+      {/* Shared Curated Finding Banner */}
+      {sharedFinding &&
+        sharedFinding.owner.toLowerCase() === owner.toLowerCase() &&
+        sharedFinding.repo.toLowerCase() === repo.toLowerCase() && (
+          <div className="mt-6 rounded-xl border border-[#1D4ED8]/25 dark:border-[#60A5FA]/30 bg-white dark:bg-[#121620] px-5 py-4 flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+            <div className="min-w-0 space-y-1.5">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-[#1D4ED8] dark:text-[#60A5FA]">
+                  <Share2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Shared Finding</span>
+                </span>
+                {sharedFinding.curator && (
+                  <>
+                    <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
+                    <span className="text-slate-600 dark:text-slate-300">
+                      Curated by <span className="font-medium text-[#111318] dark:text-slate-100">{sharedFinding.curator}</span>
+                    </span>
+                  </>
+                )}
+                <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
+                <span className="text-slate-500 dark:text-slate-400">
+                  {sharedFinding.source === 'cloud' ? 'Cloud permalink' : 'Direct link'}
+                </span>
+              </div>
+
+              {sharedFinding.note && (
+                <p className="text-sm text-[#111318] dark:text-slate-200 leading-relaxed">
+                  “{sharedFinding.note}”
+                </p>
+              )}
+
+              {sharedFinding.tags && sharedFinding.tags.length > 0 && (
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-mono text-slate-500 dark:text-slate-400 pt-0.5">
+                  {sharedFinding.tags.map((tag) => (
+                    <span key={tag}>#{tag}</span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {!isSaved && (
+                <button
+                  type="button"
+                  onClick={() => onToggleSave(currentStoreApp)}
+                  className="px-3 py-1.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] dark:bg-[#2563EB] dark:hover:bg-[#3B82F6] text-white text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Bookmark className="w-3.5 h-3.5 shrink-0" />
+                  <span>Save to Library</span>
+                </button>
+              )}
+              {onDismissSharedFinding && (
+                <button
+                  type="button"
+                  onClick={onDismissSharedFinding}
+                  aria-label="Dismiss shared finding banner"
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
       {error && !repoData && !initialApp ? (
         <div className="my-12 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] p-10 text-center max-w-xl mx-auto">
@@ -832,6 +1124,39 @@ export default function RepoDetailView({
                       }
                     }}
                   />
+                  <span aria-hidden="true">·</span>
+                  <span
+                    className={`font-semibold tabular-nums ${
+                      repoHealth.tone === 'emerald'
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : repoHealth.tone === 'blue'
+                          ? 'text-[#1D4ED8] dark:text-[#60A5FA]'
+                          : repoHealth.tone === 'amber'
+                            ? 'text-amber-700 dark:text-amber-400'
+                            : 'text-rose-700 dark:text-rose-400'
+                    }`}
+                  >
+                    Grade {repoHealth.grade} ({repoHealth.score}/100)
+                  </span>
+                  {maintenanceRisk.isLowMaintenance && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveTab('overview');
+                          window.setTimeout(() => {
+                            document
+                              .getElementById('alternatives')
+                              ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                          }, 60);
+                        }}
+                        className="font-sans font-medium text-[#1D4ED8] dark:text-[#60A5FA] hover:underline underline-offset-2 whitespace-nowrap cursor-pointer"
+                      >
+                        View active alternatives
+                      </button>
+                    </>
+                  )}
                 </div>
                 <h1 className="mt-1 font-display text-3xl sm:text-4xl font-bold tracking-tight text-[#111318] dark:text-slate-100 text-balance">
                   {displayName}
@@ -945,6 +1270,26 @@ export default function RepoDetailView({
                     defaultRange="all"
                   />
 
+                  <RepoHealthCard
+                    health={repoHealth}
+                    isLiveEnriched={Boolean(repoData || releases.length > 0 || analyticsData)}
+                  />
+
+                  {maintenanceRisk.isLowMaintenance && (
+                    <RepoAlternativesSection
+                      app={currentStoreApp}
+                      health={repoHealth}
+                      risk={maintenanceRisk}
+                      topics={repoData?.topics ?? []}
+                      languageColors={LANGUAGE_COLORS}
+                      comparedSet={comparedSet}
+                      placement="elevated"
+                      onSelectRepo={onSelectRepo}
+                      onToggleCompare={onToggleCompare}
+                      onToggleSave={onToggleSave}
+                    />
+                  )}
+
                   {/* Project Documentation Launcher Card */}
                   <div className="bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6">
                     <div className="flex flex-wrap items-center justify-between gap-4">
@@ -1008,6 +1353,24 @@ export default function RepoDetailView({
                       </div>
                     )}
                   </div>
+
+                  <RepoCommunityPanel
+                    owner={owner}
+                    repo={repo}
+                    displayName={displayName}
+                    user={user}
+                    githubUsername={githubUsername}
+                    upvoteCount={upvoteCount}
+                    hasUpvoted={hasUpvoted}
+                    upvoting={upvoting}
+                    reviews={communityReviews}
+                    loading={communityLoading}
+                    error={communityError}
+                    onToggleUpvote={() => void handleToggleUpvote()}
+                    onSubmitReview={handleSubmitReview}
+                    onDeleteReview={handleDeleteReview}
+                    onOpenAuth={onOpenAuth}
+                  />
                 </div>
               )}
 
@@ -1579,7 +1942,7 @@ export default function RepoDetailView({
                 <button
                   type="button"
                   onClick={handleShare}
-                  aria-label={`Share ${displayName} repository URL`}
+                  aria-label={`Share ${displayName} via persistent link`}
                   className={`py-2.5 px-4 rounded-lg border text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     shareStatus !== 'idle'
                       ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-400'
@@ -1591,13 +1954,7 @@ export default function RepoDetailView({
                   ) : (
                     <Share2 className="w-4 h-4 shrink-0" />
                   )}
-                  <span>
-                    {shareStatus === 'shared'
-                      ? 'Shared'
-                      : shareStatus === 'copied'
-                        ? 'Copied'
-                        : 'Share'}
-                  </span>
+                  <span>{shareStatus !== 'idle' ? 'Link Copied' : 'Share'}</span>
                 </button>
               </div>
 
@@ -1940,6 +2297,21 @@ export default function RepoDetailView({
           </aside>
         </div>
 
+        {(!maintenanceRisk.isLowMaintenance || activeTab !== 'overview') && (
+          <RepoAlternativesSection
+            app={currentStoreApp}
+            health={repoHealth}
+            risk={maintenanceRisk}
+            topics={repoData?.topics ?? []}
+            languageColors={LANGUAGE_COLORS}
+            comparedSet={comparedSet}
+            placement="standard"
+            onSelectRepo={onSelectRepo}
+            onToggleCompare={onToggleCompare}
+            onToggleSave={onToggleSave}
+          />
+        )}
+
         <SimilarReposSection
           owner={owner}
           repo={repo}
@@ -1951,16 +2323,32 @@ export default function RepoDetailView({
         </>
       )}
 
-      {shareToastVisible && (
+      <ShareRepoModal
+        open={shareModalOpen}
+        app={currentStoreApp}
+        savedItem={savedItem}
+        currentTab={activeTab}
+        safeGitHubUrl={safeGitHubUrl}
+        user={user}
+        githubUsername={githubUsername}
+        onClose={() => setShareModalOpen(false)}
+        onOpenAuth={onOpenAuth}
+        onCopiedFeedback={(label, detail) => {
+          setShareStatus('copied');
+          showToastFeedback(label, detail);
+        }}
+      />
+
+      {toastFeedback && (
         <div
           role="status"
           aria-live="polite"
           className="fixed bottom-5 right-5 z-50 flex items-center gap-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#111318] dark:bg-slate-100 text-white dark:text-[#0B0E14] px-3.5 py-2.5 shadow-lg text-xs font-medium"
         >
-          <Check className="w-3.5 h-3.5 text-emerald-400 dark:text-emerald-600 shrink-0" />
-          <span>Copied!</span>
-          <span className="font-mono text-[11px] text-slate-300 dark:text-slate-600 max-w-[200px] truncate">
-            {owner}/{repo}
+          <Check className="w-3.5 h-3.5 text-emerald-400 dark:text-emerald-600 shrink-0" aria-hidden="true" />
+          <span className="whitespace-nowrap">{toastFeedback.label}</span>
+          <span className="font-mono text-[11px] text-slate-300 dark:text-slate-600 max-w-[240px] truncate">
+            {toastFeedback.detail}
           </span>
         </div>
       )}

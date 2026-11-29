@@ -4,22 +4,21 @@ import { useTheme } from '../contexts/ThemeContext';
 interface HeaderProps {
   libraryCount: number;
   isSignedIn: boolean;
-  activeView: 'store' | 'detail';
+  activeView: 'store' | 'detail' | 'library' | 'profile';
   onGoHome: () => void;
   onJumpToSection: (sectionId: string) => void;
   onOpenRepoModal: () => void;
-  onOpenAuth: () => void;
+  onOpenProfile: () => void;
   onOpenLibrary: () => void;
 }
 
 export default function Header({
   libraryCount,
-  isSignedIn,
   activeView,
   onGoHome,
   onJumpToSection,
   onOpenRepoModal,
-  onOpenAuth,
+  onOpenProfile,
   onOpenLibrary,
 }: HeaderProps) {
   const { isDark, toggleTheme } = useTheme();
@@ -71,10 +70,15 @@ export default function Header({
           </button>
           <button
             type="button"
-            onClick={onOpenAuth}
-            className="hover:text-[#111318] dark:hover:text-slate-100 hover:underline underline-offset-4 decoration-slate-300 dark:decoration-slate-600 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            onClick={onOpenProfile}
+            aria-current={activeView === 'profile' ? 'page' : undefined}
+            className={`transition-colors whitespace-nowrap shrink-0 cursor-pointer underline-offset-4 ${
+              activeView === 'profile'
+                ? 'text-[#111318] dark:text-slate-100 underline decoration-[#1D4ED8] dark:decoration-[#60A5FA]'
+                : 'hover:text-[#111318] dark:hover:text-slate-100 hover:underline decoration-slate-300 dark:decoration-slate-600'
+            }`}
           >
-            {isSignedIn ? 'Account' : 'Sign In'}
+            Profile
           </button>
         </nav>
 
@@ -94,7 +98,11 @@ export default function Header({
           <button
             type="button"
             onClick={onOpenLibrary}
-            className="px-4 py-2 text-sm font-medium text-white bg-[#111318] hover:bg-[#1D4ED8] dark:bg-slate-100 dark:text-[#0B0E14] dark:hover:bg-[#3B82F6] dark:hover:text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums"
+            className={`px-4 py-2 text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
+              activeView === 'library'
+                ? 'bg-[#1D4ED8] text-white dark:bg-[#2563EB] dark:text-white'
+                : 'text-white bg-[#111318] hover:bg-[#1D4ED8] dark:bg-slate-100 dark:text-[#0B0E14] dark:hover:bg-[#3B82F6] dark:hover:text-white'
+            }`}
           >
             Library{libraryCount > 0 ? ` (${libraryCount})` : ''}
           </button>

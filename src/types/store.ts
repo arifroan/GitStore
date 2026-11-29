@@ -9,7 +9,11 @@ export type StoreCategory =
   | 'Web & UI Frameworks'
   | 'Databases & Backend'
   | 'Security & Privacy'
-  | 'DevOps & Cloud';
+  | 'DevOps & Cloud'
+  | 'Mobile & Cross-Platform'
+  | 'Game Dev & 3D Graphics'
+  | 'Data Science & Engineering'
+  | 'Automation & AI Agents';
 
 export type PlatformId = 'all' | 'macos' | 'windows' | 'linux' | 'android' | 'web';
 
@@ -229,6 +233,7 @@ export interface LibraryCollection {
   id: string;
   name: string;
   color: CollectionColor;
+  description?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -247,7 +252,81 @@ export interface LibraryItem {
   collectionId?: string | null;
   note?: string;
   tags?: string[];
+  pinned?: boolean;
   savedAt: string;
+}
+
+export interface UserDeveloperProfile {
+  displayName: string;
+  githubUsername: string | null;
+  photoUrl: string | null;
+  bio: string;
+  role: string;
+  location: string;
+  websiteUrl: string;
+  preferredStack: string[];
+  publicProfileEnabled: boolean;
+  publicProfileSlug: string | null;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+}
+
+export interface UserCommunityActivityItem {
+  activityKey: string;
+  kind: 'upvote' | 'review';
+  repoKey: string;
+  fullName: string;
+  rating?: number;
+  useCase?: string;
+  body?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PublishedShareSummary {
+  id: string;
+  kind: 'library' | 'repo';
+  title: string;
+  subtitle: string;
+  url: string;
+  itemCount?: number;
+  activeTab?: string;
+  color?: CollectionColor;
+  createdAt: string;
+}
+
+export interface PublicCuratorShowcaseRepo {
+  fullName: string;
+  owner: string;
+  repo: string;
+  name: string;
+  description: string;
+  category: string;
+  language: string;
+  stars: number;
+  defaultBranch: string;
+  pinned?: boolean;
+  note?: string;
+  tags?: string[];
+}
+
+export interface PublicCuratorProfileData {
+  slug: string;
+  ownerUid: string;
+  displayName: string;
+  githubUsername?: string;
+  avatarUrl?: string;
+  bio?: string;
+  role?: string;
+  location?: string;
+  websiteUrl?: string;
+  preferredStack: string[];
+  savedReposCount: number;
+  collectionsCount: number;
+  reviewsCount: number;
+  upvotesCount: number;
+  updatedAt: string;
+  showcase: PublicCuratorShowcaseRepo[];
 }
 
 export interface ConnectedOrganization {
@@ -357,9 +436,58 @@ export interface TopicHub {
   title: string;
   subtitle: string;
   meta: string;
-  icon: 'bot' | 'terminal' | 'server' | 'cpu' | 'layers' | 'container';
+  icon:
+    | 'bot'
+    | 'terminal'
+    | 'server'
+    | 'cpu'
+    | 'layers'
+    | 'container'
+    | 'smartphone'
+    | 'gamepad'
+    | 'database'
+    | 'workflow';
   query: string;
   filters?: Partial<SearchFilterOptions>;
+}
+
+export interface StarterStack {
+  id: string;
+  title: string;
+  role: string;
+  summary: string;
+  color: CollectionColor;
+  repoIds: string[];
+  installNote: string;
+}
+
+export interface OpenSourceAlternative {
+  id: string;
+  proprietaryName: string;
+  proprietaryDomain: string;
+  summary: string;
+  replacementRepoIds: string[];
+}
+
+export interface EditorialSpotlight {
+  id: string;
+  title: string;
+  kicker: string;
+  thesis: string;
+  repoIds: string[];
+}
+
+export interface RepoReviewItem {
+  id: string;
+  repoKey: string;
+  fullName: string;
+  ownerUid: string;
+  authorName: string;
+  rating: number;
+  useCase?: string;
+  body: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface AiRepoRecommendation {
@@ -584,6 +712,13 @@ export interface AnalyticsWeeklyCommitPoint {
   commits: number;
 }
 
+export interface AnalyticsDailyCommitPoint {
+  date: string;
+  label: string;
+  commits: number;
+  rollingAvg: number;
+}
+
 export interface AnalyticsContributorVelocityItem {
   login: string;
   avatarUrl: string;
@@ -614,6 +749,7 @@ export interface GitHubRepoAnalyticsResponse {
   commitsPerWeekAvg: number;
   peakWeekCommits: number;
   commitTrendPct: number | null;
+  dailyCommitsLast30d: AnalyticsDailyCommitPoint[];
   weeklyCommits: AnalyticsWeeklyCommitPoint[];
   dayOfWeek: AnalyticsDayBucket[];
   recentCommitWindowCount: number;
