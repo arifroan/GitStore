@@ -1,15 +1,22 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   Check,
+  Flag,
   Loader2,
   MessageSquare,
   Star,
   ThumbsUp,
   Trash2,
+  UserX,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
-import type { RepoReviewItem } from '../types/store';
+import type { ModerationReportInput, RepoReviewItem } from '../types/store';
 import { formatRelativeDate } from '../lib/githubApi';
+import {
+  fetchReviewHelpfulVotes,
+  toggleReviewHelpfulVote,
+} from '../lib/firebase';
+import ProfileCard from './ProfileCard';
 
 interface RepoCommunityPanelProps {
   owner: string;
@@ -17,6 +24,8 @@ interface RepoCommunityPanelProps {
   displayName: string;
   user: User | null;
   githubUsername: string | null;
+  currentUsername?: string | null;
+  blockedUids?: Set<string>;
   upvoteCount: number;
   hasUpvoted: boolean;
   upvoting: boolean;
@@ -31,12 +40,19 @@ interface RepoCommunityPanelProps {
   }) => Promise<void>;
   onDeleteReview: () => Promise<void>;
   onOpenAuth?: () => void;
+  onOpenMemberProfile?: (username: string) => void;
+  onBlockAuthor?: (authorUid: string, authorName: string, authorUsername?: string) => Promise<void>;
+  onReportReview?: (input: ModerationReportInput) => Promise<void>;
 }
 
 export default function RepoCommunityPanel({
+  owner,
+  repo,
   displayName,
   user,
   githubUsername,
+  currentUsername,
+  blockedUids,
   upvoteCount,
   hasUpvoted,
   upvoting,
@@ -47,7 +63,18 @@ export default function RepoCommunityPanel({
   onSubmitReview,
   onDeleteReview,
   onOpenAuth,
+  onOpenMemberProfile,
+  onBlockAuthor,
+  onReportReview,
 }: RepoCommunityPanelProps) {
+  const visibleReviews = useMemo(
+    () =>
+      blockedUids && blockedUids.size > 0
+        ? reviews.filter((r) => !blockedUids.has(r.ownerUid))
+        : reviews,
+    [reviews, blockedUids]
+  );
+
   const existingUserReview = useMemo(
     () => (user ? reviews.find((r) => r.ownerUid === user.uid) ?? null : null),
     [reviews, user]
@@ -61,6 +88,11 @@ export default function RepoCommunityPanel({
   const [deleting, setDeleting] = useState<boolean>(false);
   const [formError, setFormError] = useState<string | null>(null);
 
+  // Per-review helpful votes map (authorUid -> voterUids[])
+  const [helpfulVotesMap, setHelpfulVotesMap] = useState<Record<string, string[]>>({});
+  const [helpfulBusyUid, setHelpfulBusyUid] = useState<string | null>(null);
+  const [reportedIds, setReportedIds] = useState<Set<string>>(() => new Set());
+
   useEffect(() => {
     if (existingUserReview) {
       setRating(existingUserReview.rating);
@@ -73,15 +105,30 @@ export default function RepoCommunityPanel({
     }
   }, [existingUserReview]);
 
-  const averageRating = useMemo(() => {
-    if (reviews.length === 0) return null;
-    const sum = reviews.reduce((acc, r) => acc + r.rating, 0);
-    return sum / reviews.length;
-  }, [reviews]);
+  useEffect(() => {
+    let cancelled = false;
+    const authorUids = visibleReviews.map((r) => r.ownerUid);
+    if (authorUids.length === 0) {
+      setHelpfulVotesMap({});
+      return;
+    }
+    fetchReviewHelpfulVotes(owner, repo, authorUids)
+      .then((map) => {
+        if (!cancelled) setHelpfulVotesMap(map);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [owner, repo, visibleReviews]);
 
-  const isVerifiedUser = Boolean(
-    user && (user.emailVerified || !user.email)
-  );
+  const averageRating = useMemo(() => {
+    if (visibleReviews.length === 0) return null;
+    const sum = visibleReviews.reduce((acc, r) => acc + r.rating, 0);
+    return sum / visibleReviews.length;
+  }, [visibleReviews]);
+
+  const isVerifiedUser = Boolean(user && (user.emailVerified || !user.email));
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -123,6 +170,57 @@ export default function RepoCommunityPanel({
     }
   };
 
+  const handleToggleHelpful = async (review: RepoReviewItem) => {
+    if (!user || !isVerifiedUser) {
+      onOpenAuth?.();
+      return;
+    }
+    if (user.uid === review.ownerUid) return;
+    const voters = helpfulVotesMap[review.ownerUid] ?? [];
+    const alreadyVoted = voters.includes(user.uid);
+    setHelpfulBusyUid(review.ownerUid);
+    try {
+      const next = await toggleReviewHelpfulVote(
+        user,
+        {
+          owner,
+          repo,
+          authorUid: review.ownerUid,
+          voterName: user.displayName || githubUsername || 'Community Member',
+          voterUsername: currentUsername,
+        },
+        alreadyVoted
+      );
+      setHelpfulVotesMap((prev) => {
+        const list = prev[review.ownerUid] ?? [];
+        const updated = next
+          ? Array.from(new Set([...list, user.uid]))
+          : list.filter((id) => id !== user.uid);
+        return { ...prev, [review.ownerUid]: updated };
+      });
+    } catch {
+      // handled cleanly without breaking UI
+    } finally {
+      setHelpfulBusyUid(null);
+    }
+  };
+
+  const handleQuickReport = async (review: RepoReviewItem) => {
+    if (!user || !onReportReview) return;
+    try {
+      await onReportReview({
+        targetType: 'review',
+        targetId: `${review.repoKey}:${review.ownerUid}`,
+        targetOwnerUid: review.ownerUid,
+        reason: 'misleading',
+        details: `Reported community review on ${review.fullName} by ${review.authorName}.`,
+      });
+      setReportedIds((prev) => new Set(prev).add(review.id));
+    } catch {
+      // ignore
+    }
+  };
+
   return (
     <section
       id="community-reviews"
@@ -149,8 +247,8 @@ export default function RepoCommunityPanel({
             <span aria-hidden="true">·</span>
             {averageRating !== null ? (
               <span>
-                {averageRating.toFixed(1)} / 5.0 average ({reviews.length}{' '}
-                {reviews.length === 1 ? 'review' : 'reviews'})
+                {averageRating.toFixed(1)} / 5.0 average ({visibleReviews.length}{' '}
+                {visibleReviews.length === 1 ? 'review' : 'reviews'})
               </span>
             ) : (
               <span>No reviews yet</span>
@@ -241,7 +339,11 @@ export default function RepoCommunityPanel({
             <div className="text-xs text-slate-500 dark:text-slate-400">
               Posting as{' '}
               <span className="font-medium text-[#111318] dark:text-slate-200">
-                {githubUsername ? `@${githubUsername}` : user.displayName || 'Community Member'}
+                {currentUsername
+                  ? `@${currentUsername}`
+                  : githubUsername
+                    ? `@${githubUsername}`
+                    : user.displayName || 'Community Member'}
               </span>
             </div>
           </div>
@@ -338,65 +440,123 @@ export default function RepoCommunityPanel({
         </div>
       )}
 
-      {/* Reviews List */}
+      {/* Reviews List with Compact Profile Cards & Helpful Votes */}
       {loading ? (
         <div className="mt-4 space-y-3 animate-pulse">
           <div className="h-4 w-1/3 bg-slate-100 dark:bg-slate-800 rounded" />
           <div className="h-12 w-full bg-slate-100 dark:bg-slate-800 rounded" />
         </div>
-      ) : reviews.length === 0 ? (
+      ) : visibleReviews.length === 0 ? (
         <div className="mt-4 py-4 text-sm text-slate-500 dark:text-slate-400">
           No community notes for {displayName} yet. Upvote or share how you use it to help other developers evaluate this project.
         </div>
       ) : (
         <div className="mt-3 divide-y divide-slate-100 dark:divide-slate-800/80">
-          {reviews.map((review) => (
-            <article key={review.id} className="py-4 first:pt-2 last:pb-0">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
-                  <span className="font-semibold text-[#111318] dark:text-slate-100">
-                    {review.authorName}
-                  </span>
-                  {review.useCase && (
-                    <>
-                      <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
-                        ·
-                      </span>
-                      <span className="text-[#1D4ED8] dark:text-[#60A5FA] font-medium">
+          {visibleReviews.map((review) => {
+            const helpfulVoters = helpfulVotesMap[review.ownerUid] ?? [];
+            const hasMarkedHelpful = Boolean(user && helpfulVoters.includes(user.uid));
+            const isOwnReview = Boolean(user && user.uid === review.ownerUid);
+
+            return (
+              <article key={review.id} className="py-4 first:pt-2 last:pb-0">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-3 min-w-0">
+                    <ProfileCard
+                      variant="compact"
+                      profile={{
+                        username: review.authorUsername || '',
+                        displayName: review.authorName,
+                        avatarUrl: review.authorAvatarUrl,
+                        membershipLevel: review.authorLevel || 'Contributor',
+                        isVerified: review.authorVerified,
+                        showStatistics: false,
+                      }}
+                      onOpenProfile={review.authorUsername ? onOpenMemberProfile : undefined}
+                    />
+                    {review.useCase && (
+                      <span className="text-xs text-[#1D4ED8] dark:text-[#60A5FA] font-medium">
                         {review.useCase}
                       </span>
-                    </>
+                    )}
+                    <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                      {formatRelativeDate(review.updatedAt)}
+                    </span>
+                  </div>
+
+                  <div
+                    className="flex items-center gap-0.5"
+                    aria-label={`Rated ${review.rating} out of 5`}
+                  >
+                    {[1, 2, 3, 4, 5].map((star) => (
+                      <Star
+                        key={star}
+                        className={`w-3.5 h-3.5 ${
+                          star <= review.rating
+                            ? 'fill-amber-400 text-amber-500'
+                            : 'text-slate-200 dark:text-slate-700'
+                        }`}
+                      />
+                    ))}
+                  </div>
+                </div>
+
+                <p className="mt-2.5 text-sm text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-line">
+                  {review.body}
+                </p>
+
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    disabled={isOwnReview || helpfulBusyUid === review.ownerUid}
+                    onClick={() => void handleToggleHelpful(review)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors tabular-nums cursor-pointer disabled:opacity-50 disabled:cursor-default ${
+                      hasMarkedHelpful
+                        ? 'border-[#1D4ED8]/40 bg-blue-50/70 dark:bg-blue-950/30 text-[#1D4ED8] dark:text-[#60A5FA]'
+                        : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:border-slate-300'
+                    }`}
+                  >
+                    <ThumbsUp className="w-3 h-3" />
+                    <span>Helpful</span>
+                    {helpfulVoters.length > 0 && (
+                      <span className="font-mono">({helpfulVoters.length})</span>
+                    )}
+                  </button>
+
+                  {user && !isOwnReview && (
+                    <div className="flex items-center gap-3 text-[11px] text-slate-400">
+                      {onReportReview && (
+                        <button
+                          type="button"
+                          disabled={reportedIds.has(review.id)}
+                          onClick={() => void handleQuickReport(review)}
+                          className="inline-flex items-center gap-1 hover:text-amber-600 cursor-pointer disabled:opacity-50"
+                        >
+                          <Flag className="w-3 h-3" />
+                          <span>{reportedIds.has(review.id) ? 'Reported' : 'Report'}</span>
+                        </button>
+                      )}
+                      {onBlockAuthor && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void onBlockAuthor(
+                              review.ownerUid,
+                              review.authorName,
+                              review.authorUsername
+                            )
+                          }
+                          className="inline-flex items-center gap-1 hover:text-rose-600 cursor-pointer"
+                        >
+                          <UserX className="w-3 h-3" />
+                          <span>Block</span>
+                        </button>
+                      )}
+                    </div>
                   )}
-                  <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
-                    ·
-                  </span>
-                  <span className="font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-                    {formatRelativeDate(review.updatedAt)}
-                  </span>
                 </div>
-
-                <div
-                  className="flex items-center gap-0.5"
-                  aria-label={`Rated ${review.rating} out of 5`}
-                >
-                  {[1, 2, 3, 4, 5].map((star) => (
-                    <Star
-                      key={star}
-                      className={`w-3.5 h-3.5 ${
-                        star <= review.rating
-                          ? 'fill-amber-400 text-amber-500'
-                          : 'text-slate-200 dark:text-slate-700'
-                      }`}
-                    />
-                  ))}
-                </div>
-              </div>
-
-              <p className="mt-2 text-sm text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-line">
-                {review.body}
-              </p>
-            </article>
-          ))}
+              </article>
+            );
+          })}
         </div>
       )}
     </section>

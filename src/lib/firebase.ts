@@ -15,6 +15,7 @@ import {
   getDocFromServer,
   getFirestore,
   initializeFirestore,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
@@ -28,17 +29,28 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import type {
+  AchievementBadge,
+  BlockedUserRecord,
   CollectionColor,
   ConnectedOrganization,
   GitHubStarsSyncConfig,
   LibraryCollection,
   LibraryItem,
+  MemberFollowRecord,
+  MembershipLevel,
+  ModerationReportInput,
+  ProfilePrivacySettings,
+  ProfileSocialLinks,
+  PublicActivitySummary,
+  PublicCollectionSummary,
   PublicCuratorProfileData,
   PublicCuratorShowcaseRepo,
+  PublicReviewSummary,
   PublishedShareSummary,
   RepoReviewItem,
   UserCommunityActivityItem,
   UserDeveloperProfile,
+  UserNotification,
 } from '../types/store';
 import {
   buildCloudRepoShareUrl,
@@ -53,6 +65,14 @@ import {
   type SharedLibrarySnapshotItem,
   type SharedRepoFinding,
 } from './libraryShare';
+import {
+  DEFAULT_PRIVACY_SETTINGS,
+  normalizePrivacySettings,
+  projectPublicProfile,
+  sanitizeExternalLinks,
+} from './privacy';
+import { evaluateReputation } from './reputation';
+import { validateProfileImageValue, validateUsername } from './profileRoutes';
 
 const app: FirebaseApp =
   getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
@@ -356,11 +376,19 @@ export async function ensureUserProfile(
           displayName: fallbackDisplayName,
           githubUsername: safeGithubUsername,
           photoUrl: photoUrl || null,
+          coverUrl: 'preset:graphite-grid',
+          headline: '',
           bio: '',
           role: '',
           location: '',
           websiteUrl: '',
+          socialLinks: {},
           preferredStack: [],
+          featuredRepoIds: [],
+          featuredCollectionIds: [],
+          privacy: { ...DEFAULT_PRIVACY_SETTINGS },
+          isVerified: false,
+          verificationLabel: null,
           publicProfileEnabled: false,
           publicProfileSlug: null,
           createdAt: new Date().toISOString(),
@@ -403,6 +431,13 @@ export async function ensureUserProfile(
             }
           : null;
 
+      // Preserve any custom uploaded avatar instead of clobbering it with OAuth photoUrl
+      const existingPhoto =
+        typeof existingData.photoUrl === 'string' && existingData.photoUrl.trim()
+          ? existingData.photoUrl.trim()
+          : '';
+      const resolvedPhoto = existingPhoto || photoUrl;
+
       const updatePayload: Record<string, unknown> = {
         displayName: persistedDisplayName,
         provider,
@@ -411,19 +446,44 @@ export async function ensureUserProfile(
       if (safeGithubUsername) {
         updatePayload.githubUsername = safeGithubUsername;
       }
-      if (photoUrl) {
+      if (!existingPhoto && photoUrl) {
         updatePayload.photoUrl = photoUrl;
       }
       await updateDoc(userRef, updatePayload);
 
+      let parsedSocialLinks: ProfileSocialLinks = {};
+      if (typeof existingData.socialLinksJson === 'string' && existingData.socialLinksJson) {
+        try {
+          const parsed = JSON.parse(existingData.socialLinksJson) as ProfileSocialLinks;
+          parsedSocialLinks = sanitizeExternalLinks(parsed) ?? {};
+        } catch {
+          parsedSocialLinks = {};
+        }
+      }
+
+      let parsedPrivacyRaw: Partial<ProfilePrivacySettings> | null = null;
+      if (typeof existingData.privacyJson === 'string' && existingData.privacyJson) {
+        try {
+          parsedPrivacyRaw = JSON.parse(existingData.privacyJson) as Partial<ProfilePrivacySettings>;
+        } catch {
+          parsedPrivacyRaw = null;
+        }
+      }
+      const normalizedPrivacy = normalizePrivacySettings(
+        parsedPrivacyRaw,
+        Boolean(existingData.publicProfileEnabled)
+      );
+
       const persistedProfile: UserDeveloperProfile = {
         displayName: persistedDisplayName,
         githubUsername: persistedUsername,
-        photoUrl:
-          photoUrl ||
-          (typeof existingData.photoUrl === 'string' && existingData.photoUrl
-            ? existingData.photoUrl
-            : null),
+        photoUrl: resolvedPhoto || null,
+        coverUrl:
+          typeof existingData.coverUrl === 'string' && existingData.coverUrl
+            ? existingData.coverUrl
+            : 'preset:graphite-grid',
+        headline:
+          typeof existingData.headline === 'string' ? existingData.headline.slice(0, 120) : '',
         bio: sanitizeProfileBio(typeof existingData.bio === 'string' ? existingData.bio : ''),
         role: sanitizeProfileRole(typeof existingData.role === 'string' ? existingData.role : ''),
         location: sanitizeProfileLocation(
@@ -433,10 +493,27 @@ export async function ensureUserProfile(
           sanitizeHttpsWebsiteUrl(
             typeof existingData.websiteUrl === 'string' ? existingData.websiteUrl : null
           ) ?? '',
+        socialLinks: parsedSocialLinks,
         preferredStack: sanitizePreferredStack(
           Array.isArray(existingData.preferredStack) ? existingData.preferredStack : []
         ),
-        publicProfileEnabled: Boolean(existingData.publicProfileEnabled),
+        featuredRepoIds: Array.isArray(existingData.featuredRepoIds)
+          ? existingData.featuredRepoIds
+              .filter((v): v is string => typeof v === 'string' && v.includes('/'))
+              .slice(0, 6)
+          : [],
+        featuredCollectionIds: Array.isArray(existingData.featuredCollectionIds)
+          ? existingData.featuredCollectionIds
+              .filter((v): v is string => typeof v === 'string' && v.length > 0)
+              .slice(0, 4)
+          : [],
+        privacy: normalizedPrivacy,
+        isVerified: Boolean(existingData.isVerified),
+        verificationLabel:
+          typeof existingData.verificationLabel === 'string'
+            ? existingData.verificationLabel
+            : null,
+        publicProfileEnabled: normalizedPrivacy.publicProfile,
         publicProfileSlug:
           typeof existingData.publicProfileSlug === 'string' &&
           isValidCuratorSlug(existingData.publicProfileSlug)
@@ -458,18 +535,25 @@ export async function ensureUserProfile(
 }
 
 /**
- * Updates editable developer profile & public curator showcase settings on /users/{user.uid}.
+ * Updates editable developer profile, media, featured portfolio & privacy settings on /users/{user.uid}.
  */
 export async function updateUserDeveloperProfile(
   user: User,
   patch: {
     displayName?: string;
     githubUsername?: string | null;
+    photoUrl?: string | null;
+    coverUrl?: string | null;
+    headline?: string;
     bio?: string;
     role?: string;
     location?: string;
     websiteUrl?: string;
+    socialLinks?: ProfileSocialLinks;
     preferredStack?: string[];
+    featuredRepoIds?: string[];
+    featuredCollectionIds?: string[];
+    privacy?: ProfilePrivacySettings;
     publicProfileEnabled?: boolean;
     publicProfileSlug?: string | null;
   }
@@ -492,6 +576,29 @@ export async function updateUserDeveloperProfile(
     const cleanGh = sanitizeGitHubUsername(patch.githubUsername);
     updatePayload.githubUsername = cleanGh ? cleanGh : deleteField();
   }
+  if ('photoUrl' in patch) {
+    const raw = (patch.photoUrl ?? '').trim();
+    if (!raw) {
+      updatePayload.photoUrl = deleteField();
+    } else {
+      const check = validateProfileImageValue(raw, 'avatar');
+      if (!check.valid) throw new Error(check.error || 'Invalid avatar image.');
+      updatePayload.photoUrl = raw;
+    }
+  }
+  if ('coverUrl' in patch) {
+    const raw = (patch.coverUrl ?? '').trim();
+    if (!raw) {
+      updatePayload.coverUrl = deleteField();
+    } else {
+      const check = validateProfileImageValue(raw, 'cover');
+      if (!check.valid) throw new Error(check.error || 'Invalid cover image.');
+      updatePayload.coverUrl = raw;
+    }
+  }
+  if ('headline' in patch) {
+    updatePayload.headline = (patch.headline ?? '').trim().slice(0, 120);
+  }
   if ('bio' in patch) {
     updatePayload.bio = sanitizeProfileBio(patch.bio);
   }
@@ -513,8 +620,41 @@ export async function updateUserDeveloperProfile(
       updatePayload.websiteUrl = safeUrl;
     }
   }
+  if ('socialLinks' in patch) {
+    const cleanLinks = sanitizeExternalLinks(patch.socialLinks);
+    if (!cleanLinks) {
+      updatePayload.socialLinksJson = deleteField();
+    } else {
+      const serialized = JSON.stringify(cleanLinks);
+      if (serialized.length <= 1500) {
+        updatePayload.socialLinksJson = serialized;
+      }
+    }
+  }
   if ('preferredStack' in patch) {
     updatePayload.preferredStack = sanitizePreferredStack(patch.preferredStack);
+  }
+  if ('featuredRepoIds' in patch) {
+    const cleanRepos = (patch.featuredRepoIds ?? [])
+      .map((r) => r.trim())
+      .filter((r) => /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(r))
+      .slice(0, 6);
+    updatePayload.featuredRepoIds = cleanRepos;
+  }
+  if ('featuredCollectionIds' in patch) {
+    const cleanCols = (patch.featuredCollectionIds ?? [])
+      .map((c) => sanitizeCollectionId(c))
+      .filter((c): c is string => Boolean(c))
+      .slice(0, 4);
+    updatePayload.featuredCollectionIds = cleanCols;
+  }
+  if ('privacy' in patch && patch.privacy) {
+    const normalized = normalizePrivacySettings(patch.privacy);
+    const serialized = JSON.stringify(normalized);
+    if (serialized.length <= 4000) {
+      updatePayload.privacyJson = serialized;
+    }
+    updatePayload.publicProfileEnabled = normalized.publicProfile;
   }
   if (typeof patch.publicProfileEnabled === 'boolean') {
     updatePayload.publicProfileEnabled = patch.publicProfileEnabled;
@@ -523,10 +663,12 @@ export async function updateUserDeveloperProfile(
     const rawSlug = (patch.publicProfileSlug ?? '').trim().toLowerCase();
     if (!rawSlug) {
       updatePayload.publicProfileSlug = deleteField();
-    } else if (isValidCuratorSlug(rawSlug)) {
-      updatePayload.publicProfileSlug = rawSlug;
     } else {
-      throw new Error('Profile handle must be 3-32 lowercase letters, numbers, or hyphens.');
+      const check = validateUsername(rawSlug);
+      if (!check.valid) {
+        throw new Error(check.error || 'Invalid username.');
+      }
+      updatePayload.publicProfileSlug = check.normalized;
     }
   }
 
@@ -628,6 +770,9 @@ export async function upsertSavedRepository(user: User, item: LibraryItem): Prom
   if (typeof item.pinned === 'boolean') {
     mutableFields.pinned = item.pinned;
   }
+  if (typeof item.wishlisted === 'boolean') {
+    mutableFields.wishlisted = item.wishlisted;
+  }
 
   try {
     const existingSnap = await getDoc(itemRef);
@@ -650,7 +795,7 @@ export async function upsertSavedRepository(user: User, item: LibraryItem): Prom
 }
 
 /**
- * Updates only personal curation fields (collectionId, note, tags, pinned) on an existing saved repository.
+ * Updates only personal curation fields (collectionId, note, tags, pinned, wishlisted) on an existing saved repository.
  */
 export async function updateSavedRepositoryCuration(
   user: User,
@@ -661,6 +806,7 @@ export async function updateSavedRepositoryCuration(
     note?: string;
     tags?: string[];
     pinned?: boolean;
+    wishlisted?: boolean;
   }
 ): Promise<void> {
   const itemId = toLibraryDocId(owner, repo);
@@ -681,6 +827,9 @@ export async function updateSavedRepositoryCuration(
   }
   if (typeof patch.pinned === 'boolean') {
     updatePayload.pinned = patch.pinned;
+  }
+  if (typeof patch.wishlisted === 'boolean') {
+    updatePayload.wishlisted = patch.wishlisted;
   }
 
   try {
@@ -766,7 +915,13 @@ export async function batchDeleteSavedRepositories(
  */
 export async function upsertLibraryCollection(
   user: User,
-  col: { id: string; name: string; color: CollectionColor; description?: string }
+  col: {
+    id: string;
+    name: string;
+    color: CollectionColor;
+    description?: string;
+    isPublic?: boolean;
+  }
 ): Promise<void> {
   const safeId = sanitizeCollectionId(col.id);
   const safeName = clampString(col.name, 40);
@@ -787,6 +942,7 @@ export async function upsertLibraryCollection(
         ownerUid: user.uid,
         name: safeName,
         color: safeColor,
+        isPublic: Boolean(col.isPublic),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
@@ -802,6 +958,9 @@ export async function upsertLibraryCollection(
       };
       if (safeDescription !== undefined) {
         updatePayload.description = safeDescription;
+      }
+      if (typeof col.isPublic === 'boolean') {
+        updatePayload.isPublic = col.isPublic;
       }
       await updateDoc(colRef, updatePayload);
     }
@@ -867,6 +1026,7 @@ export function subscribeUserCollections(
           color: sanitizeCollectionColor(typeof data.color === 'string' ? data.color : 'blue'),
           description:
             typeof data.description === 'string' ? data.description.slice(0, 280) : '',
+          isPublic: Boolean(data.isPublic),
           createdAt: createdTs ? createdTs.toISOString() : new Date().toISOString(),
           updatedAt: updatedTs ? updatedTs.toISOString() : new Date().toISOString(),
         };
@@ -961,6 +1121,7 @@ export function subscribeUserLibrary(
             ? data.tags.filter((t): t is string => typeof t === 'string')
             : [],
           pinned: Boolean(data.pinned),
+          wishlisted: Boolean(data.wishlisted),
           savedAt: createdTs ? createdTs.toISOString() : new Date().toISOString(),
         };
       });
@@ -1544,6 +1705,19 @@ export async function fetchRepoCommunityData(
           authorName: sanitizePublicAuthorName(
             typeof d.authorName === 'string' ? d.authorName : undefined
           ),
+          authorUsername:
+            typeof d.authorUsername === 'string' && isValidCuratorSlug(d.authorUsername)
+              ? d.authorUsername
+              : undefined,
+          authorAvatarUrl:
+            typeof d.authorAvatarUrl === 'string' && d.authorAvatarUrl
+              ? d.authorAvatarUrl
+              : undefined,
+          authorLevel:
+            typeof d.authorLevel === 'string' &&
+            ['Explorer', 'Contributor', 'Curator', 'Expert', 'Legend'].includes(d.authorLevel)
+              ? (d.authorLevel as MembershipLevel)
+              : undefined,
           rating: Math.min(5, Math.max(1, rawRating)),
           useCase:
             typeof d.useCase === 'string' && d.useCase.trim().length > 0
@@ -1639,6 +1813,9 @@ export async function upsertRepoReview(
     owner: string;
     repo: string;
     authorName?: string | null;
+    authorUsername?: string | null;
+    authorAvatarUrl?: string | null;
+    authorLevel?: MembershipLevel | null;
     rating: number;
     useCase?: string | null;
     body: string;
@@ -1668,6 +1845,19 @@ export async function upsertRepoReview(
     options.authorName ?? user.displayName,
     'Community Member'
   );
+  const safeAuthorUsername =
+    options.authorUsername && isValidCuratorSlug(options.authorUsername.trim().toLowerCase())
+      ? options.authorUsername.trim().toLowerCase()
+      : undefined;
+  const safeAuthorAvatar =
+    options.authorAvatarUrl && validateProfileImageValue(options.authorAvatarUrl, 'avatar').valid
+      ? options.authorAvatarUrl.trim()
+      : undefined;
+  const safeAuthorLevel: MembershipLevel | undefined =
+    options.authorLevel &&
+    ['Explorer', 'Contributor', 'Curator', 'Expert', 'Legend'].includes(options.authorLevel)
+      ? options.authorLevel
+      : undefined;
   const safeUseCase = (options.useCase ?? '').trim().slice(0, 40);
 
   const reviewPath = `repoReviews/${repoKey}/reviews/${user.uid}`;
@@ -1684,13 +1874,17 @@ export async function upsertRepoReview(
     const batch = writeBatch(db);
 
     if (existingSnap.exists()) {
-      batch.update(reviewRef, {
+      const reviewUpdate: Record<string, unknown> = {
         authorName: safeAuthor,
         rating: safeRating,
         useCase: safeUseCase,
         body: safeBody,
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (safeAuthorUsername) reviewUpdate.authorUsername = safeAuthorUsername;
+      if (safeAuthorAvatar) reviewUpdate.authorAvatarUrl = safeAuthorAvatar;
+      if (safeAuthorLevel) reviewUpdate.authorLevel = safeAuthorLevel;
+      batch.update(reviewRef, reviewUpdate);
       if (existingActivitySnap.exists()) {
         batch.update(activityRef, {
           rating: safeRating,
@@ -1724,6 +1918,9 @@ export async function upsertRepoReview(
         fullName,
         ownerUid: user.uid,
         authorName: safeAuthor,
+        authorUsername: safeAuthorUsername,
+        authorAvatarUrl: safeAuthorAvatar,
+        authorLevel: safeAuthorLevel,
         rating: safeRating,
         useCase: safeUseCase || undefined,
         body: safeBody,
@@ -1742,6 +1939,9 @@ export async function upsertRepoReview(
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
+    if (safeAuthorUsername) createPayload.authorUsername = safeAuthorUsername;
+    if (safeAuthorAvatar) createPayload.authorAvatarUrl = safeAuthorAvatar;
+    if (safeAuthorLevel) createPayload.authorLevel = safeAuthorLevel;
     if (safeUseCase) {
       createPayload.useCase = safeUseCase;
     }
@@ -1981,6 +2181,10 @@ export async function publishPublicCuratorProfile(
     previousSlug?: string | null;
     profile: UserDeveloperProfile;
     showcaseItems: LibraryItem[];
+    collections?: LibraryCollection[];
+    communityActivity?: UserCommunityActivityItem[];
+    followersCount?: number;
+    followingCount?: number;
     stats: {
       savedReposCount: number;
       collectionsCount: number;
@@ -1992,10 +2196,11 @@ export async function publishPublicCuratorProfile(
   if (!VALID_ID_REGEX.test(user.uid)) {
     throw new Error('Invalid user UID.');
   }
-  const cleanSlug = options.slug.trim().toLowerCase();
-  if (!isValidCuratorSlug(cleanSlug)) {
-    throw new Error('Handle must be 3-32 lowercase letters, numbers, or hyphens.');
+  const usernameCheck = validateUsername(options.slug);
+  if (!usernameCheck.valid) {
+    throw new Error(usernameCheck.error || 'Invalid username.');
   }
+  const cleanSlug = usernameCheck.normalized;
 
   const profilePath = `publicProfiles/${cleanSlug}`;
   const profileRef = doc(db, 'publicProfiles', cleanSlug);
@@ -2003,8 +2208,38 @@ export async function publishPublicCuratorProfile(
   try {
     const existingSnap = await getDoc(profileRef);
     if (existingSnap.exists() && String(existingSnap.data().ownerUid ?? '') !== user.uid) {
-      throw new Error(`The handle "@${cleanSlug}" is already taken. Try another handle.`);
+      throw new Error(`The username "@${cleanSlug}" is already taken. Try another handle.`);
     }
+
+    const privacy = normalizePrivacySettings(options.profile.privacy, true);
+    const effectivePrivacy: ProfilePrivacySettings = { ...privacy, publicProfile: true };
+    const collections = options.collections ?? [];
+    const activity = options.communityActivity ?? [];
+    const reputation = evaluateReputation({
+      profile: {
+        ...options.profile,
+        publicProfileEnabled: true,
+        publicProfileSlug: cleanSlug,
+      },
+      library: options.showcaseItems,
+      collections,
+      communityActivity: activity,
+      followersCount: options.followersCount ?? 0,
+    });
+
+    // Strict privacy projection: strips any private field before writing to /publicProfiles
+    const projected = projectPublicProfile({
+      slug: cleanSlug,
+      ownerUid: user.uid,
+      profile: options.profile,
+      privacy: effectivePrivacy,
+      library: options.showcaseItems,
+      collections,
+      communityActivity: activity,
+      reputation,
+      followersCount: options.followersCount ?? 0,
+      followingCount: options.followingCount ?? 0,
+    });
 
     // Clear existing showcase items on this slug first so every item write is a clean create
     const oldShowcaseSnap = await getDocs(
@@ -2018,56 +2253,123 @@ export async function publishPublicCuratorProfile(
       await clearBatch.commit();
     }
 
-    const safeDisplayName = sanitizePublicAuthorName(
-      options.profile.displayName || options.profile.githubUsername,
-      'Open-Source Curator'
-    ).slice(0, 80);
-    const safeGh = sanitizeGitHubUsername(options.profile.githubUsername);
-    const safeAvatar = clampString(options.profile.photoUrl ?? user.photoURL, 500, '');
-    const safeBio = sanitizeProfileBio(options.profile.bio);
-    const safeRole = sanitizeProfileRole(options.profile.role);
-    const safeLocation = sanitizeProfileLocation(options.profile.location);
-    const safeWebsite = sanitizeHttpsWebsiteUrl(options.profile.websiteUrl);
-    const safeStack = sanitizePreferredStack(options.profile.preferredStack);
+    const clampInt = (n: number | undefined, max: number) =>
+      typeof n === 'number' && Number.isFinite(n) ? Math.min(max, Math.max(0, Math.round(n))) : undefined;
 
-    const clampInt = (n: number, max: number) =>
-      Number.isFinite(n) ? Math.min(max, Math.max(0, Math.round(n))) : 0;
+    const setOrClear = (
+      target: Record<string, unknown>,
+      key: string,
+      value: unknown,
+      isUpdate: boolean
+    ) => {
+      if (value !== undefined && value !== null && value !== '') {
+        target[key] = value;
+      } else if (isUpdate) {
+        target[key] = deleteField();
+      }
+    };
 
+    const isUpdate = existingSnap.exists();
     const mutableFields: Record<string, unknown> = {
-      displayName: safeDisplayName,
-      bio: safeBio,
-      role: safeRole,
-      location: safeLocation,
-      preferredStack: safeStack,
-      savedReposCount: clampInt(options.stats.savedReposCount, 100_000),
-      collectionsCount: clampInt(options.stats.collectionsCount, 1_000),
-      reviewsCount: clampInt(options.stats.reviewsCount, 10_000),
-      upvotesCount: clampInt(options.stats.upvotesCount, 100_000),
+      displayName: sanitizePublicAuthorName(projected.displayName, `@${cleanSlug}`).slice(0, 80),
+      preferredStack: sanitizePreferredStack(projected.preferredStack),
+      membershipLevel: projected.membershipLevel,
+      reputationPoints: Math.min(1880, Math.max(0, Math.round(projected.reputationPoints))),
+      directoryListed: Boolean(projected.directoryListed),
+      showStatistics: Boolean(projected.showStatistics),
+      showFollowLists: Boolean(projected.showFollowLists),
       updatedAt: serverTimestamp(),
     };
 
-    if (safeGh) {
-      mutableFields.githubUsername = safeGh;
-    } else if (existingSnap.exists()) {
-      mutableFields.githubUsername = deleteField();
-    }
+    setOrClear(mutableFields, 'githubUsername', sanitizeGitHubUsername(projected.githubUsername), isUpdate);
+    setOrClear(
+      mutableFields,
+      'avatarUrl',
+      projected.avatarUrl && validateProfileImageValue(projected.avatarUrl, 'avatar').valid
+        ? projected.avatarUrl
+        : undefined,
+      isUpdate
+    );
+    setOrClear(
+      mutableFields,
+      'coverUrl',
+      projected.coverUrl && validateProfileImageValue(projected.coverUrl, 'cover').valid
+        ? projected.coverUrl
+        : undefined,
+      isUpdate
+    );
+    setOrClear(mutableFields, 'headline', projected.headline?.slice(0, 120), isUpdate);
+    setOrClear(mutableFields, 'bio', projected.bio ? sanitizeProfileBio(projected.bio) : undefined, isUpdate);
+    setOrClear(mutableFields, 'role', projected.role ? sanitizeProfileRole(projected.role) : undefined, isUpdate);
+    setOrClear(
+      mutableFields,
+      'location',
+      projected.location ? sanitizeProfileLocation(projected.location) : undefined,
+      isUpdate
+    );
+    setOrClear(
+      mutableFields,
+      'websiteUrl',
+      projected.websiteUrl ? sanitizeHttpsWebsiteUrl(projected.websiteUrl) : undefined,
+      isUpdate
+    );
+    setOrClear(
+      mutableFields,
+      'socialLinksJson',
+      projected.socialLinks ? JSON.stringify(projected.socialLinks).slice(0, 1500) : undefined,
+      isUpdate
+    );
+    setOrClear(mutableFields, 'memberSince', projected.memberSince?.slice(0, 40), isUpdate);
 
-    if (safeAvatar) {
-      mutableFields.avatarUrl = safeAvatar;
-    } else if (existingSnap.exists()) {
-      mutableFields.avatarUrl = deleteField();
-    }
+    // Numeric statistics are ONLY persisted when showStatistics / showFollowLists permit them
+    setOrClear(mutableFields, 'savedReposCount', clampInt(projected.savedReposCount, 100_000), isUpdate);
+    setOrClear(mutableFields, 'collectionsCount', clampInt(projected.collectionsCount, 1_000), isUpdate);
+    setOrClear(mutableFields, 'reviewsCount', clampInt(projected.reviewsCount, 10_000), isUpdate);
+    setOrClear(mutableFields, 'upvotesCount', clampInt(projected.upvotesCount, 100_000), isUpdate);
+    setOrClear(mutableFields, 'followersCount', clampInt(projected.followersCount, 1_000_000), isUpdate);
+    setOrClear(mutableFields, 'followingCount', clampInt(projected.followingCount, 100_000), isUpdate);
 
-    if (safeWebsite) {
-      mutableFields.websiteUrl = safeWebsite;
-    } else if (existingSnap.exists()) {
-      mutableFields.websiteUrl = deleteField();
-    }
+    // Structured privacy-filtered sections
+    const achJson =
+      projected.achievements.length > 0 ? JSON.stringify(projected.achievements) : undefined;
+    setOrClear(
+      mutableFields,
+      'achievementsJson',
+      achJson && achJson.length <= 4000 ? achJson : undefined,
+      isUpdate
+    );
 
-    // Pick up to 12 valid showcase items (pinned prioritized by caller)
-    const validShowcase: LibraryItem[] = [];
+    const colsJson =
+      projected.publicCollections.length > 0 ? JSON.stringify(projected.publicCollections) : undefined;
+    setOrClear(
+      mutableFields,
+      'publicCollectionsJson',
+      colsJson && colsJson.length <= 20000 ? colsJson : undefined,
+      isUpdate
+    );
+
+    const revsJson =
+      projected.publicReviews.length > 0 ? JSON.stringify(projected.publicReviews) : undefined;
+    setOrClear(
+      mutableFields,
+      'publicReviewsJson',
+      revsJson && revsJson.length <= 24000 ? revsJson : undefined,
+      isUpdate
+    );
+
+    const actJson =
+      projected.publicActivity.length > 0 ? JSON.stringify(projected.publicActivity) : undefined;
+    setOrClear(
+      mutableFields,
+      'publicActivityJson',
+      actJson && actJson.length <= 12000 ? actJson : undefined,
+      isUpdate
+    );
+
+    // Pick up to 12 valid showcase items (already stripped when showSavedApps is false)
+    const validShowcase: PublicCuratorShowcaseRepo[] = [];
     const seen = new Set<string>();
-    for (const item of options.showcaseItems) {
+    for (const item of projected.showcase) {
       const safeOwner = clampString(item.owner, 100);
       const safeRepo = clampString(item.repo, 100);
       const fullName = `${safeOwner}/${safeRepo}`;
@@ -2080,7 +2382,7 @@ export async function publishPublicCuratorProfile(
     }
 
     const batch = writeBatch(db);
-    if (existingSnap.exists()) {
+    if (isUpdate) {
       batch.update(profileRef, mutableFields);
     } else {
       batch.set(profileRef, {
@@ -2121,10 +2423,11 @@ export async function publishPublicCuratorProfile(
       batch.set(itemRef, itemPayload);
     }
 
-    // Update private /users/{uid} pointer in the same atomic commit
+    // Update private /users/{uid} pointer & privacy in the same atomic commit
     batch.update(doc(db, 'users', user.uid), {
       publicProfileEnabled: true,
       publicProfileSlug: cleanSlug,
+      privacyJson: JSON.stringify(effectivePrivacy).slice(0, 4000),
       updatedAt: serverTimestamp(),
     });
 
@@ -2158,7 +2461,8 @@ export async function publishPublicCuratorProfile(
  */
 export async function unpublishPublicCuratorProfile(
   user: User,
-  slug: string | null | undefined
+  slug: string | null | undefined,
+  privacy?: ProfilePrivacySettings
 ): Promise<void> {
   if (!VALID_ID_REGEX.test(user.uid)) return;
   const cleanSlug = slug?.trim().toLowerCase();
@@ -2177,18 +2481,101 @@ export async function unpublishPublicCuratorProfile(
       }
       batch.delete(doc(db, 'publicProfiles', cleanSlug));
     }
-    batch.update(doc(db, 'users', user.uid), {
+    const userUpdate: Record<string, unknown> = {
       publicProfileEnabled: false,
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (privacy) {
+      userUpdate.privacyJson = JSON.stringify({ ...privacy, publicProfile: false }).slice(0, 4000);
+    }
+    batch.update(doc(db, 'users', user.uid), userUpdate);
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
+function parseJsonSafe<T>(raw: unknown, fallback: T): T {
+  if (typeof raw !== 'string' || !raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function decodePublicProfileDoc(
+  slug: string,
+  d: Record<string, unknown>,
+  showcase: PublicCuratorShowcaseRepo[]
+): PublicCuratorProfileData {
+  const updatedTs = d.updatedAt instanceof Timestamp ? d.updatedAt.toDate() : null;
+  const createdTs = d.createdAt instanceof Timestamp ? d.createdAt.toDate() : null;
+  const rawLevel = typeof d.membershipLevel === 'string' ? d.membershipLevel : 'Explorer';
+  const membershipLevel: MembershipLevel = ['Explorer', 'Contributor', 'Curator', 'Expert', 'Legend'].includes(
+    rawLevel
+  )
+    ? (rawLevel as MembershipLevel)
+    : 'Explorer';
+
+  const socialLinks = sanitizeExternalLinks(
+    parseJsonSafe<ProfileSocialLinks | null>(d.socialLinksJson, null)
+  );
+  const achievements = parseJsonSafe<AchievementBadge[]>(d.achievementsJson, []);
+  const publicCollections = parseJsonSafe<PublicCollectionSummary[]>(d.publicCollectionsJson, []);
+  const publicReviews = parseJsonSafe<PublicReviewSummary[]>(d.publicReviewsJson, []);
+  const publicActivity = parseJsonSafe<PublicActivitySummary[]>(d.publicActivityJson, []);
+
+  return {
+    slug,
+    ownerUid: String(d.ownerUid ?? ''),
+    displayName: String(d.displayName ?? `@${slug}`),
+    githubUsername:
+      typeof d.githubUsername === 'string' && d.githubUsername ? d.githubUsername : undefined,
+    avatarUrl: typeof d.avatarUrl === 'string' && d.avatarUrl ? d.avatarUrl : undefined,
+    coverUrl: typeof d.coverUrl === 'string' && d.coverUrl ? d.coverUrl : undefined,
+    headline: typeof d.headline === 'string' && d.headline ? d.headline : undefined,
+    bio: typeof d.bio === 'string' && d.bio ? d.bio : undefined,
+    role: typeof d.role === 'string' && d.role ? d.role : undefined,
+    location: typeof d.location === 'string' && d.location ? d.location : undefined,
+    websiteUrl: typeof d.websiteUrl === 'string' && d.websiteUrl ? d.websiteUrl : undefined,
+    socialLinks,
+    preferredStack: Array.isArray(d.preferredStack)
+      ? d.preferredStack.filter((t): t is string => typeof t === 'string')
+      : [],
+    memberSince:
+      typeof d.memberSince === 'string' && d.memberSince
+        ? d.memberSince
+        : createdTs
+          ? createdTs.toISOString()
+          : undefined,
+    isVerified: Boolean(d.isVerified),
+    verificationLabel:
+      typeof d.verificationLabel === 'string' && d.verificationLabel
+        ? d.verificationLabel
+        : undefined,
+    membershipLevel,
+    reputationPoints: typeof d.reputationPoints === 'number' ? d.reputationPoints : 0,
+    savedReposCount: typeof d.savedReposCount === 'number' ? d.savedReposCount : undefined,
+    collectionsCount: typeof d.collectionsCount === 'number' ? d.collectionsCount : undefined,
+    reviewsCount: typeof d.reviewsCount === 'number' ? d.reviewsCount : undefined,
+    upvotesCount: typeof d.upvotesCount === 'number' ? d.upvotesCount : undefined,
+    followersCount: typeof d.followersCount === 'number' ? d.followersCount : undefined,
+    followingCount: typeof d.followingCount === 'number' ? d.followingCount : undefined,
+    directoryListed: Boolean(d.directoryListed),
+    showStatistics: d.showStatistics !== false,
+    showFollowLists: Boolean(d.showFollowLists),
+    updatedAt: updatedTs ? updatedTs.toISOString() : new Date().toISOString(),
+    showcase,
+    publicCollections: Array.isArray(publicCollections) ? publicCollections : [],
+    publicReviews: Array.isArray(publicReviews) ? publicReviews : [],
+    publicActivity: Array.isArray(publicActivity) ? publicActivity : [],
+    achievements: Array.isArray(achievements) ? achievements : [],
+  };
+}
+
 /**
- * Loads a public curator profile and its featured showcase repositories by slug.
+ * Loads a public member profile and its featured showcase repositories by username/slug.
  */
 export async function fetchPublicCuratorProfile(
   slug: string
@@ -2201,7 +2588,6 @@ export async function fetchPublicCuratorProfile(
     if (!rootSnap.exists()) return null;
 
     const d = rootSnap.data();
-    const updatedTs = d.updatedAt instanceof Timestamp ? d.updatedAt.toDate() : null;
     const showcaseSnap = await getDocs(
       query(
         collection(db, 'publicProfiles', cleanSlug, 'showcase'),
@@ -2231,30 +2617,521 @@ export async function fetchPublicCuratorProfile(
       })
       .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.stars - a.stars);
 
-    return {
-      slug: cleanSlug,
-      ownerUid: String(d.ownerUid ?? ''),
-      displayName: String(d.displayName ?? 'Open-Source Curator'),
-      githubUsername:
-        typeof d.githubUsername === 'string' && d.githubUsername ? d.githubUsername : undefined,
-      avatarUrl: typeof d.avatarUrl === 'string' && d.avatarUrl ? d.avatarUrl : undefined,
-      bio: typeof d.bio === 'string' && d.bio ? d.bio : undefined,
-      role: typeof d.role === 'string' && d.role ? d.role : undefined,
-      location: typeof d.location === 'string' && d.location ? d.location : undefined,
-      websiteUrl: typeof d.websiteUrl === 'string' && d.websiteUrl ? d.websiteUrl : undefined,
-      preferredStack: Array.isArray(d.preferredStack)
-        ? d.preferredStack.filter((t): t is string => typeof t === 'string')
-        : [],
-      savedReposCount: typeof d.savedReposCount === 'number' ? d.savedReposCount : showcase.length,
-      collectionsCount: typeof d.collectionsCount === 'number' ? d.collectionsCount : 0,
-      reviewsCount: typeof d.reviewsCount === 'number' ? d.reviewsCount : 0,
-      upvotesCount: typeof d.upvotesCount === 'number' ? d.upvotesCount : 0,
-      updatedAt: updatedTs ? updatedTs.toISOString() : new Date().toISOString(),
-      showcase,
-    };
+    return decodePublicProfileDoc(cleanSlug, d as Record<string, unknown>, showcase);
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
   }
 }
+
+/**
+ * Fetches directory-listed public members for /members discovery.
+ * Strictly constrained by directoryListed == true to satisfy Pillar 8 Firestore list rules.
+ */
+export async function fetchDirectoryMembers(maxCount = 48): Promise<PublicCuratorProfileData[]> {
+  const path = 'publicProfiles (directoryListed == true)';
+  try {
+    const q = query(
+      collection(db, 'publicProfiles'),
+      where('directoryListed', '==', true),
+      limit(Math.min(100, Math.max(1, maxCount)))
+    );
+    const snap = await getDocs(q);
+    const profiles = snap.docs.map((docSnap) =>
+      decodePublicProfileDoc(docSnap.id, docSnap.data() as Record<string, unknown>, [])
+    );
+    profiles.sort(
+      (a, b) =>
+        b.reputationPoints - a.reputationPoints ||
+        Date.parse(b.updatedAt) - Date.parse(a.updatedAt)
+    );
+    return profiles;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+/**
+ * Subscribes to the signed-in member's outgoing follows and incoming followers.
+ */
+export function subscribeUserFollows(
+  user: User,
+  onChange: (data: { following: MemberFollowRecord[]; followers: MemberFollowRecord[] }) => void
+): Unsubscribe {
+  let following: MemberFollowRecord[] = [];
+  let followers: MemberFollowRecord[] = [];
+  const emit = () => onChange({ following, followers });
+
+  const decode = (docSnap: { id: string; data: () => Record<string, unknown> }): MemberFollowRecord => {
+    const d = docSnap.data();
+    const createdTs = d.createdAt instanceof Timestamp ? d.createdAt.toDate() : null;
+    return {
+      id: String(d.id ?? docSnap.id),
+      followerUid: String(d.followerUid ?? ''),
+      followerUsername:
+        typeof d.followerUsername === 'string' ? d.followerUsername : undefined,
+      followerDisplayName:
+        typeof d.followerDisplayName === 'string' ? d.followerDisplayName : undefined,
+      targetUid: String(d.targetUid ?? ''),
+      targetUsername: String(d.targetUsername ?? ''),
+      targetDisplayName: String(d.targetDisplayName ?? ''),
+      createdAt: createdTs ? createdTs.toISOString() : new Date().toISOString(),
+    };
+  };
+
+  const unsubFollowing = onSnapshot(
+    query(collection(db, 'memberFollows'), where('followerUid', '==', user.uid)),
+    (snap) => {
+      following = snap.docs.map(decode);
+      emit();
+    },
+    () => {}
+  );
+
+  const unsubFollowers = onSnapshot(
+    query(collection(db, 'memberFollows'), where('targetUid', '==', user.uid)),
+    (snap) => {
+      followers = snap.docs.map(decode);
+      emit();
+    },
+    () => {}
+  );
+
+  return () => {
+    unsubFollowing();
+    unsubFollowers();
+  };
+}
+
+/**
+ * Follows or unfollows a public member and dispatches a private follow notification.
+ */
+export async function toggleMemberFollow(
+  user: User,
+  target: {
+    targetUid: string;
+    targetUsername: string;
+    targetDisplayName: string;
+    followerUsername?: string | null;
+    followerDisplayName: string;
+  },
+  currentlyFollowing: boolean
+): Promise<boolean> {
+  if (!VALID_ID_REGEX.test(user.uid) || !VALID_ID_REGEX.test(target.targetUid)) {
+    throw new Error('Invalid member identifier.');
+  }
+  if (user.uid === target.targetUid) {
+    throw new Error('You cannot follow your own profile.');
+  }
+  const followId = `${user.uid}__${target.targetUid}`;
+  const followRef = doc(db, 'memberFollows', followId);
+  const path = `memberFollows/${followId}`;
+
+  try {
+    if (currentlyFollowing) {
+      await deleteDoc(followRef);
+      return false;
+    }
+
+    const payload: Record<string, unknown> = {
+      id: followId,
+      followerUid: user.uid,
+      followerDisplayName: clampString(target.followerDisplayName, 80, 'Community Member'),
+      targetUid: target.targetUid,
+      targetUsername: target.targetUsername.trim().toLowerCase(),
+      targetDisplayName: clampString(target.targetDisplayName, 80, `@${target.targetUsername}`),
+      createdAt: serverTimestamp(),
+    };
+    const safeFollowerSlug = target.followerUsername?.trim().toLowerCase();
+    if (safeFollowerSlug && isValidCuratorSlug(safeFollowerSlug)) {
+      payload.followerUsername = safeFollowerSlug;
+    }
+
+    await setDoc(followRef, payload);
+
+    // Best-effort notification to target member
+    try {
+      const notifId = `follow_${user.uid}_${Date.now()}`.slice(0, 120);
+      const notifPayload: Record<string, unknown> = {
+        id: notifId,
+        recipientUid: target.targetUid,
+        actorUid: user.uid,
+        actorName: clampString(target.followerDisplayName, 80, 'Community Member'),
+        kind: 'follow',
+        title: 'New follower',
+        message: `${clampString(target.followerDisplayName, 60, 'A member')} started following your public software profile.`,
+        read: false,
+        createdAt: serverTimestamp(),
+      };
+      if (safeFollowerSlug && isValidCuratorSlug(safeFollowerSlug)) {
+        notifPayload.actorUsername = safeFollowerSlug;
+        notifPayload.targetPath = `/u/${safeFollowerSlug}`;
+      }
+      await setDoc(doc(db, 'users', target.targetUid, 'notifications', notifId), notifPayload);
+    } catch {
+      // Non-fatal if recipient profile does not accept notifications
+    }
+
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, currentlyFollowing ? OperationType.DELETE : OperationType.CREATE, path);
+  }
+}
+
+/**
+ * Fetches helpful vote voter UIDs for a set of reviews on a repository.
+ */
+export async function fetchReviewHelpfulVotes(
+  owner: string,
+  repo: string,
+  reviewAuthorUids: string[]
+): Promise<Record<string, string[]>> {
+  const repoKey = toRepoCommunityKey(owner, repo);
+  if (!REPO_KEY_REGEX.test(repoKey) || reviewAuthorUids.length === 0) return {};
+
+  const entries = await Promise.all(
+    reviewAuthorUids.slice(0, 30).map(async (authorUid) => {
+      if (!VALID_ID_REGEX.test(authorUid)) return [authorUid, []] as const;
+      try {
+        const snap = await getDocs(
+          query(
+            collection(db, 'repoReviews', repoKey, 'reviews', authorUid, 'helpfulVotes'),
+            where('repoKey', '==', repoKey),
+            where('authorUid', '==', authorUid)
+          )
+        );
+        return [
+          authorUid,
+          snap.docs.map((d) => String(d.data().voterUid ?? d.id)),
+        ] as const;
+      } catch {
+        return [authorUid, []] as const;
+      }
+    })
+  );
+
+  return Object.fromEntries(entries);
+}
+
+/**
+ * Toggles a single per-user helpful vote on another member's repository review.
+ */
+export async function toggleReviewHelpfulVote(
+  user: User,
+  params: {
+    owner: string;
+    repo: string;
+    authorUid: string;
+    voterName: string;
+    voterUsername?: string | null;
+  },
+  currentlyVoted: boolean
+): Promise<boolean> {
+  if (!VALID_ID_REGEX.test(user.uid) || !VALID_ID_REGEX.test(params.authorUid)) {
+    throw new Error('Invalid user identifier.');
+  }
+  if (user.uid === params.authorUid) {
+    throw new Error('You cannot mark your own review as helpful.');
+  }
+  const repoKey = toRepoCommunityKey(params.owner, params.repo);
+  if (!REPO_KEY_REGEX.test(repoKey)) {
+    throw new Error('Invalid repository identifier.');
+  }
+  const voteRef = doc(
+    db,
+    'repoReviews',
+    repoKey,
+    'reviews',
+    params.authorUid,
+    'helpfulVotes',
+    user.uid
+  );
+  const path = `repoReviews/${repoKey}/reviews/${params.authorUid}/helpfulVotes/${user.uid}`;
+
+  try {
+    if (currentlyVoted) {
+      await deleteDoc(voteRef);
+      return false;
+    }
+    await setDoc(voteRef, {
+      repoKey,
+      authorUid: params.authorUid,
+      voterUid: user.uid,
+      createdAt: serverTimestamp(),
+    });
+
+    // Best-effort helpful review notification
+    try {
+      const notifId = `helpful_${repoKey}_${user.uid}`.slice(0, 120);
+      const safeVoterSlug = params.voterUsername?.trim().toLowerCase();
+      const notifPayload: Record<string, unknown> = {
+        id: notifId,
+        recipientUid: params.authorUid,
+        actorUid: user.uid,
+        actorName: clampString(params.voterName, 80, 'Community Member'),
+        kind: 'helpful_review',
+        title: 'Review marked helpful',
+        message: `${clampString(params.voterName, 60, 'A member')} found your review of ${params.owner}/${params.repo} helpful.`,
+        read: false,
+        createdAt: serverTimestamp(),
+      };
+      if (safeVoterSlug && isValidCuratorSlug(safeVoterSlug)) {
+        notifPayload.actorUsername = safeVoterSlug;
+      }
+      await setDoc(doc(db, 'users', params.authorUid, 'notifications', notifId), notifPayload);
+    } catch {
+      // Non-fatal
+    }
+
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, currentlyVoted ? OperationType.DELETE : OperationType.CREATE, path);
+  }
+}
+
+/**
+ * Subscribes to private notifications at /users/{uid}/notifications.
+ */
+export function subscribeUserNotifications(
+  user: User,
+  onNotifications: (items: UserNotification[]) => void
+): Unsubscribe {
+  const q = query(
+    collection(db, 'users', user.uid, 'notifications'),
+    where('recipientUid', '==', user.uid)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: UserNotification[] = snap.docs
+        .map((docSnap) => {
+          const d = docSnap.data();
+          const createdTs = d.createdAt instanceof Timestamp ? d.createdAt.toDate() : null;
+          const kind =
+            d.kind === 'follow' || d.kind === 'helpful_review' || d.kind === 'achievement'
+              ? d.kind
+              : 'system';
+          return {
+            id: String(d.id ?? docSnap.id),
+            recipientUid: String(d.recipientUid ?? user.uid),
+            actorUid: typeof d.actorUid === 'string' ? d.actorUid : undefined,
+            actorName: String(d.actorName ?? 'GitiHub'),
+            actorUsername: typeof d.actorUsername === 'string' ? d.actorUsername : undefined,
+            kind: kind as UserNotification['kind'],
+            title: String(d.title ?? 'Notification'),
+            message: String(d.message ?? ''),
+            targetPath: typeof d.targetPath === 'string' ? d.targetPath : undefined,
+            read: Boolean(d.read),
+            createdAt: createdTs ? createdTs.toISOString() : new Date().toISOString(),
+          };
+        })
+        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+      onNotifications(items);
+    },
+    () => {}
+  );
+}
+
+export async function markNotificationRead(user: User, notificationId: string): Promise<void> {
+  if (!VALID_ID_REGEX.test(user.uid) || !VALID_ID_REGEX.test(notificationId)) return;
+  const path = `users/${user.uid}/notifications/${notificationId}`;
+  try {
+    await updateDoc(doc(db, 'users', user.uid, 'notifications', notificationId), {
+      read: true,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteNotification(user: User, notificationId: string): Promise<void> {
+  if (!VALID_ID_REGEX.test(user.uid) || !VALID_ID_REGEX.test(notificationId)) return;
+  const path = `users/${user.uid}/notifications/${notificationId}`;
+  try {
+    await deleteDoc(doc(db, 'users', user.uid, 'notifications', notificationId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+/**
+ * Subscribes to owner-only blocked member list at /users/{uid}/blockedUsers.
+ */
+export function subscribeBlockedUsers(
+  user: User,
+  onBlocked: (items: BlockedUserRecord[]) => void
+): Unsubscribe {
+  const q = query(
+    collection(db, 'users', user.uid, 'blockedUsers'),
+    where('ownerUid', '==', user.uid)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: BlockedUserRecord[] = snap.docs
+        .map((docSnap) => {
+          const d = docSnap.data();
+          const createdTs = d.createdAt instanceof Timestamp ? d.createdAt.toDate() : null;
+          return {
+            blockedUid: String(d.blockedUid ?? docSnap.id),
+            blockedUsername:
+              typeof d.blockedUsername === 'string' ? d.blockedUsername : undefined,
+            blockedDisplayName:
+              typeof d.blockedDisplayName === 'string' ? d.blockedDisplayName : undefined,
+            reason: typeof d.reason === 'string' ? d.reason : undefined,
+            createdAt: createdTs ? createdTs.toISOString() : new Date().toISOString(),
+          };
+        })
+        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+      onBlocked(items);
+    },
+    () => {}
+  );
+}
+
+export async function blockMemberAccount(
+  user: User,
+  target: { blockedUid: string; blockedUsername?: string; blockedDisplayName?: string; reason?: string }
+): Promise<void> {
+  if (!VALID_ID_REGEX.test(user.uid) || !VALID_ID_REGEX.test(target.blockedUid)) {
+    throw new Error('Invalid user identifier.');
+  }
+  if (user.uid === target.blockedUid) {
+    throw new Error('You cannot block yourself.');
+  }
+  const path = `users/${user.uid}/blockedUsers/${target.blockedUid}`;
+  const payload: Record<string, unknown> = {
+    ownerUid: user.uid,
+    blockedUid: target.blockedUid,
+    createdAt: serverTimestamp(),
+  };
+  if (target.blockedUsername && isValidCuratorSlug(target.blockedUsername.trim().toLowerCase())) {
+    payload.blockedUsername = target.blockedUsername.trim().toLowerCase();
+  }
+  if (target.blockedDisplayName) {
+    payload.blockedDisplayName = clampString(target.blockedDisplayName, 80);
+  }
+  if (target.reason) {
+    payload.reason = clampString(target.reason, 200);
+  }
+  try {
+    await setDoc(doc(db, 'users', user.uid, 'blockedUsers', target.blockedUid), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function unblockMemberAccount(user: User, blockedUid: string): Promise<void> {
+  if (!VALID_ID_REGEX.test(user.uid) || !VALID_ID_REGEX.test(blockedUid)) return;
+  const path = `users/${user.uid}/blockedUsers/${blockedUid}`;
+  try {
+    await deleteDoc(doc(db, 'users', user.uid, 'blockedUsers', blockedUid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+/**
+ * Submits a write-only moderation report to /moderationReports/{reportId}.
+ */
+export async function submitModerationReport(
+  user: User,
+  input: ModerationReportInput
+): Promise<void> {
+  if (!VALID_ID_REGEX.test(user.uid)) {
+    throw new Error('Sign in with a verified account to submit a report.');
+  }
+  const details = input.details.trim().slice(0, 500);
+  if (details.length < 10) {
+    throw new Error('Please provide at least 10 characters explaining the issue.');
+  }
+  const reportId = `rep_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+  const path = `moderationReports/${reportId}`;
+  const payload: Record<string, unknown> = {
+    id: reportId,
+    reporterUid: user.uid,
+    targetType: input.targetType,
+    targetId: clampString(input.targetId, 200, 'unknown'),
+    reason: input.reason,
+    details,
+    createdAt: serverTimestamp(),
+  };
+  if (input.targetOwnerUid && VALID_ID_REGEX.test(input.targetOwnerUid)) {
+    payload.targetOwnerUid = input.targetOwnerUid;
+  }
+  try {
+    await setDoc(doc(db, 'moderationReports', reportId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+/**
+ * Permanently deletes the signed-in user's cloud profile, public projection,
+ * library, collections, organizations, notifications, follows, blocked users, and root account doc.
+ */
+export async function deleteUserAccountData(
+  user: User,
+  publicSlug: string | null | undefined
+): Promise<void> {
+  if (!VALID_ID_REGEX.test(user.uid)) {
+    throw new Error('Invalid user UID.');
+  }
+  const path = `users/${user.uid}`;
+  try {
+    // 1. Delete public profile & showcase if present
+    if (publicSlug && isValidCuratorSlug(publicSlug.trim().toLowerCase())) {
+      const slug = publicSlug.trim().toLowerCase();
+      const showcaseSnap = await getDocs(
+        query(collection(db, 'publicProfiles', slug, 'showcase'), where('slug', '==', slug))
+      );
+      const pubBatch = writeBatch(db);
+      for (const d of showcaseSnap.docs) pubBatch.delete(d.ref);
+      pubBatch.delete(doc(db, 'publicProfiles', slug));
+      await pubBatch.commit();
+    }
+
+    // 2. Delete outgoing follows
+    const followsSnap = await getDocs(
+      query(collection(db, 'memberFollows'), where('followerUid', '==', user.uid))
+    );
+    if (followsSnap.docs.length > 0) {
+      const followBatch = writeBatch(db);
+      for (const d of followsSnap.docs) followBatch.delete(d.ref);
+      await followBatch.commit();
+    }
+
+    // 3. Delete private subcollections
+    const subcollections = [
+      { name: 'library', field: 'ownerUid' },
+      { name: 'collections', field: 'ownerUid' },
+      { name: 'organizations', field: 'ownerUid' },
+      { name: 'communityActivity', field: 'ownerUid' },
+      { name: 'notifications', field: 'recipientUid' },
+      { name: 'blockedUsers', field: 'ownerUid' },
+    ] as const;
+
+    for (const sub of subcollections) {
+      const snap = await getDocs(
+        query(collection(db, 'users', user.uid, sub.name), where(sub.field, '==', user.uid))
+      );
+      if (snap.docs.length > 0) {
+        const CHUNK = 400;
+        for (let i = 0; i < snap.docs.length; i += CHUNK) {
+          const batch = writeBatch(db);
+          for (const d of snap.docs.slice(i, i + CHUNK)) {
+            batch.delete(d.ref);
+          }
+          await batch.commit();
+        }
+      }
+    }
+
+    // 4. Delete root /users/{uid} document
+    await deleteDoc(doc(db, 'users', user.uid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 
 

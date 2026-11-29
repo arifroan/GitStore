@@ -9,8 +9,11 @@ import {
   FileJson,
   FileText,
   FolderPlus,
+  Globe,
+  Heart,
   LayoutGrid,
   List,
+  Lock,
   Pencil,
   Pin,
   PinOff,
@@ -58,17 +61,29 @@ interface LibraryWorkspaceViewProps {
   onOpenProfile: () => void;
   onInspect: (owner: string, repo: string) => void;
   onRemove: (fullName: string) => void;
-  onCreateCollection: (name: string, color: CollectionColor, description?: string) => void;
+  onCreateCollection: (
+    name: string,
+    color: CollectionColor,
+    description?: string,
+    isPublic?: boolean
+  ) => void;
   onUpdateCollection: (
     id: string,
     name: string,
     color: CollectionColor,
-    description?: string
+    description?: string,
+    isPublic?: boolean
   ) => void;
   onDeleteCollection: (id: string) => void;
   onUpdateItemCuration: (
     fullName: string,
-    patch: { collectionId?: string | null; note?: string; tags?: string[]; pinned?: boolean }
+    patch: {
+      collectionId?: string | null;
+      note?: string;
+      tags?: string[];
+      pinned?: boolean;
+      wishlisted?: boolean;
+    }
   ) => void;
   onBulkMoveToCollection: (fullNames: string[], collectionId: string | null) => void;
   onBulkAddTag: (fullNames: string[], tag: string) => void;
@@ -137,11 +152,13 @@ export default function LibraryWorkspaceView({
   const [newColName, setNewColName] = useState('');
   const [newColColor, setNewColColor] = useState<CollectionColor>('blue');
   const [newColDesc, setNewColDesc] = useState('');
+  const [newColPublic, setNewColPublic] = useState(false);
 
   const [editingColId, setEditingColId] = useState<string | null>(null);
   const [editColName, setEditColName] = useState('');
   const [editColColor, setEditColColor] = useState<CollectionColor>('blue');
   const [editColDesc, setEditColDesc] = useState('');
+  const [editColPublic, setEditColPublic] = useState(false);
   const [confirmDeleteColId, setConfirmDeleteColId] = useState<string | null>(null);
 
   // Per-item note & tag editors
@@ -179,16 +196,18 @@ export default function LibraryWorkspaceView({
     const byCol = new Map<string, number>();
     let uncategorized = 0;
     let pinned = 0;
+    let wishlisted = 0;
     const validIds = new Set(collections.map((c) => c.id));
     for (const item of items) {
       if (item.pinned) pinned += 1;
+      if (item.wishlisted) wishlisted += 1;
       if (item.collectionId && validIds.has(item.collectionId)) {
         byCol.set(item.collectionId, (byCol.get(item.collectionId) ?? 0) + 1);
       } else {
         uncategorized += 1;
       }
     }
-    return { byCol, uncategorized, pinned };
+    return { byCol, uncategorized, pinned, wishlisted };
   }, [items, collections]);
 
   const filterOptions = useMemo(() => {
@@ -216,6 +235,8 @@ export default function LibraryWorkspaceView({
     const list = items.filter((item) => {
       if (selectedFilter === 'pinned') {
         if (!item.pinned) return false;
+      } else if (selectedFilter === 'wishlist') {
+        if (!item.wishlisted) return false;
       } else if (selectedFilter === 'uncategorized') {
         if (item.collectionId && validIds.has(item.collectionId)) return false;
       } else if (selectedFilter !== 'all') {
@@ -284,9 +305,11 @@ export default function LibraryWorkspaceView({
     ? activeCollection.name
     : selectedFilter === 'pinned'
       ? 'Pinned Repositories'
-      : selectedFilter === 'uncategorized'
-        ? 'Uncategorized'
-        : 'All Saved Repositories';
+      : selectedFilter === 'wishlist'
+        ? 'Software Wishlist'
+        : selectedFilter === 'uncategorized'
+          ? 'Uncategorized'
+          : 'All Saved Repositories';
 
   const visibleSlugs = useMemo(() => filteredItems.map((i) => i.fullName), [filteredItems]);
   const selectedInView = useMemo(
@@ -359,10 +382,16 @@ export default function LibraryWorkspaceView({
     e.preventDefault();
     const trimmed = newColName.trim();
     if (!trimmed) return;
-    onCreateCollection(trimmed.slice(0, 40), newColColor, newColDesc.trim().slice(0, 280));
+    onCreateCollection(
+      trimmed.slice(0, 40),
+      newColColor,
+      newColDesc.trim().slice(0, 280),
+      newColPublic
+    );
     setNewColName('');
     setNewColDesc('');
     setNewColColor('blue');
+    setNewColPublic(false);
     setCreatingCol(false);
     flashToast(`Created collection "${trimmed.slice(0, 40)}"`);
   };
@@ -376,7 +405,8 @@ export default function LibraryWorkspaceView({
       editingColId,
       trimmed.slice(0, 40),
       editColColor,
-      editColDesc.trim().slice(0, 280)
+      editColDesc.trim().slice(0, 280),
+      editColPublic
     );
     setEditingColId(null);
     flashToast('Collection updated');
@@ -444,7 +474,7 @@ export default function LibraryWorkspaceView({
             {githubUsername ? `@${githubUsername}'s Library` : 'Repository Library'}
           </h1>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-            {items.length} saved · {counts.pinned} pinned · {collections.length}{' '}
+            {items.length} saved · {counts.pinned} pinned · {counts.wishlisted} wishlist · {collections.length}{' '}
             {collections.length === 1 ? 'collection' : 'collections'}
           </p>
         </div>
@@ -613,6 +643,22 @@ export default function LibraryWorkspaceView({
                   placeholder="Optional collection note..."
                   className="w-full px-2.5 py-1.5 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-[#F8F9FB] dark:bg-[#0E121B] text-[#111318] dark:text-slate-100 placeholder:text-slate-400 focus:border-[#1D4ED8] dark:focus:border-[#60A5FA] focus:outline-none resize-none"
                 />
+                <label className="flex items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+                  <span className="inline-flex items-center gap-1.5">
+                    {newColPublic ? (
+                      <Globe className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                    ) : (
+                      <Lock className="w-3 h-3 text-slate-400" />
+                    )}
+                    <span>{newColPublic ? 'Public on profile' : 'Private collection'}</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={newColPublic}
+                    onChange={(e) => setNewColPublic(e.target.checked)}
+                    className="rounded border-slate-300 dark:border-slate-600 text-[#1D4ED8]"
+                  />
+                </label>
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
                     {COLLECTION_COLORS.map((c) => (
@@ -647,6 +693,7 @@ export default function LibraryWorkspaceView({
               {[
                 { id: 'all', label: 'All Saved', count: items.length },
                 { id: 'pinned', label: 'Pinned', count: counts.pinned },
+                { id: 'wishlist', label: 'Wishlist', count: counts.wishlisted },
                 { id: 'uncategorized', label: 'Uncategorized', count: counts.uncategorized },
               ].map((entry) => {
                 const active = selectedFilter === entry.id;
@@ -701,6 +748,17 @@ export default function LibraryWorkspaceView({
                             aria-hidden="true"
                           />
                           <span className="truncate">{col.name}</span>
+                          {col.isPublic ? (
+                            <Globe
+                              className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0"
+                              aria-label="Public collection"
+                            />
+                          ) : (
+                            <Lock
+                              className="w-3 h-3 text-slate-400 shrink-0"
+                              aria-label="Private collection"
+                            />
+                          )}
                         </span>
                         <span className="font-mono text-[11px] opacity-80 tabular-nums shrink-0">
                           {colCount}
@@ -756,11 +814,20 @@ export default function LibraryWorkspaceView({
                     placeholder="Add a collection note explaining what belongs here..."
                     className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-[#F8F9FB] dark:bg-[#0E121B] text-[#111318] dark:text-slate-100 placeholder:text-slate-400 focus:border-[#1D4ED8] dark:focus:border-[#60A5FA] focus:outline-none resize-none"
                   />
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-[11px] text-slate-400 tabular-nums">
-                      {editColDesc.length}/280
-                    </span>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={editColPublic}
+                        onChange={(e) => setEditColPublic(e.target.checked)}
+                        className="rounded border-slate-300 dark:border-slate-600 text-[#1D4ED8]"
+                      />
+                      <span>Show on public profile</span>
+                    </label>
                     <div className="flex items-center gap-2">
+                      <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                        {editColDesc.length}/280
+                      </span>
                       <button
                         type="button"
                         onClick={() => setEditingColId(null)}
@@ -781,7 +848,7 @@ export default function LibraryWorkspaceView({
               ) : (
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <span
                         className={`w-2.5 h-2.5 rounded-full shrink-0 ${getColorDot(activeCollection.color)}`}
                         aria-hidden="true"
@@ -791,6 +858,20 @@ export default function LibraryWorkspaceView({
                       </h2>
                       <span className="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                         · {counts.byCol.get(activeCollection.id) ?? 0} repos
+                      </span>
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-medium ${
+                          activeCollection.isPublic
+                            ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
+                            : 'border-slate-200 dark:border-slate-700 bg-[#F8F9FB] dark:bg-[#0E121B] text-slate-600 dark:text-slate-400'
+                        }`}
+                      >
+                        {activeCollection.isPublic ? (
+                          <Globe className="w-3 h-3" />
+                        ) : (
+                          <Lock className="w-3 h-3" />
+                        )}
+                        <span>{activeCollection.isPublic ? 'Public' : 'Private'}</span>
                       </span>
                     </div>
                     <p className="mt-1 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
@@ -803,10 +884,36 @@ export default function LibraryWorkspaceView({
                     <button
                       type="button"
                       onClick={() => {
+                        onUpdateCollection(
+                          activeCollection.id,
+                          activeCollection.name,
+                          activeCollection.color,
+                          activeCollection.description,
+                          !activeCollection.isPublic
+                        );
+                        flashToast(
+                          !activeCollection.isPublic
+                            ? `"${activeCollection.name}" marked public`
+                            : `"${activeCollection.name}" marked private`
+                        );
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600 whitespace-nowrap cursor-pointer"
+                    >
+                      {activeCollection.isPublic ? (
+                        <Lock className="w-3 h-3" />
+                      ) : (
+                        <Globe className="w-3 h-3" />
+                      )}
+                      <span>{activeCollection.isPublic ? 'Make Private' : 'Make Public'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
                         setEditingColId(activeCollection.id);
                         setEditColName(activeCollection.name);
                         setEditColColor(activeCollection.color);
                         setEditColDesc(activeCollection.description ?? '');
+                        setEditColPublic(Boolean(activeCollection.isPublic));
                         setConfirmDeleteColId(null);
                       }}
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600 whitespace-nowrap cursor-pointer"
@@ -1295,6 +1402,34 @@ export default function LibraryWorkspaceView({
                               </div>
 
                               <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const nextWishlisted = !item.wishlisted;
+                                    onUpdateItemCuration(item.fullName, {
+                                      wishlisted: nextWishlisted,
+                                    });
+                                  }}
+                                  aria-label={
+                                    item.wishlisted
+                                      ? `Remove ${item.name} from wishlist`
+                                      : `Add ${item.name} to wishlist`
+                                  }
+                                  title={
+                                    item.wishlisted
+                                      ? 'In software wishlist (click to remove)'
+                                      : 'Add to software wishlist'
+                                  }
+                                  className={`w-8 h-8 inline-flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                                    item.wishlisted
+                                      ? 'text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/30'
+                                      : 'text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                  }`}
+                                >
+                                  <Heart
+                                    className={`w-3.5 h-3.5 ${item.wishlisted ? 'fill-current' : ''}`}
+                                  />
+                                </button>
                                 <button
                                   type="button"
                                   onClick={() => {

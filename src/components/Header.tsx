@@ -4,7 +4,15 @@ import { useTheme } from '../contexts/ThemeContext';
 interface HeaderProps {
   libraryCount: number;
   isSignedIn: boolean;
-  activeView: 'store' | 'detail' | 'library' | 'profile';
+  activeView:
+    | 'store'
+    | 'detail'
+    | 'library'
+    | 'profile'
+    | 'settings-profile'
+    | 'settings-privacy'
+    | 'members'
+    | 'public-profile';
   onGoHome: () => void;
   onJumpToSection: (sectionId: string) => void;
   onOpenRepoModal: () => void;
@@ -22,6 +30,10 @@ export default function Header({
   onOpenLibrary,
 }: HeaderProps) {
   const { isDark, toggleTheme } = useTheme();
+  const isProfileArea =
+    activeView === 'profile' ||
+    activeView === 'settings-profile' ||
+    activeView === 'settings-privacy';
 
   return (
     <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#0B0E14]/90 backdrop-blur border-b border-slate-200/80 dark:border-slate-800/80 transition-colors">
@@ -71,9 +83,9 @@ export default function Header({
           <button
             type="button"
             onClick={onOpenProfile}
-            aria-current={activeView === 'profile' ? 'page' : undefined}
+            aria-current={isProfileArea ? 'page' : undefined}
             className={`transition-colors whitespace-nowrap shrink-0 cursor-pointer underline-offset-4 ${
-              activeView === 'profile'
+              isProfileArea
                 ? 'text-[#111318] dark:text-slate-100 underline decoration-[#1D4ED8] dark:decoration-[#60A5FA]'
                 : 'hover:text-[#111318] dark:hover:text-slate-100 hover:underline decoration-slate-300 dark:decoration-slate-600'
             }`}

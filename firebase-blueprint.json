@@ -1008,20 +1008,97 @@
         "defaultBranch",
         "createdAt"
       ]
+    },
+    "ReviewHelpfulVote": {
+      "title": "ReviewHelpfulVote",
+      "description": "Single per-user helpful vote on a community repository review.",
+      "type": "object",
+      "properties": {
+        "repoKey": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "voterUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["repoKey", "authorUid", "voterUid", "createdAt"]
+    },
+    "MemberFollow": {
+      "title": "MemberFollow",
+      "description": "Directed follow relationship between two verified GitiHub members.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 4, "maxLength": 260 },
+        "followerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "followerUsername": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "followerDisplayName": { "type": "string", "maxLength": 80 },
+        "targetUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "targetUsername": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "targetDisplayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "followerUid", "targetUid", "targetUsername", "targetDisplayName", "createdAt"]
+    },
+    "UserNotification": {
+      "title": "UserNotification",
+      "description": "Private member notification delivered to /users/{userId}/notifications.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "actorUsername": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "kind": { "type": "string", "enum": ["follow", "helpful_review", "achievement", "system"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "targetPath": { "type": "string", "maxLength": 160 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "recipientUid", "actorUid", "actorName", "kind", "title", "message", "read", "createdAt"]
+    },
+    "BlockedUser": {
+      "title": "BlockedUser",
+      "description": "Owner-private blocked member record used to filter community reviews and profiles.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "blockedUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "blockedUsername": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "blockedDisplayName": { "type": "string", "maxLength": 80 },
+        "reason": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "blockedUid", "createdAt"]
+    },
+    "ModerationReport": {
+      "title": "ModerationReport",
+      "description": "Write-only moderation report submitted by a verified member for abuse review.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "reporterUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "targetType": { "type": "string", "enum": ["profile", "review", "collection"] },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "targetOwnerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "reason": { "type": "string", "enum": ["spam", "harassment", "impersonation", "misleading", "other"] },
+        "details": { "type": "string", "minLength": 10, "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "reporterUid", "targetType", "targetId", "reason", "details", "createdAt"]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Private user profile root document for authenticated GitShelf users."
+      "description": "Private user profile root document with identity, media, featured portfolio, and privacy configuration."
     },
     "/users/{userId}/collections/{collectionId}": {
       "schema": { "$ref": "#/entities/LibraryCollection" },
-      "description": "Per-user custom collections for grouping saved GitHub repositories."
+      "description": "Per-user custom collections for grouping saved GitHub repositories with public/private visibility."
     },
     "/users/{userId}/library/{itemId}": {
       "schema": { "$ref": "#/entities/SavedRepository" },
-      "description": "Per-user synchronized collection of saved GitHub repositories with optional collection assignment, notes, tags, and pin flag."
+      "description": "Per-user synchronized collection of saved GitHub repositories with collection assignment, notes, tags, pin, and wishlist flags."
     },
     "/users/{userId}/organizations/{orgId}": {
       "schema": { "$ref": "#/entities/ConnectedOrganization" },
@@ -1030,6 +1107,14 @@
     "/users/{userId}/communityActivity/{activityKey}": {
       "schema": { "$ref": "#/entities/UserCommunityActivity" },
       "description": "Per-user mirror of authored community reviews and repository upvotes."
+    },
+    "/users/{userId}/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/UserNotification" },
+      "description": "Per-user private notifications for follows, helpful reviews, and achievements."
+    },
+    "/users/{userId}/blockedUsers/{blockedUid}": {
+      "schema": { "$ref": "#/entities/BlockedUser" },
+      "description": "Owner-only blocked member list."
     },
     "/sharedLibraries/{shareId}": {
       "schema": { "$ref": "#/entities/SharedLibrary" },
@@ -1051,13 +1136,25 @@
       "schema": { "$ref": "#/entities/RepoReview" },
       "description": "Per-repository community reviews and star ratings keyed by verified user UID."
     },
+    "/repoReviews/{repoKey}/reviews/{userId}/helpfulVotes/{voterUid}": {
+      "schema": { "$ref": "#/entities/ReviewHelpfulVote" },
+      "description": "Per-review helpful votes enforcing one vote per verified non-author member."
+    },
     "/publicProfiles/{slug}": {
       "schema": { "$ref": "#/entities/PublicCuratorProfile" },
-      "description": "PII-free public curator profile documents keyed by custom slug."
+      "description": "Privacy-filtered public member profile documents keyed by unique username."
     },
     "/publicProfiles/{slug}/showcase/{itemId}": {
       "schema": { "$ref": "#/entities/PublicCuratorShowcaseItem" },
-      "description": "Featured repositories displayed on a public curator profile page."
+      "description": "Featured repositories displayed on a public member profile page."
+    },
+    "/memberFollows/{followId}": {
+      "schema": { "$ref": "#/entities/MemberFollow" },
+      "description": "Directed follow relationships between verified members."
+    },
+    "/moderationReports/{reportId}": {
+      "schema": { "$ref": "#/entities/ModerationReport" },
+      "description": "Write-only moderation reports protecting reporter privacy."
     }
   }
 }

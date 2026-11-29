@@ -48,7 +48,7 @@ const HOST = readCliArg('--host') || '0.0.0.0';
 
 const app = express();
 app.disable('x-powered-by');
-app.use(express.json({ limit: '64kb' }));
+app.use(express.json({ limit: '300kb' }));
 app.use('/api', apiRouter);
 
 async function startServer() {

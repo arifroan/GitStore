@@ -2,6 +2,9 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   ArrowUpRight,
+  Award,
+  BadgeCheck,
+  Bell,
   Building2,
   Check,
   Cloud,
@@ -10,6 +13,7 @@ import {
   Globe,
   Layers,
   Link2,
+  Lock,
   LogOut,
   MapPin,
   MessageSquare,
@@ -17,11 +21,14 @@ import {
   Plus,
   RefreshCw,
   Share2,
+  Shield,
+  Sliders,
   Star,
   ThumbsUp,
   Trash2,
   Unlink,
   User as UserIcon,
+  Users,
   X,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
@@ -31,9 +38,11 @@ import type {
   LibraryCollection,
   LibraryItem,
   PublishedShareSummary,
+  ReputationSummary,
   StarsSyncOutcome,
   UserCommunityActivityItem,
   UserDeveloperProfile,
+  UserNotification,
 } from '../types/store';
 import type { OrgSyncOutcome } from './LibraryDrawer';
 import {
@@ -43,16 +52,18 @@ import {
   revokeSharedRepo,
 } from '../lib/firebase';
 import {
-  buildPublicCuratorProfileUrl,
   isValidCuratorSlug,
   parseRepoShareRouteFromSearch,
   parseShareRouteFromSearch,
   sanitizeCuratorSlugInput,
   type ActiveShareRoute,
 } from '../lib/libraryShare';
+import { buildPublicProfileAbsoluteUrl } from '../lib/profileRoutes';
+import { MEMBERSHIP_LEVELS } from '../lib/reputation';
+import { CoverBanner, getLevelAccentClass, MemberAvatar } from './ProfileCard';
 import { formatRelativeDate, toSafeExternalUrl } from '../lib/githubApi';
 
-export type ProfileTabId = 'profile' | 'activity' | 'sync';
+export type ProfileTabId = 'profile' | 'reputation' | 'notifications' | 'activity' | 'sync';
 
 interface ProfileViewProps {
   initialTab?: ProfileTabId;
@@ -70,8 +81,17 @@ interface ProfileViewProps {
   starsSyncing: boolean;
   starsSyncError: string | null;
   communityActivity: UserCommunityActivityItem[];
+  reputation: ReputationSummary;
+  notifications: UserNotification[];
+  followersCount: number;
+  followingCount: number;
   onGoStorefront: () => void;
   onOpenLibraryWorkspace: () => void;
+  onOpenProfileEditor: () => void;
+  onOpenPrivacyCentre: () => void;
+  onOpenMemberDirectory: () => void;
+  onMarkNotificationRead: (notificationId: string) => Promise<void>;
+  onDeleteNotification: (notificationId: string) => Promise<void>;
   onOpenAuth: () => void;
   onSignOut: () => void;
   onSendVerification: () => void;
@@ -133,8 +153,17 @@ export default function ProfileView({
   starsSyncing,
   starsSyncError,
   communityActivity,
+  reputation,
+  notifications,
+  followersCount,
+  followingCount,
   onGoStorefront,
   onOpenLibraryWorkspace,
+  onOpenProfileEditor,
+  onOpenPrivacyCentre,
+  onOpenMemberDirectory,
+  onMarkNotificationRead,
+  onDeleteNotification,
   onOpenAuth,
   onSignOut,
   onSendVerification,
@@ -269,6 +298,15 @@ export default function ProfileView({
   }, [activeTab, canCloudWrite, loadShares]);
 
   const pinnedCount = useMemo(() => items.filter((item) => item.pinned).length, [items]);
+  const wishlistedCount = useMemo(() => items.filter((item) => item.wishlisted).length, [items]);
+  const publicCollectionsCount = useMemo(
+    () => collections.filter((c) => Boolean(c.isPublic)).length,
+    [collections]
+  );
+  const unreadNotificationsCount = useMemo(
+    () => notifications.filter((n) => !n.read).length,
+    [notifications]
+  );
   const reviewsCount = useMemo(
     () => communityActivity.filter((a) => a.kind === 'review').length,
     [communityActivity]
@@ -434,7 +472,7 @@ export default function ProfileView({
     const slug = userProfile.publicProfileSlug;
     if (!slug) return;
     try {
-      await navigator.clipboard.writeText(buildPublicCuratorProfileUrl(slug));
+      await navigator.clipboard.writeText(buildPublicProfileAbsoluteUrl(slug));
       setCopiedProfileUrl(true);
       window.setTimeout(() => setCopiedProfileUrl(false), 1800);
     } catch {
@@ -676,14 +714,38 @@ export default function ProfileView({
           <span>Back to Storefront</span>
         </button>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={onOpenMemberDirectory}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#1D4ED8]/40 dark:hover:border-[#60A5FA]/50 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Users className="w-3.5 h-3.5" />
+            <span>Members</span>
+          </button>
+          <button
+            type="button"
+            onClick={onOpenProfileEditor}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#1D4ED8]/40 dark:hover:border-[#60A5FA]/50 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Sliders className="w-3.5 h-3.5" />
+            <span>Profile Editor</span>
+          </button>
+          <button
+            type="button"
+            onClick={onOpenPrivacyCentre}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#1D4ED8]/40 dark:hover:border-[#60A5FA]/50 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Shield className="w-3.5 h-3.5" />
+            <span>Privacy Centre</span>
+          </button>
           <button
             type="button"
             onClick={onOpenLibraryWorkspace}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#1D4ED8]/40 dark:hover:border-[#60A5FA]/50 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Layers className="w-3.5 h-3.5" />
-            <span>Open Full Library</span>
+            <span>Library</span>
           </button>
           {user ? (
             <button
@@ -708,189 +770,237 @@ export default function ProfileView({
         </div>
       </div>
 
-      {/* Developer Identity Header */}
-      <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] p-6">
-        <div className="flex flex-col md:flex-row md:items-start justify-between gap-5">
-          <div className="flex items-start gap-4 min-w-0">
-            {displayAvatar ? (
-              <img
-                src={displayAvatar}
-                alt={headerName}
-                referrerPolicy="no-referrer"
-                className="w-16 h-16 rounded-xl border border-slate-200 dark:border-slate-700 object-cover shrink-0"
-              />
-            ) : (
-              <div className="w-16 h-16 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8F9FB] dark:bg-[#0E121B] flex items-center justify-center text-slate-400 shrink-0">
-                <UserIcon className="w-7 h-7" />
+      {/* Private Account Dashboard Identity Header */}
+      <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] overflow-hidden">
+        <CoverBanner coverUrl={userProfile.coverUrl} heightClass="h-24 sm:h-28" />
+        <div className="p-6 -mt-8 relative">
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-5">
+            <div className="flex items-end gap-4 min-w-0">
+              <div className="rounded-xl p-1 bg-white dark:bg-[#121620] border border-slate-200 dark:border-slate-800 shrink-0">
+                <MemberAvatar
+                  src={userProfile.photoUrl ?? displayAvatar}
+                  name={headerName}
+                  size="lg"
+                />
+              </div>
+
+              <div className="min-w-0 pb-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h1 className="font-display text-2xl font-bold tracking-tight text-[#111318] dark:text-slate-100 truncate">
+                    {headerName}
+                  </h1>
+                  {userProfile.isVerified && (
+                    <span
+                      title={userProfile.verificationLabel || 'Verified account'}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[#1D4ED8]/30 bg-[#1D4ED8]/10 text-[11px] font-medium text-[#1D4ED8] dark:border-[#60A5FA]/35 dark:bg-[#60A5FA]/15 dark:text-[#60A5FA]"
+                    >
+                      <BadgeCheck className="w-3 h-3" />
+                      <span>{userProfile.verificationLabel || 'Verified'}</span>
+                    </span>
+                  )}
+                  <span
+                    className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-mono font-medium ${getLevelAccentClass(reputation.level)}`}
+                  >
+                    {reputation.level} · {reputation.totalPoints} pts
+                  </span>
+                  {!userProfile.publicProfileEnabled && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-[#F8F9FB] dark:bg-[#0E121B] text-[11px] text-slate-600 dark:text-slate-400">
+                      <Lock className="w-3 h-3" />
+                      <span>Private Profile</span>
+                    </span>
+                  )}
+                </div>
+
+                {(userProfile.headline || userProfile.role) && (
+                  <p className="mt-1 text-sm font-medium text-slate-700 dark:text-slate-300">
+                    {userProfile.headline || userProfile.role}
+                  </p>
+                )}
+
+                {userProfile.bio && (
+                  <p className="mt-1 text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed max-w-2xl">
+                    {userProfile.bio}
+                  </p>
+                )}
+
+                <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-500 dark:text-slate-400">
+                  {userProfile.publicProfileSlug && (
+                    <span className="font-mono text-slate-700 dark:text-slate-300">
+                      /u/{userProfile.publicProfileSlug}
+                    </span>
+                  )}
+                  {(userProfile.githubUsername || githubUsername) && (
+                    <a
+                      href={`https://github.com/${encodeURIComponent(userProfile.githubUsername || githubUsername || '')}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-mono text-[#1D4ED8] dark:text-[#60A5FA] hover:underline underline-offset-2"
+                    >
+                      <span>@{userProfile.githubUsername || githubUsername}</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                  {userProfile.location && (
+                    <span className="inline-flex items-center gap-1">
+                      <MapPin className="w-3.5 h-3.5" />
+                      <span>{userProfile.location}</span>
+                    </span>
+                  )}
+                  {safeWebsiteHref && (
+                    <a
+                      href={safeWebsiteHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] hover:underline underline-offset-2"
+                    >
+                      <Globe className="w-3.5 h-3.5" />
+                      <span>{safeWebsiteHref.replace(/^https?:\/\//, '').replace(/\/$/, '')}</span>
+                    </a>
+                  )}
+                  <span className="font-mono text-[11px] tabular-nums">
+                    {followersCount} followers · {followingCount} following
+                  </span>
+                  <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500">
+                    {user
+                      ? syncStatus === 'synced'
+                        ? 'Cloud synced'
+                        : syncStatus === 'syncing'
+                          ? 'Syncing...'
+                          : syncStatus === 'unverified'
+                            ? 'Email verification required'
+                            : 'Cloud sync warning'
+                      : 'Local browser session'}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {userProfile.publicProfileEnabled && userProfile.publicProfileSlug && (
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onPreviewPublicProfile(userProfile.publicProfileSlug!)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-[#F8F9FB] dark:bg-[#0E121B] text-xs font-medium text-[#111318] dark:text-slate-100 hover:border-[#1D4ED8]/40 dark:hover:border-[#60A5FA]/50 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <span>View Public Profile</span>
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyPublicProfileUrl()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161B26] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-600 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {copiedProfileUrl ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                      <span>Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Copy /u/ Link</span>
+                    </>
+                  )}
+                </button>
               </div>
             )}
-
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
-                <h1 className="font-display text-2xl font-bold tracking-tight text-[#111318] dark:text-slate-100 truncate">
-                  {headerName}
-                </h1>
-                {userProfile.role && (
-                  <span className="text-sm font-medium text-slate-600 dark:text-slate-300">
-                    {userProfile.role}
-                  </span>
-                )}
-              </div>
-
-              {userProfile.bio && (
-                <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400 leading-relaxed max-w-2xl">
-                  {userProfile.bio}
-                </p>
-              )}
-
-              <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-500 dark:text-slate-400">
-                {(userProfile.githubUsername || githubUsername) && (
-                  <a
-                    href={`https://github.com/${encodeURIComponent(userProfile.githubUsername || githubUsername || '')}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 font-mono text-[#1D4ED8] dark:text-[#60A5FA] hover:underline underline-offset-2"
-                  >
-                    <span>@{userProfile.githubUsername || githubUsername}</span>
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
-                )}
-                {userProfile.location && (
-                  <span className="inline-flex items-center gap-1">
-                    <MapPin className="w-3.5 h-3.5" />
-                    <span>{userProfile.location}</span>
-                  </span>
-                )}
-                {safeWebsiteHref && (
-                  <a
-                    href={safeWebsiteHref}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] hover:underline underline-offset-2"
-                  >
-                    <Globe className="w-3.5 h-3.5" />
-                    <span>{safeWebsiteHref.replace(/^https?:\/\//, '').replace(/\/$/, '')}</span>
-                  </a>
-                )}
-                <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500">
-                  {user
-                    ? syncStatus === 'synced'
-                      ? 'Cloud synced'
-                      : syncStatus === 'syncing'
-                        ? 'Syncing...'
-                        : syncStatus === 'unverified'
-                          ? 'Email verification required'
-                          : 'Cloud sync warning'
-                    : 'Local browser session'}
-                </span>
-              </div>
-            </div>
           </div>
 
-          {userProfile.publicProfileEnabled && userProfile.publicProfileSlug && (
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => onPreviewPublicProfile(userProfile.publicProfileSlug!)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-[#F8F9FB] dark:bg-[#0E121B] text-xs font-medium text-[#111318] dark:text-slate-100 hover:border-[#1D4ED8]/40 dark:hover:border-[#60A5FA]/50 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <span>View Public Showcase</span>
-                <ArrowUpRight className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleCopyPublicProfileUrl()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161B26] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-600 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                {copiedProfileUrl ? (
-                  <>
-                    <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                    <span>Copied</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3.5 h-3.5" />
-                    <span>Copy Link</span>
-                  </>
-                )}
-              </button>
+          {/* Unverified Email Notice */}
+          {user && syncStatus === 'unverified' && (
+            <div className="mt-4 pt-4 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <p className="text-amber-700 dark:text-amber-400">
+                Verify your email address to unlock cloud profile editing, public showcase publishing, and cross-device sync.
+              </p>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  disabled={authLoading || verificationSent}
+                  onClick={onSendVerification}
+                  className="font-medium text-[#1D4ED8] dark:text-[#60A5FA] hover:underline underline-offset-2 disabled:opacity-60 whitespace-nowrap cursor-pointer"
+                >
+                  {verificationSent ? 'Verification email sent' : 'Send verification email'}
+                </button>
+                <button
+                  type="button"
+                  disabled={authLoading}
+                  onClick={onRefreshAuth}
+                  className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-300 hover:text-[#111318] dark:hover:text-slate-100 whitespace-nowrap cursor-pointer"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>Refresh</span>
+                </button>
+              </div>
             </div>
           )}
-        </div>
 
-        {/* Unverified Email Notice */}
-        {user && syncStatus === 'unverified' && (
-          <div className="mt-4 pt-4 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-3 text-xs">
-            <p className="text-amber-700 dark:text-amber-400">
-              Verify your email address to unlock cloud profile editing, public showcase publishing, and cross-device sync.
+          {syncError && (
+            <p role="alert" className="mt-3 text-xs text-red-600 dark:text-red-400">
+              {syncError}
             </p>
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                disabled={authLoading || verificationSent}
-                onClick={onSendVerification}
-                className="font-medium text-[#1D4ED8] dark:text-[#60A5FA] hover:underline underline-offset-2 disabled:opacity-60 whitespace-nowrap cursor-pointer"
-              >
-                {verificationSent ? 'Verification email sent' : 'Send verification email'}
-              </button>
-              <button
-                type="button"
-                disabled={authLoading}
-                onClick={onRefreshAuth}
-                className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-300 hover:text-[#111318] dark:hover:text-slate-100 whitespace-nowrap cursor-pointer"
-              >
-                <RefreshCw className="w-3 h-3" />
-                <span>Refresh</span>
-              </button>
-            </div>
-          </div>
-        )}
+          )}
 
-        {syncError && (
-          <p role="alert" className="mt-3 text-xs text-red-600 dark:text-red-400">
-            {syncError}
-          </p>
-        )}
-
-        {/* Flat 4-Metric KPI Summary Strip */}
-        <div className="mt-6 pt-5 border-t border-slate-100 dark:border-slate-800/80 grid grid-cols-2 sm:grid-cols-4 gap-5">
-          <button
-            type="button"
-            onClick={onOpenLibraryWorkspace}
-            className="text-left group cursor-pointer"
-          >
-            <div className="font-mono text-xl font-semibold text-[#111318] dark:text-slate-100 group-hover:text-[#1D4ED8] dark:group-hover:text-[#60A5FA] transition-colors tabular-nums">
-              {items.length}
+          {/* Software Portfolio & Reputation KPI Summary Strip */}
+          <div className="mt-6 pt-5 border-t border-slate-100 dark:border-slate-800/80 grid grid-cols-2 sm:grid-cols-5 gap-5">
+            <button
+              type="button"
+              onClick={onOpenLibraryWorkspace}
+              className="text-left group cursor-pointer"
+            >
+              <div className="font-mono text-xl font-semibold text-[#111318] dark:text-slate-100 group-hover:text-[#1D4ED8] dark:group-hover:text-[#60A5FA] transition-colors tabular-nums">
+                {items.length}
+              </div>
+              <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Saved · {pinnedCount} pinned
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={onOpenLibraryWorkspace}
+              className="text-left group cursor-pointer"
+            >
+              <div className="font-mono text-xl font-semibold text-[#111318] dark:text-slate-100 group-hover:text-[#1D4ED8] dark:group-hover:text-[#60A5FA] transition-colors tabular-nums">
+                {wishlistedCount}
+              </div>
+              <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Software Wishlist
+              </div>
+            </button>
+            <div>
+              <div className="font-mono text-xl font-semibold text-[#111318] dark:text-slate-100 tabular-nums">
+                {collections.length}
+              </div>
+              <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                {publicCollectionsCount} public · {collections.length - publicCollectionsCount} private
+              </div>
             </div>
-            <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Saved Repositories
+            <div>
+              <div className="font-mono text-xl font-semibold text-[#111318] dark:text-slate-100 tabular-nums">
+                {reviewsCount + upvotesCount}
+              </div>
+              <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                {reviewsCount} {reviewsCount === 1 ? 'review' : 'reviews'} · {upvotesCount}{' '}
+                {upvotesCount === 1 ? 'upvote' : 'upvotes'}
+              </div>
             </div>
-          </button>
-          <div>
-            <div className="font-mono text-xl font-semibold text-[#111318] dark:text-slate-100 tabular-nums">
-              {collections.length}
-            </div>
-            <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Collections</div>
-          </div>
-          <div>
-            <div className="font-mono text-xl font-semibold text-[#111318] dark:text-slate-100 tabular-nums">
-              {pinnedCount}
-            </div>
-            <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Pinned Picks</div>
-          </div>
-          <div>
-            <div className="font-mono text-xl font-semibold text-[#111318] dark:text-slate-100 tabular-nums">
-              {reviewsCount + upvotesCount}
-            </div>
-            <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              {reviewsCount} {reviewsCount === 1 ? 'review' : 'reviews'} · {upvotesCount}{' '}
-              {upvotesCount === 1 ? 'upvote' : 'upvotes'}
-            </div>
+            <button
+              type="button"
+              onClick={() => setActiveTab('reputation')}
+              className="text-left group cursor-pointer"
+            >
+              <div className="font-mono text-xl font-semibold text-[#111318] dark:text-slate-100 group-hover:text-[#1D4ED8] dark:group-hover:text-[#60A5FA] transition-colors tabular-nums">
+                {reputation.totalPoints}
+              </div>
+              <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                {reputation.level} · {reputation.achievements.filter((a) => a.earned).length}/
+                {reputation.achievements.length} badges
+              </div>
+            </button>
           </div>
         </div>
       </section>
 
-      {/* Consolidated 3-Tab Navigation */}
+      {/* Dashboard Tab Navigation */}
       <div
         role="tablist"
         aria-label="Profile sections"
@@ -899,6 +1009,14 @@ export default function ProfileView({
         {(
           [
             { id: 'profile', label: 'Profile & Showcase' },
+            {
+              id: 'reputation',
+              label: `Reputation & Badges (${reputation.totalPoints})`,
+            },
+            {
+              id: 'notifications',
+              label: `Notifications${unreadNotificationsCount > 0 ? ` (${unreadNotificationsCount})` : ''}`,
+            },
             { id: 'activity', label: 'Shares & Activity' },
             {
               id: 'sync',
@@ -925,6 +1043,284 @@ export default function ProfileView({
           );
         })}
       </div>
+
+      {/* TAB: REPUTATION & ACHIEVEMENTS */}
+      {activeTab === 'reputation' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            {/* Level Progress & Category Breakdown */}
+            <section className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] p-6 space-y-5">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <span
+                    className={`inline-flex items-center px-2.5 py-0.5 rounded-md border text-xs font-mono font-semibold ${getLevelAccentClass(reputation.level)}`}
+                  >
+                    {reputation.level}
+                  </span>
+                  <h2 className="mt-2 font-display text-2xl font-bold text-[#111318] dark:text-slate-100 tabular-nums">
+                    {reputation.totalPoints} Reputation Points
+                  </h2>
+                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                    {reputation.nextLevel
+                      ? `${reputation.pointsToNextLevel} points to reach ${reputation.nextLevel}`
+                      : 'Highest membership tier unlocked.'}
+                  </p>
+                </div>
+                <Award className="w-6 h-6 text-[#1D4ED8] dark:text-[#60A5FA] shrink-0" />
+              </div>
+
+              <div>
+                <div className="h-2 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                  <div
+                    className="h-full bg-[#1D4ED8] dark:bg-[#60A5FA] transition-all"
+                    style={{ width: `${reputation.levelProgressPct}%` }}
+                  />
+                </div>
+                <div className="mt-2 flex items-center justify-between text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                  {MEMBERSHIP_LEVELS.map((tier) => (
+                    <span
+                      key={tier.level}
+                      className={
+                        tier.level === reputation.level
+                          ? 'text-[#111318] dark:text-slate-100 font-semibold'
+                          : ''
+                      }
+                    >
+                      {tier.level}
+                    </span>
+                  ))}
+                </div>
+              </div>
+
+              <div className="pt-4 border-t border-slate-100 dark:border-slate-800/80 space-y-2.5 text-xs">
+                <div className="font-medium text-[#111318] dark:text-slate-100">
+                  Capped Category Breakdown
+                </div>
+                {(
+                  [
+                    { label: 'Profile Identity', value: reputation.breakdown.profile, cap: 80 },
+                    { label: 'Software Curation', value: reputation.breakdown.curation, cap: 400 },
+                    { label: 'Collections', value: reputation.breakdown.collections, cap: 300 },
+                    { label: 'Community Reviews', value: reputation.breakdown.reviews, cap: 600 },
+                    { label: 'Community Impact', value: reputation.breakdown.community, cap: 500 },
+                  ] as const
+                ).map((row) => (
+                  <div key={row.label} className="space-y-1">
+                    <div className="flex items-center justify-between font-mono tabular-nums">
+                      <span className="font-sans text-slate-600 dark:text-slate-300">
+                        {row.label}
+                      </span>
+                      <span className="text-slate-700 dark:text-slate-200">
+                        {row.value}/{row.cap}
+                      </span>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                      <div
+                        className="h-full bg-slate-700 dark:bg-slate-300"
+                        style={{ width: `${Math.min(100, Math.round((row.value / row.cap) * 100))}%` }}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed pt-3 border-t border-slate-100 dark:border-slate-800/80">
+                Reputation is deterministically computed from deduplicated contributions with hard category caps. Account verification is managed separately and never grants reputation points.
+              </p>
+            </section>
+
+            {/* Earned & Locked Achievements */}
+            <section className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] p-6">
+              <div className="pb-4 border-b border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-display text-base font-semibold text-[#111318] dark:text-slate-100">
+                    Earned & Upcoming Achievements
+                  </h2>
+                  <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                    Unlock badges by curating software, publishing collections, and writing helpful reviews.
+                  </p>
+                </div>
+                <span className="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                  {reputation.achievements.filter((a) => a.earned).length}/
+                  {reputation.achievements.length}
+                </span>
+              </div>
+
+              <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {reputation.achievements.map((badge) => (
+                  <div
+                    key={badge.id}
+                    className={`rounded-lg border p-3.5 ${
+                      badge.earned
+                        ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/40 dark:bg-emerald-950/20'
+                        : 'border-slate-200 dark:border-slate-800 bg-[#F8F9FB] dark:bg-[#0E121B] opacity-75'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-[#111318] dark:text-slate-100">
+                        {badge.title}
+                      </span>
+                      <span
+                        className={`font-mono text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded border ${
+                          badge.earned
+                            ? 'border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                            : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {badge.earned ? badge.tier : 'Locked'}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                      {badge.description}
+                    </p>
+                    <p className="mt-1.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                      {badge.progressCurrent != null && badge.progressTarget != null
+                        ? `${Math.min(badge.progressCurrent, badge.progressTarget)}/${badge.progressTarget} · +${badge.points} pts`
+                        : `+${badge.points} pts`}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </section>
+          </div>
+
+          {/* Verifiable Reputation Ledger */}
+          <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] p-6">
+            <div className="pb-4 border-b border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display text-base font-semibold text-[#111318] dark:text-slate-100">
+                  Contribution & Reputation Ledger
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                  Every point entry is keyed uniquely to prevent duplicate claims.
+                </p>
+              </div>
+              <span className="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                {reputation.ledger.length} entries
+              </span>
+            </div>
+
+            {reputation.ledger.length === 0 ? (
+              <p className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                Save repositories, build collections, or publish reviews to begin building your contribution ledger.
+              </p>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-slate-800/80 max-h-[380px] overflow-y-auto">
+                {reputation.ledger.slice(0, 60).map((entry) => (
+                  <div
+                    key={entry.eventKey}
+                    className="py-2.5 flex items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-medium text-[#111318] dark:text-slate-100 truncate">
+                        {entry.label}
+                      </div>
+                      <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        {entry.category} · {entry.eventKey}
+                      </div>
+                    </div>
+                    <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums shrink-0">
+                      +{entry.points}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* TAB: NOTIFICATIONS INBOX */}
+      {activeTab === 'notifications' && (
+        <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] p-6">
+          <div className="pb-4 border-b border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <Bell className="w-4 h-4 text-[#1D4ED8] dark:text-[#60A5FA]" />
+              <div>
+                <h2 className="font-display text-base font-semibold text-[#111318] dark:text-slate-100">
+                  Notifications
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  New followers, helpful review votes, and account activity alerts.
+                </p>
+              </div>
+            </div>
+            <span className="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+              {unreadNotificationsCount} unread
+            </span>
+          </div>
+
+          {!user ? (
+            <p className="py-10 text-center text-xs text-slate-500 dark:text-slate-400">
+              Sign in to receive follower and review notifications.
+            </p>
+          ) : notifications.length === 0 ? (
+            <p className="py-10 text-center text-xs text-slate-500 dark:text-slate-400">
+              You are all caught up — no notifications yet.
+            </p>
+          ) : (
+            <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
+              {notifications.map((notif) => (
+                <div
+                  key={notif.id}
+                  className={`py-3.5 flex items-start justify-between gap-3 ${
+                    notif.read ? 'opacity-75' : ''
+                  }`}
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex items-center gap-2">
+                      {!notif.read && (
+                        <span
+                          className="w-2 h-2 rounded-full bg-[#1D4ED8] dark:bg-[#60A5FA] shrink-0"
+                          aria-label="Unread"
+                        />
+                      )}
+                      <span className="text-xs font-semibold text-[#111318] dark:text-slate-100">
+                        {notif.title}
+                      </span>
+                      <span className="font-mono text-[11px] text-slate-400">
+                        {formatRelativeDate(notif.createdAt)}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                      {notif.message}
+                    </p>
+                    {notif.actorUsername && (
+                      <button
+                        type="button"
+                        onClick={() => onPreviewPublicProfile(notif.actorUsername!)}
+                        className="font-mono text-[11px] text-[#1D4ED8] dark:text-[#60A5FA] hover:underline cursor-pointer"
+                      >
+                        View @{notif.actorUsername}
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {!notif.read && (
+                      <button
+                        type="button"
+                        onClick={() => void onMarkNotificationRead(notif.id)}
+                        className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-[#1D4ED8]/40 cursor-pointer"
+                      >
+                        Mark read
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void onDeleteNotification(notif.id)}
+                      aria-label="Delete notification"
+                      className="p-1.5 rounded-md text-slate-400 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* TAB 1: PROFILE & PUBLIC CURATOR SHOWCASE */}
       {activeTab === 'profile' && (

@@ -229,11 +229,79 @@ export interface StarSparklineSeries {
 
 export type CollectionColor = 'blue' | 'emerald' | 'amber' | 'violet' | 'rose' | 'slate';
 
+export type MembershipLevel = 'Explorer' | 'Contributor' | 'Curator' | 'Expert' | 'Legend';
+
+export interface ProfileSocialLinks {
+  github?: string;
+  x?: string;
+  linkedin?: string;
+  mastodon?: string;
+  customUrl?: string;
+}
+
+export interface ProfilePrivacySettings {
+  publicProfile: boolean;
+  showDisplayName: boolean;
+  showAvatar: boolean;
+  showBio: boolean;
+  showLocation: boolean;
+  showExternalLinks: boolean;
+  showSavedApps: boolean;
+  showCollections: boolean;
+  collectionVisibility: Record<string, boolean>;
+  showReviews: boolean;
+  showActivityHistory: boolean;
+  showAchievements: boolean;
+  showFollowLists: boolean;
+  showStatistics: boolean;
+  directoryListed: boolean;
+}
+
+export interface AchievementBadge {
+  id: string;
+  title: string;
+  description: string;
+  category: 'curation' | 'reviews' | 'community' | 'identity';
+  tier: 'bronze' | 'silver' | 'gold' | 'platinum';
+  earned: boolean;
+  earnedAt?: string;
+  points: number;
+  progressCurrent?: number;
+  progressTarget?: number;
+}
+
+export interface ReputationLedgerEntry {
+  eventKey: string;
+  category: 'profile' | 'curation' | 'collections' | 'reviews' | 'community';
+  label: string;
+  points: number;
+  occurredAt: string;
+}
+
+export interface ReputationSummary {
+  totalPoints: number;
+  level: MembershipLevel;
+  nextLevel: MembershipLevel | null;
+  pointsToNextLevel: number;
+  levelProgressPct: number;
+  breakdown: {
+    profile: number;
+    curation: number;
+    collections: number;
+    reviews: number;
+    community: number;
+  };
+  achievements: AchievementBadge[];
+  earnedAchievements: AchievementBadge[];
+  ledger: ReputationLedgerEntry[];
+}
+
 export interface LibraryCollection {
   id: string;
   name: string;
   color: CollectionColor;
   description?: string;
+  isPublic?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -253,6 +321,7 @@ export interface LibraryItem {
   note?: string;
   tags?: string[];
   pinned?: boolean;
+  wishlisted?: boolean;
   savedAt: string;
 }
 
@@ -260,11 +329,19 @@ export interface UserDeveloperProfile {
   displayName: string;
   githubUsername: string | null;
   photoUrl: string | null;
+  coverUrl?: string | null;
+  headline?: string;
   bio: string;
   role: string;
   location: string;
   websiteUrl: string;
+  socialLinks?: ProfileSocialLinks;
   preferredStack: string[];
+  featuredRepoIds?: string[];
+  featuredCollectionIds?: string[];
+  privacy?: ProfilePrivacySettings;
+  isVerified?: boolean;
+  verificationLabel?: string | null;
   publicProfileEnabled: boolean;
   publicProfileSlug: string | null;
   createdAt?: string | null;
@@ -310,23 +387,146 @@ export interface PublicCuratorShowcaseRepo {
   tags?: string[];
 }
 
+export interface PublicCollectionSummary {
+  id: string;
+  name: string;
+  color: CollectionColor;
+  description?: string;
+  itemCount: number;
+  featured?: boolean;
+  repos: Array<{
+    fullName: string;
+    owner: string;
+    repo: string;
+    name: string;
+    language: string;
+    stars: number;
+  }>;
+  updatedAt: string;
+}
+
+export interface PublicReviewSummary {
+  repoKey: string;
+  fullName: string;
+  rating: number;
+  useCase?: string;
+  body: string;
+  helpfulCount?: number;
+  updatedAt: string;
+}
+
+export interface PublicActivitySummary {
+  activityKey: string;
+  kind: 'upvote' | 'review' | 'collection' | 'curation';
+  label: string;
+  targetFullName?: string;
+  occurredAt: string;
+}
+
+export interface MemberCardProfile {
+  username: string;
+  ownerUid?: string;
+  displayName: string;
+  avatarUrl?: string;
+  coverUrl?: string;
+  headline?: string;
+  bio?: string;
+  role?: string;
+  isVerified?: boolean;
+  verificationLabel?: string;
+  membershipLevel: MembershipLevel;
+  reputationPoints?: number;
+  reviewsCount?: number;
+  savedReposCount?: number;
+  collectionsCount?: number;
+  followersCount?: number;
+  showStatistics?: boolean;
+  achievements?: Array<{ id: string; title: string; tier: AchievementBadge['tier'] }>;
+  featuredRepos?: Array<{
+    fullName: string;
+    owner: string;
+    repo: string;
+    name: string;
+    language: string;
+    stars: number;
+  }>;
+}
+
 export interface PublicCuratorProfileData {
   slug: string;
   ownerUid: string;
   displayName: string;
   githubUsername?: string;
   avatarUrl?: string;
+  coverUrl?: string;
+  headline?: string;
   bio?: string;
   role?: string;
   location?: string;
   websiteUrl?: string;
+  socialLinks?: ProfileSocialLinks;
   preferredStack: string[];
-  savedReposCount: number;
-  collectionsCount: number;
-  reviewsCount: number;
-  upvotesCount: number;
+  memberSince?: string;
+  isVerified?: boolean;
+  verificationLabel?: string;
+  membershipLevel: MembershipLevel;
+  reputationPoints: number;
+  savedReposCount?: number;
+  collectionsCount?: number;
+  reviewsCount?: number;
+  upvotesCount?: number;
+  followersCount?: number;
+  followingCount?: number;
+  directoryListed?: boolean;
+  showStatistics?: boolean;
+  showFollowLists?: boolean;
   updatedAt: string;
   showcase: PublicCuratorShowcaseRepo[];
+  publicCollections: PublicCollectionSummary[];
+  publicReviews: PublicReviewSummary[];
+  publicActivity: PublicActivitySummary[];
+  achievements: AchievementBadge[];
+}
+
+export interface MemberFollowRecord {
+  id: string;
+  followerUid: string;
+  followerUsername?: string;
+  followerDisplayName?: string;
+  targetUid: string;
+  targetUsername: string;
+  targetDisplayName: string;
+  createdAt: string;
+}
+
+export interface UserNotification {
+  id: string;
+  recipientUid: string;
+  actorUid?: string;
+  actorName: string;
+  actorUsername?: string;
+  kind: 'follow' | 'helpful_review' | 'achievement' | 'system';
+  title: string;
+  message: string;
+  targetPath?: string;
+  read: boolean;
+  createdAt: string;
+}
+
+export interface BlockedUserRecord {
+  blockedUid: string;
+  blockedUsername?: string;
+  blockedDisplayName?: string;
+  reason?: string;
+  createdAt: string;
+}
+
+export interface ModerationReportInput {
+  targetType: 'profile' | 'review' | 'collection';
+  targetId: string;
+  targetOwnerUid?: string;
+  reason: 'spam' | 'harassment' | 'impersonation' | 'misleading' | 'other';
+  details: string;
 }
 
 export interface ConnectedOrganization {
@@ -483,6 +683,11 @@ export interface RepoReviewItem {
   fullName: string;
   ownerUid: string;
   authorName: string;
+  authorUsername?: string;
+  authorAvatarUrl?: string;
+  authorLevel?: MembershipLevel;
+  authorVerified?: boolean;
+  helpfulCount?: number;
   rating: number;
   useCase?: string;
   body: string;

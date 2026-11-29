@@ -910,7 +910,7 @@ apiRouter.get('/github/repo/:owner/:repo/releases', async (req: Request, res: Re
     return;
   }
   const result = await fetchGitHubJson(
-    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases?per_page=10`
+    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases?per_page=60`
   );
   res.status(result.status).json(result.data);
 });
@@ -4217,9 +4217,321 @@ apiRouter.post('/ai/repo-ask', async (req: Request, res: Response) => {
   }
 });
 
+// ---------------------------------------------------------------------------
+// User Identity, Media Validation & Reputation Verification (Rate-Limited)
+// ---------------------------------------------------------------------------
+
+interface RateLimitBucket {
+  count: number;
+  resetAt: number;
+}
+
+const profileRateBuckets = new Map<string, RateLimitBucket>();
+
+function checkProfileRateLimit(
+  req: Request,
+  bucketKey: string,
+  maxRequests: number,
+  windowMs: number
+): { allowed: boolean; retryAfterSec: number } {
+  const now = Date.now();
+  const forwarded = String(req.headers['x-forwarded-for'] ?? '').split(',')[0]?.trim();
+  const ip = forwarded || req.ip || 'unknown';
+  const key = `${bucketKey}:${ip}`;
+  const existing = profileRateBuckets.get(key);
+
+  if (!existing || now >= existing.resetAt) {
+    profileRateBuckets.set(key, { count: 1, resetAt: now + windowMs });
+    if (profileRateBuckets.size > 2000) {
+      for (const [k, v] of profileRateBuckets.entries()) {
+        if (now >= v.resetAt) profileRateBuckets.delete(k);
+      }
+    }
+    return { allowed: true, retryAfterSec: 0 };
+  }
+
+  if (existing.count >= maxRequests) {
+    return {
+      allowed: false,
+      retryAfterSec: Math.max(1, Math.ceil((existing.resetAt - now) / 1000)),
+    };
+  }
+
+  existing.count += 1;
+  return { allowed: true, retryAfterSec: 0 };
+}
+
+const SERVER_RESERVED_USERNAMES = new Set([
+  'admin', 'administrator', 'api', 'app', 'auth', 'billing', 'catalog', 'collections',
+  'community', 'dashboard', 'discover', 'docs', 'edit', 'explore', 'gitihub', 'gitistore',
+  'gitshelf', 'help', 'home', 'library', 'login', 'logout', 'me', 'member', 'members',
+  'mod', 'moderator', 'new', 'notifications', 'null', 'official', 'privacy', 'profile',
+  'profiles', 'rankings', 'repo', 'repos', 'reviews', 'root', 'search', 'security',
+  'settings', 'share', 'signin', 'signup', 'staff', 'status', 'store', 'support', 'system',
+  'terms', 'trending', 'u', 'undefined', 'user', 'users', 'verified',
+]);
+const SERVER_USERNAME_REGEX = /^[a-z0-9](?:[a-z0-9-]{1,30}[a-z0-9])?$/;
+const SERVER_DATA_IMG_REGEX = /^data:image\/(webp|jpeg|png);base64,([A-Za-z0-9+/=]+)$/;
+
+function isSafeHttpsServerUrl(value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 240 || /\s/.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+apiRouter.post('/profile/validate', (req: Request, res: Response) => {
+  const rl = checkProfileRateLimit(req, 'profile-validate', 30, 60_000);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSec));
+    res.status(429).json({
+      valid: false,
+      error: `Too many validation requests. Retry in ${rl.retryAfterSec}s.`,
+    });
+    return;
+  }
+
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const errors: Record<string, string> = {};
+
+  const displayName = typeof body.displayName === 'string' ? body.displayName.trim() : '';
+  if (!displayName || displayName.length > 80) {
+    errors.displayName = 'Display name must be between 1 and 80 characters.';
+  }
+
+  const rawUsername = typeof body.username === 'string' ? body.username.trim().toLowerCase().replace(/^@+/, '') : '';
+  if (rawUsername) {
+    if (rawUsername.length < 3 || rawUsername.length > 32 || !SERVER_USERNAME_REGEX.test(rawUsername)) {
+      errors.username = 'Username must be 3-32 lowercase letters, numbers, or hyphens.';
+    } else if (rawUsername.includes('--')) {
+      errors.username = 'Username cannot contain consecutive hyphens.';
+    } else if (SERVER_RESERVED_USERNAMES.has(rawUsername)) {
+      errors.username = `"@${rawUsername}" is reserved. Please pick another username.`;
+    }
+  }
+
+  const headline = typeof body.headline === 'string' ? body.headline.trim() : '';
+  if (headline.length > 120) {
+    errors.headline = 'Headline must be 120 characters or fewer.';
+  }
+
+  const bio = typeof body.bio === 'string' ? body.bio.trim() : '';
+  if (bio.length > 280) {
+    errors.bio = 'Biography must be 280 characters or fewer.';
+  }
+
+  const location = typeof body.location === 'string' ? body.location.trim() : '';
+  if (location.length > 60) {
+    errors.location = 'Location must be 60 characters or fewer.';
+  }
+
+  const role = typeof body.role === 'string' ? body.role.trim() : '';
+  if (role.length > 60) {
+    errors.role = 'Role must be 60 characters or fewer.';
+  }
+
+  const websiteUrl = typeof body.websiteUrl === 'string' ? body.websiteUrl.trim() : '';
+  if (websiteUrl && !isSafeHttpsServerUrl(websiteUrl)) {
+    errors.websiteUrl = 'Website must be a valid https:// URL.';
+  }
+
+  const socialLinks = body.socialLinks && typeof body.socialLinks === 'object'
+    ? (body.socialLinks as Record<string, unknown>)
+    : null;
+  if (socialLinks) {
+    for (const field of ['github', 'x', 'linkedin', 'mastodon', 'customUrl']) {
+      const val = typeof socialLinks[field] === 'string' ? (socialLinks[field] as string).trim() : '';
+      if (val && !isSafeHttpsServerUrl(val)) {
+        errors[`socialLinks.${field}`] = `Social link (${field}) must be a valid https:// URL.`;
+      }
+    }
+  }
+
+  const skills = Array.isArray(body.preferredStack) ? body.preferredStack : [];
+  if (skills.length > 8) {
+    errors.preferredStack = 'Select up to 8 skills or technologies.';
+  }
+
+  const valid = Object.keys(errors).length === 0;
+  res.status(valid ? 200 : 400).json({
+    valid,
+    errors,
+    normalizedUsername: rawUsername || null,
+  });
+});
+
+apiRouter.post('/profile/validate-media', (req: Request, res: Response) => {
+  const rl = checkProfileRateLimit(req, 'profile-media', 15, 60_000);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSec));
+    res.status(429).json({
+      valid: false,
+      error: `Upload rate limit reached. Retry in ${rl.retryAfterSec}s.`,
+    });
+    return;
+  }
+
+  const body = (req.body ?? {}) as { kind?: unknown; dataUrl?: unknown };
+  const kind = body.kind === 'cover' ? 'cover' : 'avatar';
+  const dataUrl = typeof body.dataUrl === 'string' ? body.dataUrl.trim() : '';
+
+  if (!dataUrl) {
+    res.status(400).json({ valid: false, error: 'Missing image data.' });
+    return;
+  }
+
+  if (kind === 'cover' && /^preset:[a-z0-9-]{2,32}$/.test(dataUrl)) {
+    res.json({ valid: true, kind, format: 'preset', byteSize: dataUrl.length });
+    return;
+  }
+
+  const match = dataUrl.match(SERVER_DATA_IMG_REGEX);
+  if (!match) {
+    res.status(400).json({
+      valid: false,
+      error: 'Unsupported image format. Only WebP, JPEG, and PNG uploads are allowed.',
+    });
+    return;
+  }
+
+  const format = match[1];
+  const base64Body = match[2];
+  const maxDataUrlLen = kind === 'avatar' ? 72 * 1024 : 180 * 1024;
+  if (dataUrl.length > maxDataUrlLen) {
+    res.status(413).json({
+      valid: false,
+      error: `Optimized ${kind} exceeds maximum allowed size (${Math.round(maxDataUrlLen / 1024)}KB).`,
+    });
+    return;
+  }
+
+  // Inspect decoded magic bytes to prevent spoofed MIME types
+  const buffer = Buffer.from(base64Body, 'base64');
+  const isJpeg = buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  const isPng =
+    buffer.length >= 8 &&
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47;
+  const isWebp =
+    buffer.length >= 12 &&
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP';
+
+  const magicValid =
+    (format === 'jpeg' && isJpeg) ||
+    (format === 'png' && isPng) ||
+    (format === 'webp' && isWebp);
+
+  if (!magicValid) {
+    res.status(400).json({
+      valid: false,
+      error: 'File content does not match declared image format.',
+    });
+    return;
+  }
+
+  res.json({
+    valid: true,
+    kind,
+    format,
+    byteSize: buffer.length,
+  });
+});
+
+apiRouter.post('/reputation/evaluate', (req: Request, res: Response) => {
+  const rl = checkProfileRateLimit(req, 'reputation-eval', 40, 60_000);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSec));
+    res.status(429).json({ error: `Rate limit reached. Retry in ${rl.retryAfterSec}s.` });
+    return;
+  }
+
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const savedRepos = Math.max(0, Math.min(500, Math.floor(Number(body.savedReposCount) || 0)));
+  const annotatedRepos = Math.max(0, Math.min(savedRepos, Math.floor(Number(body.annotatedReposCount) || 0)));
+  const languagesCount = Math.max(0, Math.min(30, Math.floor(Number(body.languagesCount) || 0)));
+  const pinnedCount = Math.max(0, Math.min(savedRepos, Math.floor(Number(body.pinnedCount) || 0)));
+  const populatedCollections = Math.max(0, Math.min(50, Math.floor(Number(body.populatedCollectionsCount) || 0)));
+  const publicCollections = Math.max(0, Math.min(populatedCollections, Math.floor(Number(body.publicCollectionsCount) || 0)));
+  const reviewsCount = Math.max(0, Math.min(100, Math.floor(Number(body.reviewsCount) || 0)));
+  const detailedReviews = Math.max(0, Math.min(reviewsCount, Math.floor(Number(body.detailedReviewsCount) || 0)));
+  const upvotesCount = Math.max(0, Math.min(500, Math.floor(Number(body.upvotesCount) || 0)));
+  const helpfulVotes = Math.max(0, Math.min(200, Math.floor(Number(body.helpfulVotesReceived) || 0)));
+  const followersCount = Math.max(0, Math.min(500, Math.floor(Number(body.followersCount) || 0)));
+
+  const profilePts = Math.min(
+    80,
+    (body.hasRichIdentity ? 25 : 0) +
+      (body.hasStack ? 15 : 0) +
+      (body.hasGithub ? 20 : 0) +
+      (body.hasPublicHandle ? 20 : 0)
+  );
+  const curationPts = Math.min(
+    400,
+    (savedRepos >= 1 ? 20 : 0) +
+      (savedRepos >= 5 ? 40 : 0) +
+      (savedRepos >= 15 ? 70 : 0) +
+      (savedRepos >= 35 ? 90 : 0) +
+      Math.min(10, annotatedRepos) * 10 +
+      (languagesCount >= 4 ? 40 : 0) +
+      (pinnedCount >= 3 ? 30 : 0)
+  );
+  const collectionsPts = Math.min(
+    300,
+    Math.min(6, populatedCollections) * 25 + Math.min(5, publicCollections) * 30
+  );
+  const effectiveReviews = Math.min(15, reviewsCount);
+  const effectiveDetailed = Math.min(effectiveReviews, detailedReviews);
+  const reviewsPts = Math.min(
+    600,
+    effectiveDetailed * 45 + (effectiveReviews - effectiveDetailed) * 30
+  );
+  const communityPts = Math.min(
+    500,
+    (upvotesCount >= 1 ? 15 : 0) +
+      (upvotesCount >= 5 ? 35 : 0) +
+      (upvotesCount >= 15 ? 50 : 0) +
+      Math.min(200, helpfulVotes * 15) +
+      (followersCount >= 1 ? 20 : 0) +
+      (followersCount >= 10 ? 60 : 0)
+  );
+
+  const totalPoints = profilePts + curationPts + collectionsPts + reviewsPts + communityPts;
+  const level =
+    totalPoints >= 1500
+      ? 'Legend'
+      : totalPoints >= 700
+        ? 'Expert'
+        : totalPoints >= 300
+          ? 'Curator'
+          : totalPoints >= 100
+            ? 'Contributor'
+            : 'Explorer';
+
+  res.json({
+    totalPoints,
+    level,
+    breakdown: {
+      profile: profilePts,
+      curation: curationPts,
+      collections: collectionsPts,
+      reviews: reviewsPts,
+      community: communityPts,
+    },
+    evaluatedAt: new Date().toISOString(),
+  });
+});
+
 const app = express();
 app.disable('x-powered-by');
-app.use(express.json({ limit: '64kb' }));
+app.use(express.json({ limit: '300kb' }));
 app.use('/api', apiRouter);
 app.use('/', apiRouter);
 

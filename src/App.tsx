@@ -24,12 +24,18 @@ import {
   searchGitHubRepos,
 } from './lib/githubApi';
 import type {
+  BlockedUserRecord,
   CollectionColor,
   ConnectedOrganization,
   GitHubStarsSyncConfig,
   LatestReleaseSummary,
   LibraryCollection,
   LibraryItem,
+  MemberFollowRecord,
+  ModerationReportInput,
+  ProfilePrivacySettings,
+  ProfileSocialLinks,
+  PublicCuratorProfileData,
   RepoVisitRecord,
   SearchFilterOptions,
   StarsSyncOutcome,
@@ -37,6 +43,7 @@ import type {
   TopicHub,
   UserCommunityActivityItem,
   UserDeveloperProfile,
+  UserNotification,
 } from './types/store';
 import Header from './components/Header';
 import AppCard from './components/AppCard';
@@ -45,6 +52,9 @@ import LibraryDrawer from './components/LibraryDrawer';
 import LibraryWorkspaceView from './components/LibraryWorkspaceView';
 import ProfileView, { type ProfileTabId } from './components/ProfileView';
 import PublicCuratorProfileView from './components/PublicCuratorProfileView';
+import ProfileEditorView from './components/ProfileEditorView';
+import PrivacyCentreView from './components/PrivacyCentreView';
+import MemberDirectoryView from './components/MemberDirectoryView';
 import OpenRepoModal from './components/OpenRepoModal';
 import AuthModal from './components/AuthModal';
 import TopRankingsSection from './components/TopRankingsSection';
@@ -68,8 +78,6 @@ import SharedLibraryView from './components/SharedLibraryView';
 import { NetworkToast, OfflineStatusBar } from './components/NetworkStatusUI';
 import { useNetworkStatus } from './hooks/useNetworkStatus';
 import {
-  buildPublicCuratorProfileUrl,
-  parseCuratorSlugFromSearch,
   parseRepoShareRouteFromSearch,
   parseShareRouteFromSearch,
   type ActiveRepoShareRoute,
@@ -77,31 +85,53 @@ import {
   type SharedLibrarySnapshot,
   type SharedRepoFinding,
 } from './lib/libraryShare';
+import {
+  buildPublicProfilePath,
+  parseAppRoute,
+  pushAppPath,
+} from './lib/profileRoutes';
+import { evaluateReputation } from './lib/reputation';
+import {
+  buildAccountDataExport,
+  DEFAULT_PRIVACY_SETTINGS,
+  normalizePrivacySettings,
+} from './lib/privacy';
+import { triggerFileDownload } from './lib/libraryExport';
 import { useFirebaseAuth } from './contexts/FirebaseAuthContext';
 import { StoreQuickActionsProvider } from './context/StoreQuickActionsContext';
 import {
   batchDeleteSavedRepositories,
   batchUpdateSavedRepositoriesCuration,
+  blockMemberAccount,
   clearSavedRepositories,
   deleteConnectedOrganization,
   deleteLibraryCollection,
+  deleteNotification,
   deleteRepoReview,
   deleteSavedRepository,
+  deleteUserAccountData,
   ensureUserProfile,
   fetchSharedRepoLink,
   generateCollectionId,
+  markNotificationRead,
   publishPublicCuratorProfile,
   sanitizeCollectionColor,
   sanitizeCollectionDescription,
   sanitizeCollectionId,
   sanitizePersonalNote,
   sanitizePersonalTags,
+  submitModerationReport,
+  subscribeBlockedUsers,
   subscribeUserCollections,
   subscribeUserCommunityActivity,
+  subscribeUserFollows,
   subscribeUserLibrary,
+  subscribeUserNotifications,
   subscribeUserOrganizations,
+  toggleMemberFollow,
   toggleRepoUpvote,
   toOrgDocId,
+  unblockMemberAccount,
   unpublishPublicCuratorProfile,
   updateSavedRepositoryCuration,
   updateUserDeveloperProfile,
@@ -133,11 +163,19 @@ const DEFAULT_DEVELOPER_PROFILE: UserDeveloperProfile = {
   displayName: '',
   githubUsername: null,
   photoUrl: null,
+  coverUrl: null,
+  headline: '',
   bio: '',
   role: '',
   location: '',
   websiteUrl: '',
+  socialLinks: {},
   preferredStack: [],
+  featuredRepoIds: [],
+  featuredCollectionIds: [],
+  privacy: { ...DEFAULT_PRIVACY_SETTINGS },
+  isVerified: false,
+  verificationLabel: null,
   publicProfileEnabled: false,
   publicProfileSlug: null,
   createdAt: null,
@@ -320,12 +358,25 @@ export default function App() {
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [openRepoModalOpen, setOpenRepoModalOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
-  const [activeWorkspaceView, setActiveWorkspaceView] = useState<'store' | 'library' | 'profile'>(
-    'store'
-  );
+  const [activeWorkspaceView, setActiveWorkspaceView] = useState<
+    'store' | 'library' | 'profile' | 'settings-profile' | 'settings-privacy' | 'members'
+  >(() => {
+    if (typeof window === 'undefined') return 'store';
+    const parsed = parseAppRoute(window.location.pathname, window.location.search);
+    if (parsed.kind === 'library') return 'library';
+    if (parsed.kind === 'profile') return 'profile';
+    if (parsed.kind === 'settings-profile') return 'settings-profile';
+    if (parsed.kind === 'settings-privacy') return 'settings-privacy';
+    if (parsed.kind === 'members') return 'members';
+    return 'store';
+  });
   const [profileInitialTab, setProfileInitialTab] = useState<ProfileTabId>('profile');
   const [userProfile, setUserProfile] = useState<UserDeveloperProfile>(DEFAULT_DEVELOPER_PROFILE);
   const [communityActivity, setCommunityActivity] = useState<UserCommunityActivityItem[]>([]);
+  const [followingRecords, setFollowingRecords] = useState<MemberFollowRecord[]>([]);
+  const [followersCount, setFollowersCount] = useState(0);
+  const [notifications, setNotifications] = useState<UserNotification[]>([]);
+  const [blockedUsers, setBlockedUsers] = useState<BlockedUserRecord[]>([]);
 
   const libraryRef = useRef<LibraryItem[]>(library);
   const collectionsRef = useRef<LibraryCollection[]>(collections);
@@ -365,16 +416,30 @@ export default function App() {
   const [sharedRepoLoading, setSharedRepoLoading] = useState(false);
   const [sharedRepoError, setSharedRepoError] = useState<string | null>(null);
 
-  // Public Shareable Curator Profile Route (?curator=<slug>)
-  const [activeCuratorSlug, setActiveCuratorSlug] = useState<string | null>(() =>
-    typeof window !== 'undefined' ? parseCuratorSlugFromSearch(window.location.search) : null
-  );
+  // Public Member Profile Route (/u/:username or ?curator=<slug>)
+  const [activeCuratorSlug, setActiveCuratorSlug] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const parsed = parseAppRoute(window.location.pathname, window.location.search);
+    return parsed.kind === 'public-profile' ? parsed.username : null;
+  });
 
   useEffect(() => {
     const handlePopState = () => {
       setActiveShareRoute(parseShareRouteFromSearch(window.location.search));
       setActiveRepoShareRoute(parseRepoShareRouteFromSearch(window.location.search));
-      setActiveCuratorSlug(parseCuratorSlugFromSearch(window.location.search));
+      const parsed = parseAppRoute(window.location.pathname, window.location.search);
+      if (parsed.kind === 'public-profile') {
+        setActiveCuratorSlug(parsed.username);
+        setActiveWorkspaceView('store');
+      } else {
+        setActiveCuratorSlug(null);
+        if (parsed.kind === 'library') setActiveWorkspaceView('library');
+        else if (parsed.kind === 'profile') setActiveWorkspaceView('profile');
+        else if (parsed.kind === 'settings-profile') setActiveWorkspaceView('settings-profile');
+        else if (parsed.kind === 'settings-privacy') setActiveWorkspaceView('settings-privacy');
+        else if (parsed.kind === 'members') setActiveWorkspaceView('members');
+        else setActiveWorkspaceView('store');
+      }
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
@@ -685,6 +750,10 @@ export default function App() {
       setStarsSyncConfig(loadStarsSyncConfig());
       setUserProfile(DEFAULT_DEVELOPER_PROFILE);
       setCommunityActivity([]);
+      setFollowingRecords([]);
+      setFollowersCount(0);
+      setNotifications([]);
+      setBlockedUsers([]);
       return;
     }
 
@@ -698,6 +767,10 @@ export default function App() {
         photoUrl: user.photoURL,
       });
       setCommunityActivity([]);
+      setFollowingRecords([]);
+      setFollowersCount(0);
+      setNotifications([]);
+      setBlockedUsers([]);
       return;
     }
 
@@ -706,6 +779,9 @@ export default function App() {
     let unsubscribeCollections: (() => void) | null = null;
     let unsubscribeOrgs: (() => void) | null = null;
     let unsubscribeActivity: (() => void) | null = null;
+    let unsubscribeFollows: (() => void) | null = null;
+    let unsubscribeNotifications: (() => void) | null = null;
+    let unsubscribeBlocked: (() => void) | null = null;
 
     setSyncStatus('syncing');
     setSyncError(null);
@@ -863,6 +939,25 @@ export default function App() {
             // Non-blocking: activity log degrades silently if temporarily unavailable
           }
         );
+
+        unsubscribeFollows = subscribeUserFollows(user, ({ following, followers }) => {
+          if (!cancelled) {
+            setFollowingRecords(following);
+            setFollowersCount(followers.length);
+          }
+        });
+
+        unsubscribeNotifications = subscribeUserNotifications(user, (list) => {
+          if (!cancelled) {
+            setNotifications(list);
+          }
+        });
+
+        unsubscribeBlocked = subscribeBlockedUsers(user, (list) => {
+          if (!cancelled) {
+            setBlockedUsers(list);
+          }
+        });
       } catch (err) {
         if (!cancelled) {
           setSyncStatus('error');
@@ -881,10 +976,32 @@ export default function App() {
       if (unsubscribeCollections) unsubscribeCollections();
       if (unsubscribeOrgs) unsubscribeOrgs();
       if (unsubscribeActivity) unsubscribeActivity();
+      if (unsubscribeFollows) unsubscribeFollows();
+      if (unsubscribeNotifications) unsubscribeNotifications();
+      if (unsubscribeBlocked) unsubscribeBlocked();
     };
   }, [authReady, user]);
 
   const savedSet = useMemo(() => new Set(library.map((item) => item.fullName)), [library]);
+  const followingUids = useMemo(
+    () => new Set(followingRecords.map((f) => f.targetUid)),
+    [followingRecords]
+  );
+  const blockedUids = useMemo(
+    () => new Set(blockedUsers.map((b) => b.blockedUid)),
+    [blockedUsers]
+  );
+  const userReputation = useMemo(
+    () =>
+      evaluateReputation({
+        profile: userProfile,
+        library,
+        collections,
+        communityActivity,
+        followersCount,
+      }),
+    [userProfile, library, collections, communityActivity, followersCount]
+  );
   const savedCollectionByRepo = useMemo(() => {
     const map: Record<string, string | null> = {};
     for (const item of library) {
@@ -1009,18 +1126,21 @@ export default function App() {
   const handleCreateCollection = (
     name: string,
     color: CollectionColor,
-    description?: string
+    description?: string,
+    isPublic?: boolean
   ) => {
     const cleanName = name.trim().slice(0, 40);
     if (!cleanName) return;
     const safeColor = sanitizeCollectionColor(color);
     const safeDesc = sanitizeCollectionDescription(description);
+    const safePublic = Boolean(isPublic);
     const nowIso = new Date().toISOString();
     const newCol: LibraryCollection = {
       id: generateCollectionId(cleanName),
       name: cleanName,
       color: safeColor,
       description: safeDesc,
+      isPublic: safePublic,
       createdAt: nowIso,
       updatedAt: nowIso,
     };
@@ -1034,6 +1154,7 @@ export default function App() {
             name: newCol.name,
             color: newCol.color,
             description: safeDesc,
+            isPublic: safePublic,
           })
         )
         .catch((err) => {
@@ -1047,7 +1168,8 @@ export default function App() {
     id: string,
     name: string,
     color: CollectionColor,
-    description?: string
+    description?: string,
+    isPublic?: boolean
   ) => {
     const cleanName = name.trim().slice(0, 40);
     if (!cleanName) return;
@@ -1064,6 +1186,7 @@ export default function App() {
               name: cleanName,
               color: safeColor,
               description: safeDesc !== undefined ? safeDesc : col.description,
+              isPublic: typeof isPublic === 'boolean' ? isPublic : col.isPublic,
               updatedAt: nowIso,
             }
           : col
@@ -1075,6 +1198,7 @@ export default function App() {
         name: cleanName,
         color: safeColor,
         description: safeDesc,
+        isPublic,
       }).catch((err) => {
         setSyncStatus('error');
         setSyncError(err instanceof Error ? err.message : 'Failed to update collection in cloud.');
@@ -1098,7 +1222,13 @@ export default function App() {
 
   const handleUpdateItemCuration = (
     fullName: string,
-    patch: { collectionId?: string | null; note?: string; tags?: string[]; pinned?: boolean }
+    patch: {
+      collectionId?: string | null;
+      note?: string;
+      tags?: string[];
+      pinned?: boolean;
+      wishlisted?: boolean;
+    }
   ) => {
     const target = library.find((item) => item.fullName === fullName);
     if (!target) return;
@@ -1115,6 +1245,9 @@ export default function App() {
     }
     if (typeof patch.pinned === 'boolean') {
       sanitizedPatch.pinned = patch.pinned;
+    }
+    if (typeof patch.wishlisted === 'boolean') {
+      sanitizedPatch.wishlisted = patch.wishlisted;
     }
 
     setLibrary((prev) =>
@@ -1228,6 +1361,50 @@ export default function App() {
     }
   };
 
+  const syncPublicProjectionIfEnabled = async (
+    nextProfile: UserDeveloperProfile,
+    nextPrivacy?: ProfilePrivacySettings
+  ) => {
+    if (!canSyncCloud || !user) return;
+    const effectivePrivacy = normalizePrivacySettings(
+      nextPrivacy ?? nextProfile.privacy,
+      nextProfile.publicProfileEnabled
+    );
+    const slug = nextProfile.publicProfileSlug;
+
+    if (!effectivePrivacy.publicProfile || !slug) {
+      if (userProfile.publicProfileSlug) {
+        await unpublishPublicCuratorProfile(user, userProfile.publicProfileSlug);
+      }
+      return;
+    }
+
+    const reviewsCount = communityActivity.filter((a) => a.kind === 'review').length;
+    const upvotesCount = communityActivity.filter((a) => a.kind === 'upvote').length;
+
+    await publishPublicCuratorProfile(user, {
+      slug,
+      previousSlug: userProfile.publicProfileSlug,
+      profile: {
+        ...nextProfile,
+        privacy: effectivePrivacy,
+        publicProfileEnabled: true,
+        publicProfileSlug: slug,
+      },
+      showcaseItems: library,
+      collections,
+      communityActivity,
+      followersCount,
+      followingCount: followingRecords.length,
+      stats: {
+        savedReposCount: library.length,
+        collectionsCount: collections.length,
+        reviewsCount,
+        upvotesCount,
+      },
+    });
+  };
+
   const handleSaveUserProfile = async (patch: {
     displayName: string;
     githubUsername: string | null;
@@ -1242,8 +1419,8 @@ export default function App() {
     }
     await ensureUserProfile(user, patch.githubUsername ?? githubUsername);
     await updateUserDeveloperProfile(user, patch);
-    setUserProfile((prev) => ({
-      ...prev,
+    const nextProfile: UserDeveloperProfile = {
+      ...userProfile,
       displayName: patch.displayName,
       githubUsername: patch.githubUsername,
       role: patch.role,
@@ -1252,26 +1429,155 @@ export default function App() {
       bio: patch.bio,
       preferredStack: patch.preferredStack,
       updatedAt: new Date().toISOString(),
-    }));
+    };
+    setUserProfile(nextProfile);
     if (patch.githubUsername) {
       setSyncedGitHubUsername(patch.githubUsername);
     }
+    if (nextProfile.publicProfileEnabled && nextProfile.publicProfileSlug) {
+      await syncPublicProjectionIfEnabled(nextProfile);
+    }
+  };
+
+  const handleSaveFullProfile = async (patch: {
+    displayName: string;
+    username: string | null;
+    photoUrl: string | null;
+    coverUrl: string | null;
+    headline: string;
+    bio: string;
+    location: string;
+    role: string;
+    preferredStack: string[];
+    websiteUrl: string;
+    githubUsername: string | null;
+    socialLinks: ProfileSocialLinks;
+    featuredRepoIds: string[];
+    featuredCollectionIds: string[];
+  }) => {
+    if (!canSyncCloud || !user) {
+      throw new Error('Sign in with a verified account to edit your profile.');
+    }
+    await ensureUserProfile(user, patch.githubUsername ?? githubUsername);
+    await updateUserDeveloperProfile(user, {
+      displayName: patch.displayName,
+      githubUsername: patch.githubUsername,
+      photoUrl: patch.photoUrl,
+      coverUrl: patch.coverUrl,
+      headline: patch.headline,
+      bio: patch.bio,
+      location: patch.location,
+      role: patch.role,
+      preferredStack: patch.preferredStack,
+      websiteUrl: patch.websiteUrl,
+      socialLinks: patch.socialLinks,
+      featuredRepoIds: patch.featuredRepoIds,
+      featuredCollectionIds: patch.featuredCollectionIds,
+      publicProfileSlug: patch.username,
+    });
+    const nextProfile: UserDeveloperProfile = {
+      ...userProfile,
+      displayName: patch.displayName,
+      githubUsername: patch.githubUsername,
+      photoUrl: patch.photoUrl,
+      coverUrl: patch.coverUrl,
+      headline: patch.headline,
+      bio: patch.bio,
+      location: patch.location,
+      role: patch.role,
+      preferredStack: patch.preferredStack,
+      websiteUrl: patch.websiteUrl,
+      socialLinks: patch.socialLinks,
+      featuredRepoIds: patch.featuredRepoIds,
+      featuredCollectionIds: patch.featuredCollectionIds,
+      publicProfileSlug: patch.username,
+      updatedAt: new Date().toISOString(),
+    };
+    setUserProfile(nextProfile);
+    if (patch.githubUsername) {
+      setSyncedGitHubUsername(patch.githubUsername);
+    }
+    if (nextProfile.publicProfileEnabled && nextProfile.publicProfileSlug) {
+      await syncPublicProjectionIfEnabled(nextProfile);
+    }
+  };
+
+  const handleSavePrivacySettings = async (nextPrivacy: ProfilePrivacySettings) => {
+    if (!canSyncCloud || !user) {
+      throw new Error('Sign in with a verified account to update privacy settings.');
+    }
+    const effectiveSlug =
+      userProfile.publicProfileSlug ||
+      (userProfile.githubUsername || githubUsername || '').toLowerCase().replace(/[^a-z0-9-]/g, '') ||
+      null;
+    if (nextPrivacy.publicProfile && !effectiveSlug) {
+      throw new Error('Choose a public username in Profile Editor before making your profile public.');
+    }
+
+    await ensureUserProfile(user, userProfile.githubUsername ?? githubUsername);
+    await updateUserDeveloperProfile(user, {
+      privacy: nextPrivacy,
+      publicProfileEnabled: nextPrivacy.publicProfile,
+      publicProfileSlug: effectiveSlug,
+    });
+
+    const nextProfile: UserDeveloperProfile = {
+      ...userProfile,
+      privacy: nextPrivacy,
+      publicProfileEnabled: nextPrivacy.publicProfile,
+      publicProfileSlug: effectiveSlug,
+      updatedAt: new Date().toISOString(),
+    };
+    setUserProfile(nextProfile);
+    await syncPublicProjectionIfEnabled(nextProfile, nextPrivacy);
+  };
+
+  const handleExportAccountData = () => {
+    const jsonPayload = buildAccountDataExport({
+      uid: user?.uid || 'local-session',
+      email: user?.email || null,
+      profile: userProfile,
+      privacy: normalizePrivacySettings(userProfile.privacy, userProfile.publicProfileEnabled),
+      library,
+      collections,
+      communityActivity,
+      reputation: userReputation,
+      notifications,
+      blockedUsers,
+    });
+    const filename = `gitihub-account-export-${new Date().toISOString().slice(0, 10)}.json`;
+    triggerFileDownload(jsonPayload, filename, 'application/json;charset=utf-8');
+  };
+
+  const handleDeleteAccountData = async () => {
+    if (!canSyncCloud || !user) {
+      throw new Error('Sign in with a verified account to delete cloud data.');
+    }
+    await deleteUserAccountData(user, userProfile.publicProfileSlug);
+    setLibrary([]);
+    setCollections([]);
+    setConnectedOrgs([]);
+    setCommunityActivity([]);
+    setFollowingRecords([]);
+    setFollowersCount(0);
+    setNotifications([]);
+    setBlockedUsers([]);
+    setUserProfile(DEFAULT_DEVELOPER_PROFILE);
+    await signOutUser();
+    setActiveWorkspaceView('store');
+    pushAppPath('/');
   };
 
   const handlePublishPublicProfile = async (slug: string): Promise<string> => {
     if (!canSyncCloud || !user) {
       throw new Error('Sign in with a verified account to publish your public showcase.');
     }
-    const showcaseItems = [...library]
-      .sort((a, b) => {
-        const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
-        if (pinDiff !== 0) return pinDiff;
-        return b.stars - a.stars;
-      })
-      .slice(0, 12);
-
     const reviewsCount = communityActivity.filter((a) => a.kind === 'review').length;
     const upvotesCount = communityActivity.filter((a) => a.kind === 'upvote').length;
+    const nextPrivacy: ProfilePrivacySettings = {
+      ...normalizePrivacySettings(userProfile.privacy, true),
+      publicProfile: true,
+    };
 
     const publishedSlug = await publishPublicCuratorProfile(user, {
       slug,
@@ -1281,8 +1587,13 @@ export default function App() {
         displayName: userProfile.displayName || user.displayName || githubUsername || 'Curator',
         githubUsername: userProfile.githubUsername ?? githubUsername,
         photoUrl: userProfile.photoUrl ?? user.photoURL,
+        privacy: nextPrivacy,
       },
-      showcaseItems,
+      showcaseItems: library,
+      collections,
+      communityActivity,
+      followersCount,
+      followingCount: followingRecords.length,
       stats: {
         savedReposCount: library.length,
         collectionsCount: collections.length,
@@ -1293,6 +1604,7 @@ export default function App() {
 
     setUserProfile((prev) => ({
       ...prev,
+      privacy: nextPrivacy,
       publicProfileEnabled: true,
       publicProfileSlug: publishedSlug,
       updatedAt: new Date().toISOString(),
@@ -1305,9 +1617,72 @@ export default function App() {
     await unpublishPublicCuratorProfile(user, userProfile.publicProfileSlug);
     setUserProfile((prev) => ({
       ...prev,
+      privacy: {
+        ...normalizePrivacySettings(prev.privacy, false),
+        publicProfile: false,
+      },
       publicProfileEnabled: false,
       updatedAt: new Date().toISOString(),
     }));
+  };
+
+  const handleToggleFollowMember = async (target: PublicCuratorProfileData) => {
+    if (!user || !user.emailVerified) {
+      setAuthModalOpen(true);
+      return;
+    }
+    const currentlyFollowing = followingUids.has(target.ownerUid);
+    await toggleMemberFollow(
+      user,
+      {
+        targetUid: target.ownerUid,
+        targetUsername: target.slug,
+        targetDisplayName: target.displayName,
+        followerUsername: userProfile.publicProfileSlug,
+        followerDisplayName:
+          userProfile.displayName || user.displayName || githubUsername || 'Community Member',
+      },
+      currentlyFollowing
+    );
+  };
+
+  const handleBlockMember = async (target: {
+    ownerUid: string;
+    slug?: string;
+    displayName?: string;
+  }) => {
+    if (!canSyncCloud || !user) {
+      setAuthModalOpen(true);
+      return;
+    }
+    await blockMemberAccount(user, {
+      blockedUid: target.ownerUid,
+      blockedUsername: target.slug,
+      blockedDisplayName: target.displayName,
+    });
+  };
+
+  const handleUnblockMember = async (blockedUid: string) => {
+    if (!canSyncCloud || !user) return;
+    await unblockMemberAccount(user, blockedUid);
+  };
+
+  const handleSubmitModerationReport = async (input: ModerationReportInput) => {
+    if (!canSyncCloud || !user) {
+      setAuthModalOpen(true);
+      throw new Error('Sign in with a verified account to submit a moderation report.');
+    }
+    await submitModerationReport(user, input);
+  };
+
+  const handleMarkNotificationRead = async (notificationId: string) => {
+    if (!canSyncCloud || !user) return;
+    await markNotificationRead(user, notificationId);
+  };
+
+  const handleDeleteNotification = async (notificationId: string) => {
+    if (!canSyncCloud || !user) return;
+    await deleteNotification(user, notificationId);
   };
 
   const handleRemoveCommunityUpvote = async (owner: string, repo: string) => {
@@ -2129,6 +2504,7 @@ export default function App() {
     setSharedRepoError(null);
     setActiveWorkspaceView('store');
     clearShareUrlParams();
+    pushAppPath('/');
   }, [clearShareUrlParams]);
 
   const handlePreviewSharedRoute = useCallback(
@@ -2177,7 +2553,7 @@ export default function App() {
   const handleOpenPublicProfile = useCallback(
     (slug: string) => {
       if (checkIsOffline()) {
-        notifyOfflineBlocked('Opening public curator profiles requires an internet connection.');
+        notifyOfflineBlocked('Opening public member profiles requires an internet connection.');
         return;
       }
       setSelectedRepo(null);
@@ -2187,12 +2563,7 @@ export default function App() {
       setSharedRepoError(null);
       setActiveWorkspaceView('store');
       setActiveCuratorSlug(slug);
-      try {
-        const parsed = new URL(buildPublicCuratorProfileUrl(slug));
-        window.history.pushState({}, '', `${parsed.pathname}${parsed.search}`);
-      } catch {
-        // Ignore history push failure
-      }
+      pushAppPath(buildPublicProfilePath(slug));
       window.scrollTo({ top: 0, behavior: 'smooth' });
     },
     [checkIsOffline, notifyOfflineBlocked]
@@ -2207,6 +2578,7 @@ export default function App() {
     setSharedRepoError(null);
     clearShareUrlParams();
     setActiveWorkspaceView('library');
+    pushAppPath('/library');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [clearShareUrlParams]);
 
@@ -2221,10 +2593,54 @@ export default function App() {
       clearShareUrlParams();
       setProfileInitialTab(tab);
       setActiveWorkspaceView('profile');
+      pushAppPath('/profile');
       window.scrollTo({ top: 0, behavior: 'smooth' });
     },
     [clearShareUrlParams]
   );
+
+  const handleOpenProfileEditor = useCallback(() => {
+    setSelectedRepo(null);
+    setActiveShareRoute(null);
+    setActiveRepoShareRoute(null);
+    setActiveCuratorSlug(null);
+    setSharedRepoFinding(null);
+    setSharedRepoError(null);
+    clearShareUrlParams();
+    setActiveWorkspaceView('settings-profile');
+    pushAppPath('/settings/profile');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, [clearShareUrlParams]);
+
+  const handleOpenPrivacyCentre = useCallback(() => {
+    setSelectedRepo(null);
+    setActiveShareRoute(null);
+    setActiveRepoShareRoute(null);
+    setActiveCuratorSlug(null);
+    setSharedRepoFinding(null);
+    setSharedRepoError(null);
+    clearShareUrlParams();
+    setActiveWorkspaceView('settings-privacy');
+    pushAppPath('/settings/privacy');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, [clearShareUrlParams]);
+
+  const handleOpenMemberDirectory = useCallback(() => {
+    if (checkIsOffline()) {
+      notifyOfflineBlocked('Browsing the member directory requires an internet connection.');
+      return;
+    }
+    setSelectedRepo(null);
+    setActiveShareRoute(null);
+    setActiveRepoShareRoute(null);
+    setActiveCuratorSlug(null);
+    setSharedRepoFinding(null);
+    setSharedRepoError(null);
+    clearShareUrlParams();
+    setActiveWorkspaceView('members');
+    pushAppPath('/members');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, [checkIsOffline, notifyOfflineBlocked, clearShareUrlParams]);
 
   const handleImportSharedCollection = useCallback(
     (snapshot: SharedLibrarySnapshot): { collectionName: string; addedCount: number } => {
@@ -2422,9 +2838,11 @@ export default function App() {
         libraryCount={library.length}
         isSignedIn={Boolean(user)}
         activeView={
-          selectedRepo || activeShareRoute || activeRepoShareRoute || activeCuratorSlug
+          selectedRepo || activeShareRoute || activeRepoShareRoute
             ? 'detail'
-            : activeWorkspaceView
+            : activeCuratorSlug
+              ? 'public-profile'
+              : activeWorkspaceView
         }
         onGoHome={() => {
           setSelectedRepo(null);
@@ -2435,6 +2853,7 @@ export default function App() {
           setSharedRepoError(null);
           setActiveWorkspaceView('store');
           clearShareUrlParams();
+          pushAppPath('/');
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
         onJumpToSection={handleJumpToSection}
@@ -2465,6 +2884,10 @@ export default function App() {
             comparedSet={comparedSet}
             user={user}
             githubUsername={githubUsername}
+            currentUsername={userProfile.publicProfileSlug}
+            currentPhotoUrl={userProfile.photoUrl ?? user?.photoURL ?? null}
+            currentMembershipLevel={userReputation.level}
+            blockedUids={blockedUids}
             sharedFinding={sharedRepoFinding}
             onDismissSharedFinding={() => {
               setSharedRepoFinding(null);
@@ -2472,6 +2895,15 @@ export default function App() {
               clearShareUrlParams();
             }}
             onOpenAuth={() => (user ? setLibraryOpen(true) : setAuthModalOpen(true))}
+            onOpenMemberProfile={handleOpenPublicProfile}
+            onBlockAuthor={(authorUid, authorName, authorUsername) =>
+              handleBlockMember({
+                ownerUid: authorUid,
+                displayName: authorName,
+                slug: authorUsername,
+              })
+            }
+            onReportReview={handleSubmitModerationReport}
             onBack={() => {
               setSelectedRepo(null);
               setActiveRepoShareRoute(null);
@@ -2533,10 +2965,24 @@ export default function App() {
         ) : activeCuratorSlug ? (
           <PublicCuratorProfileView
             slug={activeCuratorSlug}
-            savedSet={savedSet}
-            onBack={handleCloseSharedRoute}
+            currentUser={user}
+            savedFullNames={savedSet}
+            followingUids={followingUids}
+            blockedUids={blockedUids}
+            onBackToStore={handleCloseSharedRoute}
+            onOpenMembers={handleOpenMemberDirectory}
             onInspectRepo={(owner, repo) => openRepository(owner, repo)}
             onToggleSave={handleToggleSave}
+            onToggleFollow={handleToggleFollowMember}
+            onBlockMember={(profile) =>
+              handleBlockMember({
+                ownerUid: profile.ownerUid,
+                slug: profile.slug,
+                displayName: profile.displayName,
+              })
+            }
+            onReportMember={handleSubmitModerationReport}
+            onEditOwnProfile={handleOpenProfileEditor}
           />
         ) : activeWorkspaceView === 'library' ? (
           <LibraryWorkspaceView
@@ -2545,7 +2991,10 @@ export default function App() {
             curatedApps={CURATED_APPS}
             user={user}
             githubUsername={githubUsername}
-            onGoStorefront={() => setActiveWorkspaceView('store')}
+            onGoStorefront={() => {
+              setActiveWorkspaceView('store');
+              pushAppPath('/');
+            }}
             onOpenProfile={() => handleOpenProfileWorkspace('profile')}
             onInspect={(owner, repo) => openRepository(owner, repo)}
             onRemove={handleRemoveLibraryItem}
@@ -2558,6 +3007,46 @@ export default function App() {
             onBulkTogglePin={handleBulkTogglePin}
             onBulkRemove={handleBulkRemove}
             onPreviewSharedRoute={handlePreviewSharedRoute}
+          />
+        ) : activeWorkspaceView === 'settings-profile' ? (
+          <ProfileEditorView
+            user={user}
+            profile={userProfile}
+            library={library}
+            collections={collections}
+            reputation={userReputation}
+            onSaveProfile={handleSaveFullProfile}
+            onBack={() => handleOpenProfileWorkspace('profile')}
+            onOpenPrivacy={handleOpenPrivacyCentre}
+            onOpenAuth={() => setAuthModalOpen(true)}
+          />
+        ) : activeWorkspaceView === 'settings-privacy' ? (
+          <PrivacyCentreView
+            user={user}
+            profile={userProfile}
+            collections={collections}
+            blockedUsers={blockedUsers}
+            onSavePrivacy={handleSavePrivacySettings}
+            onExportAccountData={handleExportAccountData}
+            onDeleteAccountData={handleDeleteAccountData}
+            onUnblockUser={handleUnblockMember}
+            onBack={() => handleOpenProfileWorkspace('profile')}
+            onOpenEditor={handleOpenProfileEditor}
+            onOpenAuth={() => setAuthModalOpen(true)}
+          />
+        ) : activeWorkspaceView === 'members' ? (
+          <MemberDirectoryView
+            currentUser={user}
+            followingUids={followingUids}
+            blockedUids={blockedUids}
+            onBackToStore={() => {
+              setActiveWorkspaceView('store');
+              pushAppPath('/');
+            }}
+            onOpenProfile={handleOpenPublicProfile}
+            onInspectRepo={(owner, repo) => openRepository(owner, repo)}
+            onToggleFollow={handleToggleFollowMember}
+            onOpenPrivacySettings={handleOpenPrivacyCentre}
           />
         ) : activeWorkspaceView === 'profile' ? (
           <ProfileView
@@ -2576,8 +3065,20 @@ export default function App() {
             starsSyncing={starsSyncing}
             starsSyncError={starsSyncError}
             communityActivity={communityActivity}
-            onGoStorefront={() => setActiveWorkspaceView('store')}
+            reputation={userReputation}
+            notifications={notifications}
+            followersCount={followersCount}
+            followingCount={followingRecords.length}
+            onGoStorefront={() => {
+              setActiveWorkspaceView('store');
+              pushAppPath('/');
+            }}
             onOpenLibraryWorkspace={handleOpenLibraryWorkspace}
+            onOpenProfileEditor={handleOpenProfileEditor}
+            onOpenPrivacyCentre={handleOpenPrivacyCentre}
+            onOpenMemberDirectory={handleOpenMemberDirectory}
+            onMarkNotificationRead={handleMarkNotificationRead}
+            onDeleteNotification={handleDeleteNotification}
             onOpenAuth={() => setAuthModalOpen(true)}
             onSignOut={() => void signOutUser()}
             onSendVerification={() => void sendVerification()}
@@ -3126,7 +3627,14 @@ export default function App() {
             <span className="mx-2" aria-hidden="true">·</span>
             <span>Open-source repository storefront powered by the GitHub REST API.</span>
           </div>
-          <div className="flex items-center gap-5">
+          <div className="flex flex-wrap items-center gap-5">
+            <button
+              type="button"
+              onClick={handleOpenMemberDirectory}
+              className="hover:text-[#111318] dark:hover:text-slate-100 transition-colors cursor-pointer"
+            >
+              Members
+            </button>
             <button
               type="button"
               onClick={() => handleOpenProfileWorkspace('profile')}
@@ -3137,6 +3645,13 @@ export default function App() {
                   ? `@${githubUsername}`
                   : `Profile (${user.displayName || 'Synced'})`
                 : 'Profile & Sync'}
+            </button>
+            <button
+              type="button"
+              onClick={handleOpenPrivacyCentre}
+              className="hover:text-[#111318] dark:hover:text-slate-100 transition-colors cursor-pointer"
+            >
+              Privacy
             </button>
             <button
               type="button"

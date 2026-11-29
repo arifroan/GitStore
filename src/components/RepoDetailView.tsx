@@ -37,6 +37,8 @@ import type {
   LatestReleaseSummary,
   LibraryCollection,
   LibraryItem,
+  MembershipLevel,
+  ModerationReportInput,
   RepoReviewItem,
   StoreApp,
 } from '../types/store';
@@ -70,6 +72,7 @@ import SafeMarkdown, {
   extractMarkdownHeadings,
 } from './SafeMarkdown';
 import StarGrowthSparkline from './StarGrowthSparkline';
+import ReleaseFrequencySparkline from './ReleaseFrequencySparkline';
 import StarHistoryChart from './StarHistoryChart';
 import AiRepoBriefPanel from './AiRepoBriefPanel';
 import SimilarReposSection from './SimilarReposSection';
@@ -103,15 +106,22 @@ interface RepoDetailViewProps {
   comparedSet?: Set<string>;
   user?: User | null;
   githubUsername?: string | null;
+  currentUsername?: string | null;
+  currentPhotoUrl?: string | null;
+  currentMembershipLevel?: MembershipLevel | null;
+  blockedUids?: Set<string>;
   sharedFinding?: SharedRepoFinding | null;
   onDismissSharedFinding?: () => void;
   onOpenAuth?: () => void;
+  onOpenMemberProfile?: (username: string) => void;
+  onBlockAuthor?: (authorUid: string, authorName: string, authorUsername?: string) => Promise<void>;
+  onReportReview?: (input: ModerationReportInput) => Promise<void>;
   onBack: () => void;
   onSelectRepo?: (owner: string, repo: string, initialApp?: StoreApp | null) => void;
   onToggleSave: (app: StoreApp) => void;
   onUpdateItemCuration?: (
     fullName: string,
-    patch: { collectionId?: string | null; note?: string; tags?: string[] }
+    patch: { collectionId?: string | null; note?: string; tags?: string[]; wishlisted?: boolean }
   ) => void;
   onToggleCompare?: (app: StoreApp) => void;
   onOpenCompare?: () => void;
@@ -168,9 +178,16 @@ export default function RepoDetailView({
   comparedSet,
   user = null,
   githubUsername = null,
+  currentUsername = null,
+  currentPhotoUrl = null,
+  currentMembershipLevel = null,
+  blockedUids,
   sharedFinding = null,
   onDismissSharedFinding,
   onOpenAuth,
+  onOpenMemberProfile,
+  onBlockAuthor,
+  onReportReview,
   onBack,
   onSelectRepo,
   onToggleSave,
@@ -871,6 +888,9 @@ export default function RepoDetailView({
       owner,
       repo,
       authorName: authorLabel,
+      authorUsername: currentUsername,
+      authorAvatarUrl: currentPhotoUrl ?? user.photoURL,
+      authorLevel: currentMembershipLevel,
       rating: payload.rating,
       useCase: payload.useCase,
       body: payload.body,
@@ -1256,6 +1276,14 @@ export default function RepoDetailView({
               </div>
             </div>
 
+            {/* 12-Month Release Frequency Sparkline */}
+            <ReleaseFrequencySparkline
+              repoFullName={`${owner}/${repo}`}
+              releases={releases}
+              loading={loading}
+              onOpenReleases={() => setActiveTab('releases')}
+            />
+
             {/* Interactive View Tabs */}
             <div
               role="tablist"
@@ -1416,6 +1444,8 @@ export default function RepoDetailView({
                     displayName={displayName}
                     user={user}
                     githubUsername={githubUsername}
+                    currentUsername={currentUsername}
+                    blockedUids={blockedUids}
                     upvoteCount={upvoteCount}
                     hasUpvoted={hasUpvoted}
                     upvoting={upvoting}
@@ -1426,6 +1456,9 @@ export default function RepoDetailView({
                     onSubmitReview={handleSubmitReview}
                     onDeleteReview={handleDeleteReview}
                     onOpenAuth={onOpenAuth}
+                    onOpenMemberProfile={onOpenMemberProfile}
+                    onBlockAuthor={onBlockAuthor}
+                    onReportReview={onReportReview}
                   />
                 </div>
               )}
