@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BarChart3,
@@ -31,6 +31,7 @@ import type {
   CollectionColor,
   LibraryCollection,
   LibraryItem,
+  RepoVisitRecord,
   StoreApp,
 } from '../types/store';
 import {
@@ -55,6 +56,7 @@ interface LibraryWorkspaceViewProps {
   items: LibraryItem[];
   collections: LibraryCollection[];
   curatedApps: StoreApp[];
+  repoVisits?: Record<string, RepoVisitRecord>;
   user: User | null;
   githubUsername: string | null;
   onGoStorefront: () => void;
@@ -114,6 +116,7 @@ export default function LibraryWorkspaceView({
   items,
   collections,
   curatedApps,
+  repoVisits = {},
   user,
   githubUsername,
   onGoStorefront,
@@ -139,6 +142,28 @@ export default function LibraryWorkspaceView({
   const [tagFilter, setTagFilter] = useState('');
   const [notesOnly, setNotesOnly] = useState(false);
   const [sortBy, setSortBy] = useState<SortKey>('pinned-recent');
+  const filterInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Quick-focus the library filter input when pressing "/" outside of text fields
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      event.preventDefault();
+      filterInputRef.current?.focus();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
 
   // Multi-select bulk state
   const [selectedSlugs, setSelectedSlugs] = useState<Set<string>>(() => new Set());
@@ -228,39 +253,67 @@ export default function LibraryWorkspaceView({
     };
   }, [items]);
 
-  const filteredItems = useMemo(() => {
+  const scopedItems = useMemo(() => {
     const validIds = new Set(collections.map((c) => c.id));
-    const q = query.trim().toLowerCase();
-
-    const list = items.filter((item) => {
+    return items.filter((item) => {
       if (selectedFilter === 'pinned') {
-        if (!item.pinned) return false;
-      } else if (selectedFilter === 'wishlist') {
-        if (!item.wishlisted) return false;
-      } else if (selectedFilter === 'uncategorized') {
-        if (item.collectionId && validIds.has(item.collectionId)) return false;
-      } else if (selectedFilter !== 'all') {
-        if (item.collectionId !== selectedFilter) return false;
+        return Boolean(item.pinned);
       }
+      if (selectedFilter === 'wishlist') {
+        return Boolean(item.wishlisted);
+      }
+      if (selectedFilter === 'uncategorized') {
+        return !(item.collectionId && validIds.has(item.collectionId));
+      }
+      if (selectedFilter !== 'all') {
+        return item.collectionId === selectedFilter;
+      }
+      return true;
+    });
+  }, [items, collections, selectedFilter]);
 
+  const filteredItems = useMemo(() => {
+    const tokens = query
+      .trim()
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean);
+
+    const list = scopedItems.filter((item) => {
       if (languageFilter && item.language !== languageFilter) return false;
       if (categoryFilter && item.category !== categoryFilter) return false;
       if (tagFilter && !(item.tags ?? []).includes(tagFilter)) return false;
       if (notesOnly && !(item.note && item.note.trim().length > 0)) return false;
 
-      if (q) {
-        const hay = [
-          item.name,
-          item.fullName,
+      if (tokens.length > 0) {
+        const lowerName = `${item.name} ${item.fullName}`.toLowerCase();
+        const lowerTags = (item.tags ?? []).map((t) => t.toLowerCase());
+        const lowerNote = (item.note ?? '').toLowerCase();
+        const lowerAll = [
+          lowerName,
+          lowerNote,
+          lowerTags.join(' '),
           item.description,
           item.language,
           item.category,
-          item.note ?? '',
-          ...(item.tags ?? []),
         ]
           .join(' ')
           .toLowerCase();
-        if (!hay.includes(q)) return false;
+
+        for (const rawToken of tokens) {
+          if (rawToken.startsWith('#') && rawToken.length > 1) {
+            const tagNeedle = rawToken.slice(1);
+            if (!lowerTags.some((t) => t.includes(tagNeedle))) return false;
+          } else if (rawToken.startsWith('tag:') && rawToken.length > 4) {
+            const tagNeedle = rawToken.slice(4);
+            if (!lowerTags.some((t) => t.includes(tagNeedle))) return false;
+          } else if (rawToken.startsWith('note:') && rawToken.length > 5) {
+            const noteNeedle = rawToken.slice(5);
+            if (!lowerNote.includes(noteNeedle)) return false;
+          } else if (!lowerAll.includes(rawToken)) {
+            return false;
+          }
+        }
       }
       return true;
     });
@@ -283,9 +336,7 @@ export default function LibraryWorkspaceView({
     });
     return sorted;
   }, [
-    items,
-    collections,
-    selectedFilter,
+    scopedItems,
     query,
     languageFilter,
     categoryFilter,
@@ -412,6 +463,24 @@ export default function LibraryWorkspaceView({
     flashToast('Collection updated');
   };
 
+  const handleExportAllJson = () => {
+    if (items.length === 0) return;
+    setExportMenuOpen(false);
+    const baseName = buildExportFileBaseName(null, 'all');
+    const content = buildLibraryJsonExport({
+      items,
+      collections,
+      scopeLabel: 'All Saved Repositories',
+      githubUsername,
+      includeAllCollections: true,
+      repoVisits,
+    });
+    triggerFileDownload(content, `${baseName}.json`, 'application/json;charset=utf-8');
+    flashToast(
+      `Exported ${items.length} saved ${items.length === 1 ? 'item' : 'items'} as JSON`
+    );
+  };
+
   const handleExport = (kind: 'json' | 'md' | 'copy-md' | 'script') => {
     const target = filteredItems.length > 0 ? filteredItems : items;
     const baseName = buildExportFileBaseName(activeCollection, selectedFilter);
@@ -423,6 +492,7 @@ export default function LibraryWorkspaceView({
         scopeLabel,
         githubUsername,
         includeAllCollections: selectedFilter === 'all' && activeFiltersCount === 0,
+        repoVisits,
       });
       triggerFileDownload(content, `${baseName}.json`, 'application/json;charset=utf-8');
       flashToast('Exported library JSON');
@@ -518,6 +588,16 @@ export default function LibraryWorkspaceView({
 
           {items.length > 0 && (
             <>
+              <button
+                type="button"
+                onClick={handleExportAllJson}
+                title="Export all saved library items as JSON with tags, collections, and visit timestamps"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <FileJson className="w-3.5 h-3.5 text-[#1D4ED8] dark:text-[#60A5FA]" />
+                <span>Export JSON</span>
+              </button>
+
               <div className="relative">
                 <button
                   type="button"
@@ -960,28 +1040,63 @@ export default function LibraryWorkspaceView({
             </div>
           )}
 
-          {/* Single-Row Multi-Filter & Sort Bar */}
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] p-3.5 flex flex-wrap items-center gap-2.5">
-            <div className="relative flex-1 min-w-[190px]">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          {/* Quick Filter Input & Multi-Filter Controls */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] p-3.5 space-y-2.5">
+            <div className="relative flex items-center">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
+                ref={filterInputRef}
+                id="library-workspace-filter"
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search repos, notes, tags..."
-                className="w-full pl-8 pr-7 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-[#F8F9FB] dark:bg-[#0E121B] text-[#111318] dark:text-slate-100 placeholder:text-slate-400 focus:border-[#1D4ED8] dark:focus:border-[#60A5FA] focus:outline-none"
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape' && query) {
+                    e.preventDefault();
+                    setQuery('');
+                  }
+                }}
+                aria-label="Filter saved repositories by name, tags, or notes"
+                placeholder={
+                  activeCollection
+                    ? `Filter "${activeCollection.name}" by name, #tags, or notes...`
+                    : 'Filter saved repositories by name, #tags, or notes...'
+                }
+                className="w-full pl-9 pr-24 py-2 text-xs sm:text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-[#F8F9FB] dark:bg-[#0E121B] text-[#111318] dark:text-slate-100 placeholder:text-slate-400 focus:border-[#1D4ED8] dark:focus:border-[#60A5FA] focus:outline-none"
               />
-              {query && (
-                <button
-                  type="button"
-                  onClick={() => setQuery('')}
-                  aria-label="Clear search"
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
+              <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
+                {query.trim() ? (
+                  <>
+                    <span
+                      className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums"
+                      aria-live="polite"
+                    >
+                      {filteredItems.length}/{scopedItems.length}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQuery('');
+                        filterInputRef.current?.focus();
+                      }}
+                      aria-label="Clear filter"
+                      className="p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </>
+                ) : (
+                  <kbd
+                    className="hidden sm:inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono text-slate-400 dark:text-slate-500 bg-white dark:bg-[#161B26] border border-slate-200 dark:border-slate-700 rounded"
+                    title="Press / to filter"
+                  >
+                    /
+                  </kbd>
+                )}
+              </div>
             </div>
+
+            <div className="flex flex-wrap items-center gap-2">
 
             <select
               aria-label="Filter by language"
@@ -1093,11 +1208,12 @@ export default function LibraryWorkspaceView({
                   setTagFilter('');
                   setNotesOnly(false);
                 }}
-                className="text-xs font-medium text-[#1D4ED8] dark:text-[#60A5FA] hover:underline underline-offset-2 whitespace-nowrap shrink-0 cursor-pointer"
+                className="text-xs font-medium text-[#1D4ED8] dark:text-[#60A5FA] hover:underline underline-offset-2 whitespace-nowrap shrink-0 cursor-pointer ml-auto"
               >
                 Reset filters
               </button>
             )}
+            </div>
           </div>
 
           {mode === 'insights' ? (

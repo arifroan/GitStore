@@ -1,4 +1,4 @@
-import type { LibraryCollection, LibraryItem } from '../types/store';
+import type { LibraryCollection, LibraryItem, RepoVisitRecord } from '../types/store';
 import { formatCompactNumber } from './githubApi';
 
 export interface LibraryExportOptions {
@@ -7,7 +7,22 @@ export interface LibraryExportOptions {
   scopeLabel: string;
   githubUsername?: string | null;
   includeAllCollections?: boolean;
+  repoVisits?: Record<string, RepoVisitRecord>;
   exportedAt?: Date;
+}
+
+export interface LibraryJsonExportRepository extends LibraryItem {
+  url: string;
+  collectionName: string | null;
+  collection: {
+    id: string;
+    name: string;
+    color: LibraryCollection['color'];
+    isPublic: boolean;
+  } | null;
+  lastVisitedAt: string | null;
+  lastSeenReleaseTag: string | null;
+  lastSeenReleasePublishedAt: string | null;
 }
 
 export interface LibraryJsonExportPayload {
@@ -19,14 +34,11 @@ export interface LibraryJsonExportPayload {
   counts: {
     repositories: number;
     collections: number;
+    tagged: number;
+    visited: number;
   };
   collections: LibraryCollection[];
-  repositories: Array<
-    LibraryItem & {
-      url: string;
-      collectionName: string | null;
-    }
-  >;
+  repositories: LibraryJsonExportRepository[];
 }
 
 function slugifySegment(value: string, fallback: string): string {
@@ -94,6 +106,7 @@ export function buildLibraryJsonExport({
   scopeLabel,
   githubUsername = null,
   includeAllCollections = false,
+  repoVisits = {},
   exportedAt = new Date(),
 }: LibraryExportOptions): string {
   const collectionMap = new Map(collections.map((col) => [col.id, col]));
@@ -102,6 +115,53 @@ export function buildLibraryJsonExport({
     collections,
     includeAllCollections
   );
+
+  let taggedCount = 0;
+  let visitedCount = 0;
+
+  const repositories: LibraryJsonExportRepository[] = items.map((item) => {
+    const matchedCollection = item.collectionId
+      ? collectionMap.get(item.collectionId) ?? null
+      : null;
+    const visitKey = (item.fullName || `${item.owner}/${item.repo}`).trim().toLowerCase();
+    const visitRecord = repoVisits[visitKey] ?? null;
+    const tags = item.tags ?? [];
+
+    if (tags.length > 0) taggedCount += 1;
+    if (visitRecord?.lastVisitedAt) visitedCount += 1;
+
+    return {
+      fullName: item.fullName,
+      owner: item.owner,
+      repo: item.repo,
+      name: item.name,
+      url: buildRepoUrl(item.owner, item.repo),
+      description: item.description,
+      category: item.category,
+      language: item.language,
+      stars: item.stars,
+      defaultBranch: item.defaultBranch,
+      ...(item.installCommand ? { installCommand: item.installCommand } : {}),
+      collectionId: matchedCollection ? matchedCollection.id : null,
+      collectionName: matchedCollection ? matchedCollection.name : null,
+      collection: matchedCollection
+        ? {
+            id: matchedCollection.id,
+            name: matchedCollection.name,
+            color: matchedCollection.color,
+            isPublic: Boolean(matchedCollection.isPublic),
+          }
+        : null,
+      tags,
+      pinned: Boolean(item.pinned),
+      wishlisted: Boolean(item.wishlisted),
+      ...(item.note ? { note: item.note } : {}),
+      savedAt: item.savedAt,
+      lastVisitedAt: visitRecord?.lastVisitedAt ?? null,
+      lastSeenReleaseTag: visitRecord?.lastSeenReleaseTag ?? null,
+      lastSeenReleasePublishedAt: visitRecord?.lastSeenReleasePublishedAt ?? null,
+    };
+  });
 
   const payload: LibraryJsonExportPayload = {
     schemaVersion: 1,
@@ -112,37 +172,19 @@ export function buildLibraryJsonExport({
     counts: {
       repositories: items.length,
       collections: exportedCollections.length,
+      tagged: taggedCount,
+      visited: visitedCount,
     },
     collections: exportedCollections.map((col) => ({
       id: col.id,
       name: col.name,
       color: col.color,
+      ...(col.description ? { description: col.description } : {}),
+      isPublic: Boolean(col.isPublic),
       createdAt: col.createdAt,
       updatedAt: col.updatedAt,
     })),
-    repositories: items.map((item) => {
-      const matchedCollection = item.collectionId
-        ? collectionMap.get(item.collectionId) ?? null
-        : null;
-      return {
-        fullName: item.fullName,
-        owner: item.owner,
-        repo: item.repo,
-        name: item.name,
-        url: buildRepoUrl(item.owner, item.repo),
-        description: item.description,
-        category: item.category,
-        language: item.language,
-        stars: item.stars,
-        defaultBranch: item.defaultBranch,
-        ...(item.installCommand ? { installCommand: item.installCommand } : {}),
-        collectionId: matchedCollection ? matchedCollection.id : null,
-        collectionName: matchedCollection ? matchedCollection.name : null,
-        tags: item.tags ?? [],
-        ...(item.note ? { note: item.note } : {}),
-        savedAt: item.savedAt,
-      };
-    }),
+    repositories,
   };
 
   return `${JSON.stringify(payload, null, 2)}\n`;

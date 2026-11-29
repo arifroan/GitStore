@@ -2989,6 +2989,7 @@ export default function App() {
             items={library}
             collections={collections}
             curatedApps={CURATED_APPS}
+            repoVisits={repoVisits}
             user={user}
             githubUsername={githubUsername}
             onGoStorefront={() => {
