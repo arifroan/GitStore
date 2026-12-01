@@ -431,7 +431,7 @@ export default function PublicCuratorProfileView({
                       </span>
                     </>
                   )}
-                  {profile.showStatistics !== false && (
+                  {profile.showStatistics !== false && typeof profile.reputationPoints === 'number' && (
                     <>
                       <span aria-hidden="true">·</span>
                       <span className="tabular-nums">{profile.reputationPoints} reputation</span>

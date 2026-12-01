@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://gitihub.vercel.app/</loc><changefreq>daily</changefreq><priority>1.0</priority></url>
+  <url><loc>https://gitihub.vercel.app/apps</loc><changefreq>daily</changefreq><priority>0.9</priority></url>
+  <url><loc>https://gitihub.vercel.app/categories</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>
+  <url><loc>https://gitihub.vercel.app/collections</loc><changefreq>daily</changefreq><priority>0.85</priority></url>
+  <url><loc>https://gitihub.vercel.app/reviews</loc><changefreq>daily</changefreq><priority>0.8</priority></url>
+  <url><loc>https://gitihub.vercel.app/trending</loc><changefreq>daily</changefreq><priority>0.85</priority></url>
+  <url><loc>https://gitihub.vercel.app/alternatives</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>
+  <url><loc>https://gitihub.vercel.app/rankings</loc><changefreq>daily</changefreq><priority>0.8</priority></url>
+  <url><loc>https://gitihub.vercel.app/members</loc><changefreq>daily</changefreq><priority>0.75</priority></url>
+  <url><loc>https://gitihub.vercel.app/about</loc><changefreq>monthly</changefreq><priority>0.6</priority></url>
+  <url><loc>https://gitihub.vercel.app/contact</loc><changefreq>monthly</changefreq><priority>0.5</priority></url>
+  <url><loc>https://gitihub.vercel.app/help</loc><changefreq>monthly</changefreq><priority>0.6</priority></url>
+  <url><loc>https://gitihub.vercel.app/privacy</loc><changefreq>monthly</changefreq><priority>0.4</priority></url>
+  <url><loc>https://gitihub.vercel.app/terms</loc><changefreq>monthly</changefreq><priority>0.4</priority></url>
+  <url><loc>https://gitihub.vercel.app/categories/developer-tools</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>
+  <url><loc>https://gitihub.vercel.app/categories/desktop-apps</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>
+  <url><loc>https://gitihub.vercel.app/categories/ai-local-ml</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>
+  <url><loc>https://gitihub.vercel.app/categories/automation-ai-agents</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>
+  <url><loc>https://gitihub.vercel.app/categories/web-ui-frameworks</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>
+  <url><loc>https://gitihub.vercel.app/categories/mobile-cross-platform</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>
+  <url><loc>https://gitihub.vercel.app/categories/data-science-engineering</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>
+  <url><loc>https://gitihub.vercel.app/categories/databases-backend</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>
+  <url><loc>https://gitihub.vercel.app/categories/game-dev-3d-graphics</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>
+  <url><loc>https://gitihub.vercel.app/categories/creative-media</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>
+  <url><loc>https://gitihub.vercel.app/categories/cli-systems</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>
+  <url><loc>https://gitihub.vercel.app/categories/self-hosted</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>
+  <url><loc>https://gitihub.vercel.app/categories/security-privacy</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>
+  <url><loc>https://gitihub.vercel.app/categories/devops-cloud</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>
+</urlset>

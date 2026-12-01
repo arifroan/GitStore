@@ -1,0 +1,32 @@
+User-agent: *
+Allow: /
+Allow: /apps
+Allow: /categories
+Allow: /collections
+Allow: /reviews
+Allow: /trending
+Allow: /alternatives
+Allow: /rankings
+Allow: /members
+Allow: /u/
+Allow: /about
+Allow: /contact
+Allow: /help
+Allow: /privacy
+Allow: /terms
+
+Disallow: /api/
+Disallow: /login
+Disallow: /register
+Disallow: /forgot-password
+Disallow: /reset-password
+Disallow: /dashboard
+Disallow: /profile
+Disallow: /settings
+Disallow: /my-apps
+Disallow: /library
+Disallow: /my-collections
+Disallow: /my-reviews
+Disallow: /my-achievements
+
+Sitemap: https://gitihub.vercel.app/sitemap.xml

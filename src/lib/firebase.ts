@@ -2249,7 +2249,6 @@ export async function publishPublicCuratorProfile(
       displayName: sanitizePublicAuthorName(projected.displayName, `@${cleanSlug}`).slice(0, 80),
       preferredStack: sanitizePreferredStack(projected.preferredStack),
       membershipLevel: projected.membershipLevel,
-      reputationPoints: Math.min(1880, Math.max(0, Math.round(projected.reputationPoints))),
       directoryListed: Boolean(projected.directoryListed),
       showStatistics: Boolean(projected.showStatistics),
       showFollowLists: Boolean(projected.showFollowLists),
@@ -2297,6 +2296,12 @@ export async function publishPublicCuratorProfile(
     setOrClear(mutableFields, 'memberSince', projected.memberSince?.slice(0, 40), isUpdate);
 
     // Numeric statistics are ONLY persisted when showStatistics / showFollowLists permit them
+    setOrClear(
+      mutableFields,
+      'reputationPoints',
+      projected.showStatistics ? clampInt(projected.reputationPoints, 1880) : undefined,
+      isUpdate
+    );
     setOrClear(mutableFields, 'savedReposCount', clampInt(projected.savedReposCount, 100_000), isUpdate);
     setOrClear(mutableFields, 'collectionsCount', clampInt(projected.collectionsCount, 1_000), isUpdate);
     setOrClear(mutableFields, 'reviewsCount', clampInt(projected.reviewsCount, 10_000), isUpdate);
@@ -2530,13 +2535,34 @@ function decodePublicProfileDoc(
         ? d.verificationLabel
         : undefined,
     membershipLevel,
-    reputationPoints: typeof d.reputationPoints === 'number' ? d.reputationPoints : 0,
-    savedReposCount: typeof d.savedReposCount === 'number' ? d.savedReposCount : undefined,
-    collectionsCount: typeof d.collectionsCount === 'number' ? d.collectionsCount : undefined,
-    reviewsCount: typeof d.reviewsCount === 'number' ? d.reviewsCount : undefined,
-    upvotesCount: typeof d.upvotesCount === 'number' ? d.upvotesCount : undefined,
-    followersCount: typeof d.followersCount === 'number' ? d.followersCount : undefined,
-    followingCount: typeof d.followingCount === 'number' ? d.followingCount : undefined,
+    reputationPoints:
+      d.showStatistics !== false && typeof d.reputationPoints === 'number'
+        ? d.reputationPoints
+        : undefined,
+    savedReposCount:
+      d.showStatistics !== false && typeof d.savedReposCount === 'number'
+        ? d.savedReposCount
+        : undefined,
+    collectionsCount:
+      d.showStatistics !== false && typeof d.collectionsCount === 'number'
+        ? d.collectionsCount
+        : undefined,
+    reviewsCount:
+      d.showStatistics !== false && typeof d.reviewsCount === 'number'
+        ? d.reviewsCount
+        : undefined,
+    upvotesCount:
+      d.showStatistics !== false && typeof d.upvotesCount === 'number'
+        ? d.upvotesCount
+        : undefined,
+    followersCount:
+      Boolean(d.showFollowLists) && typeof d.followersCount === 'number'
+        ? d.followersCount
+        : undefined,
+    followingCount:
+      Boolean(d.showFollowLists) && typeof d.followingCount === 'number'
+        ? d.followingCount
+        : undefined,
     directoryListed: Boolean(d.directoryListed),
     showStatistics: d.showStatistics !== false,
     showFollowLists: Boolean(d.showFollowLists),
@@ -2616,7 +2642,7 @@ export async function fetchDirectoryMembers(maxCount = 48): Promise<PublicCurato
     );
     profiles.sort(
       (a, b) =>
-        b.reputationPoints - a.reputationPoints ||
+        (b.reputationPoints ?? 0) - (a.reputationPoints ?? 0) ||
         Date.parse(b.updatedAt) - Date.parse(a.updatedAt)
     );
     return profiles;

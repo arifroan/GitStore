@@ -57,6 +57,88 @@ app.disable('x-powered-by');
 app.use(express.json({ limit: '300kb' }));
 app.use('/api', apiRouter);
 
+const SITEMAP_PATHS = [
+  '/',
+  '/apps',
+  '/categories',
+  '/collections',
+  '/reviews',
+  '/trending',
+  '/alternatives',
+  '/rankings',
+  '/members',
+  '/about',
+  '/contact',
+  '/help',
+  '/privacy',
+  '/terms',
+  '/categories/developer-tools',
+  '/categories/desktop-apps',
+  '/categories/ai-local-ml',
+  '/categories/automation-ai-agents',
+  '/categories/web-ui-frameworks',
+  '/categories/mobile-cross-platform',
+  '/categories/data-science-engineering',
+  '/categories/databases-backend',
+  '/categories/game-dev-3d-graphics',
+  '/categories/creative-media',
+  '/categories/cli-systems',
+  '/categories/self-hosted',
+  '/categories/security-privacy',
+  '/categories/devops-cloud',
+];
+
+function resolvePublicOrigin(req: Request): string {
+  const configured = process.env.APP_URL?.trim().replace(/\/+$/, '');
+  if (configured && /^https?:\/\//i.test(configured)) {
+    return configured;
+  }
+  const proto =
+    (typeof req.headers['x-forwarded-proto'] === 'string'
+      ? req.headers['x-forwarded-proto'].split(',')[0].trim()
+      : req.protocol) || 'https';
+  const host = req.get('host') || 'gitihub.vercel.app';
+  return `${proto}://${host}`;
+}
+
+app.get('/robots.txt', (req: Request, res: Response) => {
+  const origin = resolvePublicOrigin(req);
+  res.type('text/plain; charset=utf-8').send(
+    [
+      'User-agent: *',
+      'Allow: /',
+      'Disallow: /api/',
+      'Disallow: /login',
+      'Disallow: /register',
+      'Disallow: /forgot-password',
+      'Disallow: /reset-password',
+      'Disallow: /dashboard',
+      'Disallow: /profile',
+      'Disallow: /settings',
+      'Disallow: /my-apps',
+      'Disallow: /library',
+      'Disallow: /my-collections',
+      'Disallow: /my-reviews',
+      'Disallow: /my-achievements',
+      '',
+      `Sitemap: ${origin}/sitemap.xml`,
+    ].join('\n')
+  );
+});
+
+app.get('/sitemap.xml', (req: Request, res: Response) => {
+  const origin = resolvePublicOrigin(req);
+  const urls = SITEMAP_PATHS.map((routePath, idx) => {
+    const priority = idx === 0 ? '1.0' : idx <= 8 ? '0.85' : '0.7';
+    return `  <url><loc>${origin}${routePath}</loc><priority>${priority}</priority></url>`;
+  }).join('\n');
+  res
+    .type('application/xml; charset=utf-8')
+    .send(
+      `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>`
+    );
+});
+
 async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');

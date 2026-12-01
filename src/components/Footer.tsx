@@ -28,35 +28,52 @@ export default function Footer({
 
   return (
     <footer className="border-t border-slate-200/80 dark:border-slate-800/80 bg-[#F8F9FB] dark:bg-[#0B0E14]">
-      <div className="max-w-[1280px] mx-auto px-4 sm:px-6 py-10 sm:py-12">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-8 lg:gap-10">
+      <div className="max-w-[1280px] 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 pt-10 sm:pt-12 pb-24 sm:pb-12">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-8 lg:gap-8">
           {/* Column 1: Brand */}
-          <div className="space-y-2.5">
+          <div className="space-y-2.5 sm:col-span-2 lg:col-span-1">
             <a
               href="/"
               onClick={handleLink('/')}
               className="inline-block font-display text-base font-bold tracking-tight text-[#111318] dark:text-slate-100"
             >
-              GitiStore/GitiHub
+              GitiHub
             </a>
             <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed max-w-xs">
-              Open-source software discovery and repository storefront powered by the GitHub REST API.
+              Open-source software discovery and repository storefront powered directly by GitHub
+              Releases.
             </p>
           </div>
 
           {/* Column 2: Discover */}
           <div>
-            <h2 className="text-xs font-semibold text-[#111318] dark:text-slate-100">
-              Discover
-            </h2>
+            <h2 className="text-xs font-semibold text-[#111318] dark:text-slate-100">Discover</h2>
             <ul className="mt-3 space-y-2 text-xs text-slate-600 dark:text-slate-400">
               <li>
                 <a
-                  href="/"
-                  onClick={handleLink('/')}
+                  href="/apps"
+                  onClick={handleLink('/apps')}
                   className="inline-block py-0.5 hover:text-[#111318] dark:hover:text-slate-100 transition-colors"
                 >
-                  Home Storefront
+                  Software Directory
+                </a>
+              </li>
+              <li>
+                <a
+                  href="/categories"
+                  onClick={handleLink('/categories')}
+                  className="inline-block py-0.5 hover:text-[#111318] dark:hover:text-slate-100 transition-colors"
+                >
+                  Categories
+                </a>
+              </li>
+              <li>
+                <a
+                  href="/collections"
+                  onClick={handleLink('/collections')}
+                  className="inline-block py-0.5 hover:text-[#111318] dark:hover:text-slate-100 transition-colors"
+                >
+                  Collections
                 </a>
               </li>
               <li>
@@ -65,16 +82,7 @@ export default function Footer({
                   onClick={handleLink('/trending')}
                   className="inline-block py-0.5 hover:text-[#111318] dark:hover:text-slate-100 transition-colors"
                 >
-                  Trending Repositories
-                </a>
-              </li>
-              <li>
-                <a
-                  href="/catalog"
-                  onClick={handleLink('/catalog')}
-                  className="inline-block py-0.5 hover:text-[#111318] dark:hover:text-slate-100 transition-colors"
-                >
-                  Explore & Categories
+                  Trending Now
                 </a>
               </li>
               <li>
@@ -83,7 +91,7 @@ export default function Footer({
                   onClick={handleLink('/alternatives')}
                   className="inline-block py-0.5 hover:text-[#111318] dark:hover:text-slate-100 transition-colors"
                 >
-                  Open-Source Alternatives
+                  OSS Alternatives
                 </a>
               </li>
               <li>
@@ -98,12 +106,19 @@ export default function Footer({
             </ul>
           </div>
 
-          {/* Column 3: Community & Identity */}
+          {/* Column 3: Community */}
           <div>
-            <h2 className="text-xs font-semibold text-[#111318] dark:text-slate-100">
-              Community
-            </h2>
+            <h2 className="text-xs font-semibold text-[#111318] dark:text-slate-100">Community</h2>
             <ul className="mt-3 space-y-2 text-xs text-slate-600 dark:text-slate-400">
+              <li>
+                <a
+                  href="/reviews"
+                  onClick={handleLink('/reviews')}
+                  className="inline-block py-0.5 hover:text-[#111318] dark:hover:text-slate-100 transition-colors"
+                >
+                  Community Reviews
+                </a>
+              </li>
               <li>
                 <a
                   href="/members"
@@ -111,51 +126,6 @@ export default function Footer({
                   className="inline-block py-0.5 hover:text-[#111318] dark:hover:text-slate-100 transition-colors"
                 >
                   Members Directory
-                </a>
-              </li>
-              <li>
-                <a
-                  href="/profile"
-                  onClick={handleLink('/profile')}
-                  className="inline-block py-0.5 hover:text-[#111318] dark:hover:text-slate-100 transition-colors"
-                >
-                  {isSignedIn && userDisplayLabel ? userDisplayLabel : 'Account Dashboard'}
-                </a>
-              </li>
-              <li>
-                <a
-                  href="/settings/profile"
-                  onClick={handleLink('/settings/profile')}
-                  className="inline-block py-0.5 hover:text-[#111318] dark:hover:text-slate-100 transition-colors"
-                >
-                  Profile Editor
-                </a>
-              </li>
-              <li>
-                <a
-                  href="/settings/privacy"
-                  onClick={handleLink('/settings/privacy')}
-                  className="inline-block py-0.5 hover:text-[#111318] dark:hover:text-slate-100 transition-colors"
-                >
-                  Privacy Centre
-                </a>
-              </li>
-            </ul>
-          </div>
-
-          {/* Column 4: Workspace & Tools */}
-          <div>
-            <h2 className="text-xs font-semibold text-[#111318] dark:text-slate-100">
-              Workspace
-            </h2>
-            <ul className="mt-3 space-y-2 text-xs text-slate-600 dark:text-slate-400">
-              <li>
-                <a
-                  href="/library"
-                  onClick={handleLink('/library')}
-                  className="inline-block py-0.5 hover:text-[#111318] dark:hover:text-slate-100 transition-colors tabular-nums"
-                >
-                  Library Workspace ({libraryCount})
                 </a>
               </li>
               <li>
@@ -189,12 +159,119 @@ export default function Footer({
               </li>
             </ul>
           </div>
+
+          {/* Column 4: Account */}
+          <div>
+            <h2 className="text-xs font-semibold text-[#111318] dark:text-slate-100">Account</h2>
+            <ul className="mt-3 space-y-2 text-xs text-slate-600 dark:text-slate-400">
+              <li>
+                <a
+                  href={isSignedIn ? '/dashboard' : '/login'}
+                  onClick={handleLink(isSignedIn ? '/dashboard' : '/login')}
+                  className="inline-block py-0.5 hover:text-[#111318] dark:hover:text-slate-100 transition-colors"
+                >
+                  {isSignedIn && userDisplayLabel ? userDisplayLabel : 'Sign In / Dashboard'}
+                </a>
+              </li>
+              <li>
+                <a
+                  href="/my-apps"
+                  onClick={handleLink('/my-apps')}
+                  className="inline-block py-0.5 hover:text-[#111318] dark:hover:text-slate-100 transition-colors tabular-nums"
+                >
+                  My Saved Apps ({libraryCount})
+                </a>
+              </li>
+              <li>
+                <a
+                  href="/settings"
+                  onClick={handleLink('/settings')}
+                  className="inline-block py-0.5 hover:text-[#111318] dark:hover:text-slate-100 transition-colors"
+                >
+                  Settings Hub
+                </a>
+              </li>
+              <li>
+                <a
+                  href="/settings/privacy"
+                  onClick={handleLink('/settings/privacy')}
+                  className="inline-block py-0.5 hover:text-[#111318] dark:hover:text-slate-100 transition-colors"
+                >
+                  Privacy Centre
+                </a>
+              </li>
+              <li>
+                <a
+                  href="/settings/appearance"
+                  onClick={handleLink('/settings/appearance')}
+                  className="inline-block py-0.5 hover:text-[#111318] dark:hover:text-slate-100 transition-colors"
+                >
+                  Appearance
+                </a>
+              </li>
+            </ul>
+          </div>
+
+          {/* Column 5: Company & Legal */}
+          <div>
+            <h2 className="text-xs font-semibold text-[#111318] dark:text-slate-100">
+              Company &amp; Legal
+            </h2>
+            <ul className="mt-3 space-y-2 text-xs text-slate-600 dark:text-slate-400">
+              <li>
+                <a
+                  href="/about"
+                  onClick={handleLink('/about')}
+                  className="inline-block py-0.5 hover:text-[#111318] dark:hover:text-slate-100 transition-colors"
+                >
+                  About GitiHub
+                </a>
+              </li>
+              <li>
+                <a
+                  href="/help"
+                  onClick={handleLink('/help')}
+                  className="inline-block py-0.5 hover:text-[#111318] dark:hover:text-slate-100 transition-colors"
+                >
+                  Help Centre &amp; FAQ
+                </a>
+              </li>
+              <li>
+                <a
+                  href="/contact"
+                  onClick={handleLink('/contact')}
+                  className="inline-block py-0.5 hover:text-[#111318] dark:hover:text-slate-100 transition-colors"
+                >
+                  Contact Support
+                </a>
+              </li>
+              <li>
+                <a
+                  href="/privacy"
+                  onClick={handleLink('/privacy')}
+                  className="inline-block py-0.5 hover:text-[#111318] dark:hover:text-slate-100 transition-colors"
+                >
+                  Privacy Policy
+                </a>
+              </li>
+              <li>
+                <a
+                  href="/terms"
+                  onClick={handleLink('/terms')}
+                  className="inline-block py-0.5 hover:text-[#111318] dark:hover:text-slate-100 transition-colors"
+                >
+                  Terms of Service
+                </a>
+              </li>
+            </ul>
+          </div>
         </div>
 
         <div className="mt-8 pt-6 border-t border-slate-200/70 dark:border-slate-800/70 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-          <span>GitiStore/GitiHub · Built for open-source software discovery.</span>
+          <span>GitiHub · Open-source software discovery platform.</span>
           <span className="font-mono text-[11px] tabular-nums">
-            {libraryCount} {libraryCount === 1 ? 'saved repository' : 'saved repositories'} in library
+            {libraryCount} {libraryCount === 1 ? 'saved repository' : 'saved repositories'} in
+            library
           </span>
         </div>
       </div>

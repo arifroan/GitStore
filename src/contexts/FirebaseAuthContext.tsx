@@ -1,8 +1,10 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import {
+  confirmPasswordReset,
   getAdditionalUserInfo,
   onAuthStateChanged,
   sendEmailVerification,
+  sendPasswordResetEmail,
   signInWithPopup,
   signOut,
   type User,
@@ -52,6 +54,8 @@ interface FirebaseAuthContextValue {
   signOutUser: () => Promise<void>;
   sendVerification: () => Promise<void>;
   refreshAuthUser: () => Promise<void>;
+  sendPasswordReset: (email: string) => Promise<{ ok: boolean; error?: string }>;
+  confirmResetPassword: (oobCode: string, newPassword: string) => Promise<{ ok: boolean; error?: string }>;
 }
 
 const FirebaseAuthContext = createContext<FirebaseAuthContextValue | null>(null);
@@ -192,6 +196,50 @@ export function FirebaseAuthProvider({ children }: { children: React.ReactNode }
     }
   };
 
+  const sendPasswordReset = async (email: string): Promise<{ ok: boolean; error?: string }> => {
+    const cleanEmail = email.trim();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return { ok: false, error: 'Please enter a valid email address.' };
+    }
+    setAuthLoading(true);
+    setAuthError(null);
+    try {
+      await sendPasswordResetEmail(auth, cleanEmail);
+      return { ok: true };
+    } catch (error) {
+      const msg = mapFirebaseAuthError(error) || 'Unable to send password recovery email.';
+      setAuthError(msg);
+      return { ok: false, error: msg };
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const confirmResetPassword = async (
+    oobCode: string,
+    newPassword: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const cleanCode = oobCode.trim();
+    if (!cleanCode) {
+      return { ok: false, error: 'Missing or invalid password reset code.' };
+    }
+    if (newPassword.length < 8) {
+      return { ok: false, error: 'New password must be at least 8 characters long.' };
+    }
+    setAuthLoading(true);
+    setAuthError(null);
+    try {
+      await confirmPasswordReset(auth, cleanCode, newPassword);
+      return { ok: true };
+    } catch (error) {
+      const msg = mapFirebaseAuthError(error) || 'Unable to reset password. The link may have expired.';
+      setAuthError(msg);
+      return { ok: false, error: msg };
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
   return (
     <FirebaseAuthContext.Provider
       value={{
@@ -208,6 +256,8 @@ export function FirebaseAuthProvider({ children }: { children: React.ReactNode }
         signOutUser,
         sendVerification,
         refreshAuthUser,
+        sendPasswordReset,
+        confirmResetPassword,
       }}
     >
       {children}

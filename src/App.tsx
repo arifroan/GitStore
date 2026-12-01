@@ -1,14 +1,18 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   ArrowUpRight,
   Compass,
   Download,
   Flame,
+  FolderKanban,
+  Layers,
   LayoutGrid,
+  MessageSquareText,
   Replace,
   SlidersHorizontal,
   Trophy,
+  Users,
 } from 'lucide-react';
 import {
   CURATED_APPS,
@@ -92,15 +96,62 @@ import {
   type SharedRepoFinding,
 } from './lib/libraryShare';
 import {
+  buildLoginRedirectPath,
   buildPublicProfilePath,
   buildRepoPath,
-  getRouteDocumentTitle,
   isPlainLeftClick,
+  isProtectedRoute,
   parseAppRoute,
   pushAppPath,
   type AppRouteView,
 } from './lib/profileRoutes';
+import { CATEGORY_CATALOG, getAppsForCategory, resolveAppBySlug } from './lib/categories';
+import { applyRouteSeo } from './lib/seo';
+import ProfileCard, { toMemberCardProfile } from './components/ProfileCard';
 import { evaluateReputation } from './lib/reputation';
+
+const CategoriesPage = lazy(() => import('./pages/CategoriesPage'));
+const CollectionsPage = lazy(() => import('./pages/CollectionsPage'));
+const ReviewsPage = lazy(() => import('./pages/ReviewsPage'));
+const LoginPage = lazy(() =>
+  import('./pages/AuthPages').then((m) => ({ default: m.LoginPage }))
+);
+const RegisterPage = lazy(() =>
+  import('./pages/AuthPages').then((m) => ({ default: m.RegisterPage }))
+);
+const ForgotPasswordPage = lazy(() =>
+  import('./pages/AuthPages').then((m) => ({ default: m.ForgotPasswordPage }))
+);
+const ResetPasswordPage = lazy(() =>
+  import('./pages/AuthPages').then((m) => ({ default: m.ResetPasswordPage }))
+);
+const SettingsHubPage = lazy(() =>
+  import('./pages/SettingsPages').then((m) => ({ default: m.SettingsHubPage }))
+);
+const AppearanceSettingsPage = lazy(() =>
+  import('./pages/SettingsPages').then((m) => ({ default: m.AppearanceSettingsPage }))
+);
+const SecuritySettingsPage = lazy(() =>
+  import('./pages/SettingsPages').then((m) => ({ default: m.SecuritySettingsPage }))
+);
+const AboutPage = lazy(() =>
+  import('./pages/InfoPages').then((m) => ({ default: m.AboutPage }))
+);
+const ContactPage = lazy(() =>
+  import('./pages/InfoPages').then((m) => ({ default: m.ContactPage }))
+);
+const HelpPage = lazy(() =>
+  import('./pages/InfoPages').then((m) => ({ default: m.HelpPage }))
+);
+const PrivacyPolicyPage = lazy(() =>
+  import('./pages/InfoPages').then((m) => ({ default: m.PrivacyPolicyPage }))
+);
+const TermsPage = lazy(() =>
+  import('./pages/InfoPages').then((m) => ({ default: m.TermsPage }))
+);
+const NotFoundPage = lazy(() =>
+  import('./pages/InfoPages').then((m) => ({ default: m.NotFoundPage }))
+);
 import {
   buildAccountDataExport,
   DEFAULT_PRIVACY_SETTINGS,
@@ -121,6 +172,7 @@ import {
   deleteSavedRepository,
   deleteUserAccountData,
   ensureUserProfile,
+  fetchDirectoryMembers,
   fetchSharedRepoLink,
   generateCollectionId,
   markNotificationRead,
@@ -301,7 +353,7 @@ function loadRepoVisits(): Record<string, RepoVisitRecord> {
 }
 
 export default function App() {
-  // Navigation & Selected Repo State (hydrated from /repo/:owner/:repo on direct load)
+  // Navigation & Selected Repo State (hydrated from /apps/:owner/:repo, /repo/:owner/:repo, or /apps/:slug)
   const [selectedRepo, setSelectedRepo] = useState<{
     owner: string;
     repo: string;
@@ -309,14 +361,22 @@ export default function App() {
   } | null>(() => {
     if (typeof window === 'undefined') return null;
     const parsed = parseAppRoute(window.location.pathname, window.location.search);
-    if (parsed.kind !== 'repo') return null;
-    const matched =
-      CURATED_APPS.find(
-        (a) =>
-          a.owner.toLowerCase() === parsed.owner.toLowerCase() &&
-          a.repo.toLowerCase() === parsed.repo.toLowerCase()
-      ) ?? null;
-    return { owner: parsed.owner, repo: parsed.repo, initialApp: matched };
+    if (parsed.kind === 'repo') {
+      const matched =
+        CURATED_APPS.find(
+          (a) =>
+            a.owner.toLowerCase() === parsed.owner.toLowerCase() &&
+            a.repo.toLowerCase() === parsed.repo.toLowerCase()
+        ) ?? null;
+      return { owner: parsed.owner, repo: parsed.repo, initialApp: matched };
+    }
+    if (parsed.kind === 'app-slug') {
+      const matched = resolveAppBySlug(parsed.slug);
+      if (matched) {
+        return { owner: matched.owner, repo: matched.repo, initialApp: matched };
+      }
+    }
+    return null;
   });
 
   // Storefront Curated Catalog Filter & Pagination State
@@ -379,35 +439,19 @@ export default function App() {
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [openRepoModalOpen, setOpenRepoModalOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
-  const [activeWorkspaceView, setActiveWorkspaceView] = useState<
-    | 'store'
-    | 'trending'
-    | 'catalog'
-    | 'alternatives'
-    | 'rankings'
-    | 'library'
-    | 'profile'
-    | 'settings-profile'
-    | 'settings-privacy'
-    | 'members'
-  >(() => {
-    if (typeof window === 'undefined') return 'store';
+  const [activeRoute, setActiveRoute] = useState<AppRouteView>(() => {
+    if (typeof window === 'undefined') return { kind: 'store' };
     const parsed = parseAppRoute(window.location.pathname, window.location.search);
-    if (
-      parsed.kind === 'trending' ||
-      parsed.kind === 'catalog' ||
-      parsed.kind === 'alternatives' ||
-      parsed.kind === 'rankings' ||
-      parsed.kind === 'library' ||
-      parsed.kind === 'profile' ||
-      parsed.kind === 'settings-profile' ||
-      parsed.kind === 'settings-privacy' ||
-      parsed.kind === 'members'
-    ) {
-      return parsed.kind;
+    if (parsed.kind === 'app-slug') {
+      const matched = resolveAppBySlug(parsed.slug);
+      if (matched) {
+        return { kind: 'repo', owner: matched.owner, repo: matched.repo };
+      }
+      return { kind: 'not-found', path: window.location.pathname };
     }
-    return 'store';
+    return parsed;
   });
+  const [featuredCurators, setFeaturedCurators] = useState<PublicCuratorProfileData[]>([]);
   const [profileInitialTab, setProfileInitialTab] = useState<ProfileTabId>('profile');
   const [userProfile, setUserProfile] = useState<UserDeveloperProfile>(DEFAULT_DEVELOPER_PROFILE);
   const [communityActivity, setCommunityActivity] = useState<UserCommunityActivityItem[]>([]);
@@ -454,12 +498,9 @@ export default function App() {
   const [sharedRepoLoading, setSharedRepoLoading] = useState(false);
   const [sharedRepoError, setSharedRepoError] = useState<string | null>(null);
 
-  // Public Member Profile Route (/u/:username or ?curator=<slug>)
-  const [activeCuratorSlug, setActiveCuratorSlug] = useState<string | null>(() => {
-    if (typeof window === 'undefined') return null;
-    const parsed = parseAppRoute(window.location.pathname, window.location.search);
-    return parsed.kind === 'public-profile' ? parsed.username : null;
-  });
+  // Public Member Profile slug derived from activeRoute
+  const activeCuratorSlug =
+    activeRoute.kind === 'public-profile' ? activeRoute.username : null;
 
   useEffect(() => {
     const handlePopState = () => {
@@ -474,49 +515,66 @@ export default function App() {
               a.repo.toLowerCase() === parsed.repo.toLowerCase()
           ) ?? null;
         setSelectedRepo({ owner: parsed.owner, repo: parsed.repo, initialApp: matched });
-        setActiveCuratorSlug(null);
+        setActiveRoute(parsed);
+        return;
+      }
+      if (parsed.kind === 'app-slug') {
+        const matched = resolveAppBySlug(parsed.slug);
+        if (matched) {
+          setSelectedRepo({ owner: matched.owner, repo: matched.repo, initialApp: matched });
+          setActiveRoute({ kind: 'repo', owner: matched.owner, repo: matched.repo });
+        } else {
+          setSelectedRepo(null);
+          setActiveRoute({ kind: 'not-found', path: window.location.pathname });
+        }
         return;
       }
       setSelectedRepo(null);
-      if (parsed.kind === 'public-profile') {
-        setActiveCuratorSlug(parsed.username);
-        setActiveWorkspaceView('store');
-      } else {
-        setActiveCuratorSlug(null);
-        if (
-          parsed.kind === 'trending' ||
-          parsed.kind === 'catalog' ||
-          parsed.kind === 'alternatives' ||
-          parsed.kind === 'rankings' ||
-          parsed.kind === 'library' ||
-          parsed.kind === 'profile' ||
-          parsed.kind === 'settings-profile' ||
-          parsed.kind === 'settings-privacy' ||
-          parsed.kind === 'members'
-        ) {
-          setActiveWorkspaceView(parsed.kind);
-        } else {
-          setActiveWorkspaceView('store');
-        }
-      }
+      setActiveRoute(parsed);
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  // Keep browser document.title synchronized with the active page
+  // Load up to 3 real public curators for the homepage Featured Curators section
   useEffect(() => {
-    if (typeof document === 'undefined') return;
-    let route: AppRouteView;
-    if (selectedRepo) {
-      route = { kind: 'repo', owner: selectedRepo.owner, repo: selectedRepo.repo };
-    } else if (activeCuratorSlug) {
-      route = { kind: 'public-profile', username: activeCuratorSlug };
-    } else {
-      route = { kind: activeWorkspaceView };
-    }
-    document.title = getRouteDocumentTitle(route);
-  }, [selectedRepo, activeCuratorSlug, activeWorkspaceView]);
+    if (activeRoute.kind !== 'store' || featuredCurators.length > 0 || isOffline) return;
+    let cancelled = false;
+    fetchDirectoryMembers(3)
+      .then((list) => {
+        if (!cancelled && list.length > 0) {
+          setFeaturedCurators(list.slice(0, 3));
+        }
+      })
+      .catch(() => {
+        // Non-blocking: storefront simply omits curator preview if none available
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeRoute.kind, featuredCurators.length, isOffline]);
+
+  // Redirect unauthenticated visitors away from protected account routes
+  useEffect(() => {
+    if (!authReady || user || selectedRepo || activeShareRoute || activeRepoShareRoute) return;
+    if (!isProtectedRoute(activeRoute)) return;
+    const currentPath =
+      typeof window !== 'undefined'
+        ? `${window.location.pathname}${window.location.search}`
+        : '/dashboard';
+    const loginPath = buildLoginRedirectPath(currentPath);
+    pushAppPath(loginPath, true);
+    const parsedLogin = parseAppRoute(loginPath.split('?')[0], loginPath.includes('?') ? `?${loginPath.split('?')[1]}` : '');
+    setActiveRoute(parsedLogin);
+  }, [authReady, user, activeRoute, selectedRepo, activeShareRoute, activeRepoShareRoute]);
+
+  // Synchronize document title, meta description, canonical URL, OG/Twitter tags & JSON-LD
+  useEffect(() => {
+    const effectiveRoute: AppRouteView = selectedRepo
+      ? { kind: 'repo', owner: selectedRepo.owner, repo: selectedRepo.repo }
+      : activeRoute;
+    applyRouteSeo(effectiveRoute);
+  }, [selectedRepo, activeRoute]);
 
   useEffect(() => {
     if (!activeRepoShareRoute) {
@@ -1637,7 +1695,7 @@ export default function App() {
     setBlockedUsers([]);
     setUserProfile(DEFAULT_DEVELOPER_PROFILE);
     await signOutUser();
-    setActiveWorkspaceView('store');
+    setActiveRoute({ kind: 'store' });
     pushAppPath('/');
   };
 
@@ -2377,8 +2435,8 @@ export default function App() {
     recordRepoVisit(`${owner}/${repo}`);
     setActiveShareRoute(null);
     setActiveRepoShareRoute(null);
-    setActiveCuratorSlug(null);
     setSelectedRepo({ owner, repo, initialApp: matched });
+    setActiveRoute({ kind: 'repo', owner, repo });
     pushAppPath(buildRepoPath(owner, repo));
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -2464,13 +2522,12 @@ export default function App() {
     setActiveHub(null);
     void runGitHubSearch(rawQuery, searchSort, 1, true, searchFilters, null);
     if ((trimmed || hasFilters) && !parseRepoInput(rawQuery)) {
-      if (activeWorkspaceView !== 'catalog') {
+      if (activeRoute.kind !== 'apps') {
         setSelectedRepo(null);
         setActiveShareRoute(null);
         setActiveRepoShareRoute(null);
-        setActiveCuratorSlug(null);
-        setActiveWorkspaceView('catalog');
-        pushAppPath('/catalog');
+        setActiveRoute({ kind: 'apps' });
+        pushAppPath('/apps');
         window.scrollTo({ top: 0, behavior: 'smooth' });
       }
     }
@@ -2488,13 +2545,12 @@ export default function App() {
     setSearchFilters(nextFilters);
     if (queryToUse.trim() || hasFilters) {
       void runGitHubSearch(queryToUse, searchSort, 1, false, nextFilters, activeHub);
-      if (activeWorkspaceView !== 'catalog') {
+      if (activeRoute.kind !== 'apps') {
         setSelectedRepo(null);
         setActiveShareRoute(null);
         setActiveRepoShareRoute(null);
-        setActiveCuratorSlug(null);
-        setActiveWorkspaceView('catalog');
-        pushAppPath('/catalog');
+        setActiveRoute({ kind: 'apps' });
+        pushAppPath('/apps');
         window.scrollTo({ top: 0, behavior: 'smooth' });
       }
     } else if (searchModeActive) {
@@ -2538,9 +2594,8 @@ export default function App() {
     setSelectedRepo(null);
     setActiveShareRoute(null);
     setActiveRepoShareRoute(null);
-    setActiveCuratorSlug(null);
-    setActiveWorkspaceView('catalog');
-    pushAppPath('/catalog');
+    setActiveRoute({ kind: 'apps' });
+    pushAppPath('/apps');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -2588,10 +2643,9 @@ export default function App() {
   const handleCloseSharedRoute = useCallback(() => {
     setActiveShareRoute(null);
     setActiveRepoShareRoute(null);
-    setActiveCuratorSlug(null);
     setSharedRepoFinding(null);
     setSharedRepoError(null);
-    setActiveWorkspaceView('store');
+    setActiveRoute({ kind: 'store' });
     clearShareUrlParams();
     pushAppPath('/');
   }, [clearShareUrlParams]);
@@ -2604,8 +2658,7 @@ export default function App() {
         return;
       }
       setSelectedRepo(null);
-      setActiveCuratorSlug(null);
-      setActiveWorkspaceView('store');
+      setActiveRoute({ kind: 'store' });
       setActiveShareRoute(route);
       try {
         const parsed = new URL(shareUrl);
@@ -2625,8 +2678,7 @@ export default function App() {
         return;
       }
       setActiveShareRoute(null);
-      setActiveCuratorSlug(null);
-      setActiveWorkspaceView('store');
+      setActiveRoute({ kind: 'store' });
       setActiveRepoShareRoute({ kind: 'cloud', shareId });
       try {
         const parsed = new URL(shareUrl);
@@ -2650,8 +2702,7 @@ export default function App() {
       setActiveRepoShareRoute(null);
       setSharedRepoFinding(null);
       setSharedRepoError(null);
-      setActiveWorkspaceView('store');
-      setActiveCuratorSlug(slug);
+      setActiveRoute({ kind: 'public-profile', username: slug });
       pushAppPath(buildPublicProfilePath(slug));
       window.scrollTo({ top: 0, behavior: 'smooth' });
     },
@@ -2662,12 +2713,11 @@ export default function App() {
     setSelectedRepo(null);
     setActiveShareRoute(null);
     setActiveRepoShareRoute(null);
-    setActiveCuratorSlug(null);
     setSharedRepoFinding(null);
     setSharedRepoError(null);
     clearShareUrlParams();
-    setActiveWorkspaceView('library');
-    pushAppPath('/library');
+    setActiveRoute({ kind: 'my-apps' });
+    pushAppPath('/my-apps');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [clearShareUrlParams]);
 
@@ -2676,13 +2726,12 @@ export default function App() {
       setSelectedRepo(null);
       setActiveShareRoute(null);
       setActiveRepoShareRoute(null);
-      setActiveCuratorSlug(null);
       setSharedRepoFinding(null);
       setSharedRepoError(null);
       clearShareUrlParams();
       setProfileInitialTab(tab);
-      setActiveWorkspaceView('profile');
-      pushAppPath('/profile');
+      setActiveRoute({ kind: 'dashboard' });
+      pushAppPath('/dashboard');
       window.scrollTo({ top: 0, behavior: 'smooth' });
     },
     [clearShareUrlParams]
@@ -2692,11 +2741,10 @@ export default function App() {
     setSelectedRepo(null);
     setActiveShareRoute(null);
     setActiveRepoShareRoute(null);
-    setActiveCuratorSlug(null);
     setSharedRepoFinding(null);
     setSharedRepoError(null);
     clearShareUrlParams();
-    setActiveWorkspaceView('settings-profile');
+    setActiveRoute({ kind: 'settings-profile' });
     pushAppPath('/settings/profile');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [clearShareUrlParams]);
@@ -2705,11 +2753,10 @@ export default function App() {
     setSelectedRepo(null);
     setActiveShareRoute(null);
     setActiveRepoShareRoute(null);
-    setActiveCuratorSlug(null);
     setSharedRepoFinding(null);
     setSharedRepoError(null);
     clearShareUrlParams();
-    setActiveWorkspaceView('settings-privacy');
+    setActiveRoute({ kind: 'settings-privacy' });
     pushAppPath('/settings/privacy');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [clearShareUrlParams]);
@@ -2722,11 +2769,10 @@ export default function App() {
     setSelectedRepo(null);
     setActiveShareRoute(null);
     setActiveRepoShareRoute(null);
-    setActiveCuratorSlug(null);
     setSharedRepoFinding(null);
     setSharedRepoError(null);
     clearShareUrlParams();
-    setActiveWorkspaceView('members');
+    setActiveRoute({ kind: 'members' });
     pushAppPath('/members');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [checkIsOffline, notifyOfflineBlocked, clearShareUrlParams]);
@@ -2869,39 +2915,68 @@ export default function App() {
   );
 
   const navigateToPath = useCallback(
-    (path: string) => {
-      const parsed = parseAppRoute(path, '');
+    (rawPath: string) => {
+      const [pathnamePart, searchPart] = rawPath.split('?');
+      const parsed = parseAppRoute(pathnamePart || '/', searchPart ? `?${searchPart}` : '');
       setLibraryOpen(false);
-      setSelectedRepo(null);
       setActiveShareRoute(null);
       setActiveRepoShareRoute(null);
       setSharedRepoFinding(null);
       setSharedRepoError(null);
       clearShareUrlParams();
 
-      if (parsed.kind === 'public-profile') {
-        setActiveCuratorSlug(parsed.username);
-        setActiveWorkspaceView('store');
-      } else if (parsed.kind === 'repo') {
-        setActiveCuratorSlug(null);
+      if (parsed.kind === 'repo') {
         openRepository(parsed.owner, parsed.repo);
         return;
-      } else {
-        setActiveCuratorSlug(null);
-        if (parsed.kind === 'profile') {
-          setProfileInitialTab('profile');
-        }
-        setActiveWorkspaceView(parsed.kind);
       }
 
-      pushAppPath(path);
+      if (parsed.kind === 'app-slug') {
+        const matched = resolveAppBySlug(parsed.slug);
+        if (matched) {
+          openRepository(matched.owner, matched.repo, matched);
+          return;
+        }
+        setSelectedRepo(null);
+        setActiveRoute({ kind: 'not-found', path: pathnamePart || rawPath });
+        pushAppPath(rawPath);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+
+      setSelectedRepo(null);
+      if (parsed.kind === 'dashboard') {
+        setProfileInitialTab('profile');
+      } else if (parsed.kind === 'my-reviews') {
+        setProfileInitialTab('activity');
+      } else if (parsed.kind === 'my-achievements') {
+        setProfileInitialTab('reputation');
+      }
+      setActiveRoute(parsed);
+
+      pushAppPath(rawPath);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     },
-    []
+    [clearShareUrlParams]
   );
 
   // Spotlight app for Hero right column
   const spotlightApp = CURATED_APPS[0];
+
+  const pageLoadingFallback = (
+    <div className="max-w-xl mx-auto px-6 py-20 text-center">
+      <div className="mx-auto w-7 h-7 rounded-full border-2 border-slate-200 dark:border-slate-700 border-t-[#1D4ED8] dark:border-t-[#60A5FA] animate-spin" />
+      <p className="mt-3 text-xs font-medium text-slate-500 dark:text-slate-400">
+        Loading page...
+      </p>
+    </div>
+  );
+
+  const headerActiveView =
+    selectedRepo || activeShareRoute || activeRepoShareRoute
+      ? 'detail'
+      : activeRoute.kind === 'repo' || activeRoute.kind === 'app-slug'
+        ? 'detail'
+        : activeRoute.kind;
 
   return (
     <StoreQuickActionsProvider
@@ -2917,16 +2992,17 @@ export default function App() {
       onOpenInCompare={handleOpenInCompare}
     >
     <div className="min-h-screen flex flex-col overflow-x-clip bg-[#F8F9FB] dark:bg-[#0B0E14] text-[#111318] dark:text-slate-100 transition-colors">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:px-4 focus:py-2 focus:rounded-lg focus:bg-[#111318] focus:text-white focus:text-sm focus:font-medium"
+      >
+        Skip to main content
+      </a>
+
       <Header
         libraryCount={library.length}
         isSignedIn={Boolean(user)}
-        activeView={
-          selectedRepo || activeShareRoute || activeRepoShareRoute
-            ? 'detail'
-            : activeCuratorSlug
-              ? 'public-profile'
-              : activeWorkspaceView
-        }
+        activeView={headerActiveView}
         onNavigate={navigateToPath}
         onOpenRepoModal={handleOpenRepoModal}
         onOpenCompare={() => setCompareModalOpen(true)}
@@ -2935,10 +3011,10 @@ export default function App() {
 
       <OfflineStatusBar
         isOffline={isOffline}
-        onOpenLibrary={() => navigateToPath('/library')}
+        onOpenLibrary={() => navigateToPath('/my-apps')}
       />
 
-      <main className="flex-1">
+      <main id="main-content" className="flex-1">
         {selectedRepo ? (
           <RepoDetailView
             owner={selectedRepo.owner}
@@ -2981,23 +3057,8 @@ export default function App() {
               setSharedRepoFinding(null);
               setSharedRepoError(null);
               clearShareUrlParams();
-              const returnPath =
-                activeWorkspaceView === 'trending'
-                  ? '/trending'
-                  : activeWorkspaceView === 'catalog'
-                    ? '/catalog'
-                    : activeWorkspaceView === 'alternatives'
-                      ? '/alternatives'
-                      : activeWorkspaceView === 'rankings'
-                        ? '/rankings'
-                        : activeWorkspaceView === 'library'
-                          ? '/library'
-                          : activeWorkspaceView === 'members'
-                            ? '/members'
-                            : activeWorkspaceView === 'profile'
-                              ? '/profile'
-                              : '/';
-              pushAppPath(returnPath);
+              setActiveRoute({ kind: 'apps' });
+              pushAppPath('/apps');
             }}
             onSelectRepo={(nextOwner, nextRepo, nextInitialApp) => {
               setSharedRepoFinding(null);
@@ -3072,7 +3133,122 @@ export default function App() {
             onReportMember={handleSubmitModerationReport}
             onEditOwnProfile={handleOpenProfileEditor}
           />
-        ) : activeWorkspaceView === 'library' ? (
+        ) : isProtectedRoute(activeRoute) && (!authReady || !user) ? (
+          pageLoadingFallback
+        ) : activeRoute.kind === 'categories' || activeRoute.kind === 'category-detail' ? (
+          <Suspense fallback={pageLoadingFallback}>
+            <CategoriesPage
+              slug={activeRoute.kind === 'category-detail' ? activeRoute.slug : undefined}
+              savedSet={savedSet}
+              comparedSet={comparedSet}
+              onNavigate={navigateToPath}
+              onSelectApp={(selected) =>
+                openRepository(selected.owner, selected.repo, selected)
+              }
+              onToggleSave={handleToggleSave}
+              onToggleCompare={handleToggleCompare}
+            />
+          </Suspense>
+        ) : activeRoute.kind === 'collections' || activeRoute.kind === 'collection-detail' ? (
+          <Suspense fallback={pageLoadingFallback}>
+            <CollectionsPage
+              slug={activeRoute.kind === 'collection-detail' ? activeRoute.slug : undefined}
+              savedSet={savedSet}
+              onNavigate={navigateToPath}
+              onSelectRepo={(owner, repo, initialApp) =>
+                openRepository(owner, repo, initialApp)
+              }
+              onToggleSave={handleToggleSave}
+              onSaveBundleToCollection={(title, bundleApps) => {
+                handleSaveBundleToCollection(title, 'blue', bundleApps);
+              }}
+            />
+          </Suspense>
+        ) : activeRoute.kind === 'reviews' || activeRoute.kind === 'review-detail' ? (
+          <Suspense fallback={pageLoadingFallback}>
+            <ReviewsPage
+              reviewId={activeRoute.kind === 'review-detail' ? activeRoute.id : undefined}
+              currentUserReviews={communityActivity.filter((item) => item.kind === 'review')}
+              currentUserDisplayName={userProfile.displayName || user?.displayName || undefined}
+              currentUsername={userProfile.publicProfileSlug}
+              onNavigate={navigateToPath}
+              onOpenRepo={(owner, repo) => openRepository(owner, repo)}
+            />
+          </Suspense>
+        ) : activeRoute.kind === 'login' ? (
+          <Suspense fallback={pageLoadingFallback}>
+            <LoginPage onNavigate={navigateToPath} redirectTo={activeRoute.redirectTo} />
+          </Suspense>
+        ) : activeRoute.kind === 'register' ? (
+          <Suspense fallback={pageLoadingFallback}>
+            <RegisterPage onNavigate={navigateToPath} redirectTo={activeRoute.redirectTo} />
+          </Suspense>
+        ) : activeRoute.kind === 'forgot-password' ? (
+          <Suspense fallback={pageLoadingFallback}>
+            <ForgotPasswordPage onNavigate={navigateToPath} />
+          </Suspense>
+        ) : activeRoute.kind === 'reset-password' ? (
+          <Suspense fallback={pageLoadingFallback}>
+            <ResetPasswordPage oobCode={activeRoute.oobCode} onNavigate={navigateToPath} />
+          </Suspense>
+        ) : activeRoute.kind === 'about' ? (
+          <Suspense fallback={pageLoadingFallback}>
+            <AboutPage onNavigate={navigateToPath} />
+          </Suspense>
+        ) : activeRoute.kind === 'contact' ? (
+          <Suspense fallback={pageLoadingFallback}>
+            <ContactPage onNavigate={navigateToPath} />
+          </Suspense>
+        ) : activeRoute.kind === 'help' ? (
+          <Suspense fallback={pageLoadingFallback}>
+            <HelpPage onNavigate={navigateToPath} />
+          </Suspense>
+        ) : activeRoute.kind === 'privacy' ? (
+          <Suspense fallback={pageLoadingFallback}>
+            <PrivacyPolicyPage onNavigate={navigateToPath} />
+          </Suspense>
+        ) : activeRoute.kind === 'terms' ? (
+          <Suspense fallback={pageLoadingFallback}>
+            <TermsPage onNavigate={navigateToPath} />
+          </Suspense>
+        ) : activeRoute.kind === 'not-found' ? (
+          <Suspense fallback={pageLoadingFallback}>
+            <NotFoundPage
+              path={activeRoute.path}
+              onNavigate={navigateToPath}
+              onSearch={handleExecuteSearch}
+            />
+          </Suspense>
+        ) : activeRoute.kind === 'settings' && user ? (
+          <Suspense fallback={pageLoadingFallback}>
+            <SettingsHubPage
+              user={user}
+              publicProfileEnabled={userProfile.publicProfileEnabled}
+              publicProfileSlug={userProfile.publicProfileSlug}
+              libraryCount={library.length}
+              collectionsCount={collections.length}
+              onNavigate={navigateToPath}
+            />
+          </Suspense>
+        ) : activeRoute.kind === 'settings-appearance' ? (
+          <Suspense fallback={pageLoadingFallback}>
+            <AppearanceSettingsPage onNavigate={navigateToPath} />
+          </Suspense>
+        ) : activeRoute.kind === 'settings-security' && user ? (
+          <Suspense fallback={pageLoadingFallback}>
+            <SecuritySettingsPage
+              user={user}
+              authLoading={authLoading}
+              verificationSent={verificationSent}
+              onSendVerification={sendVerification}
+              onRefreshAuthUser={refreshAuthUser}
+              onExportAccountData={handleExportAccountData}
+              onSignOut={signOutUser}
+              onDeleteAccountData={handleDeleteAccountData}
+              onNavigate={navigateToPath}
+            />
+          </Suspense>
+        ) : activeRoute.kind === 'my-apps' || activeRoute.kind === 'my-collections' ? (
           <LibraryWorkspaceView
             items={library}
             collections={collections}
@@ -3080,10 +3256,7 @@ export default function App() {
             repoVisits={repoVisits}
             user={user}
             githubUsername={githubUsername}
-            onGoStorefront={() => {
-              setActiveWorkspaceView('store');
-              pushAppPath('/');
-            }}
+            onGoStorefront={() => navigateToPath('/')}
             onOpenProfile={() => handleOpenProfileWorkspace('profile')}
             onInspect={(owner, repo) => openRepository(owner, repo)}
             onRemove={handleRemoveLibraryItem}
@@ -3097,7 +3270,7 @@ export default function App() {
             onBulkRemove={handleBulkRemove}
             onPreviewSharedRoute={handlePreviewSharedRoute}
           />
-        ) : activeWorkspaceView === 'settings-profile' ? (
+        ) : activeRoute.kind === 'settings-profile' ? (
           <ProfileEditorView
             user={user}
             profile={userProfile}
@@ -3105,11 +3278,11 @@ export default function App() {
             collections={collections}
             reputation={userReputation}
             onSaveProfile={handleSaveFullProfile}
-            onBack={() => handleOpenProfileWorkspace('profile')}
+            onBack={() => navigateToPath('/settings')}
             onOpenPrivacy={handleOpenPrivacyCentre}
-            onOpenAuth={() => setAuthModalOpen(true)}
+            onOpenAuth={() => navigateToPath('/login')}
           />
-        ) : activeWorkspaceView === 'settings-privacy' ? (
+        ) : activeRoute.kind === 'settings-privacy' ? (
           <PrivacyCentreView
             user={user}
             profile={userProfile}
@@ -3119,27 +3292,32 @@ export default function App() {
             onExportAccountData={handleExportAccountData}
             onDeleteAccountData={handleDeleteAccountData}
             onUnblockUser={handleUnblockMember}
-            onBack={() => handleOpenProfileWorkspace('profile')}
+            onBack={() => navigateToPath('/settings')}
             onOpenEditor={handleOpenProfileEditor}
-            onOpenAuth={() => setAuthModalOpen(true)}
+            onOpenAuth={() => navigateToPath('/login')}
           />
-        ) : activeWorkspaceView === 'members' ? (
+        ) : activeRoute.kind === 'members' ? (
           <MemberDirectoryView
             currentUser={user}
             followingUids={followingUids}
             blockedUids={blockedUids}
-            onBackToStore={() => {
-              setActiveWorkspaceView('store');
-              pushAppPath('/');
-            }}
+            onBackToStore={() => navigateToPath('/')}
             onOpenProfile={handleOpenPublicProfile}
             onInspectRepo={(owner, repo) => openRepository(owner, repo)}
             onToggleFollow={handleToggleFollowMember}
             onOpenPrivacySettings={handleOpenPrivacyCentre}
           />
-        ) : activeWorkspaceView === 'profile' ? (
+        ) : activeRoute.kind === 'dashboard' ||
+          activeRoute.kind === 'my-reviews' ||
+          activeRoute.kind === 'my-achievements' ? (
           <ProfileView
-            initialTab={profileInitialTab}
+            initialTab={
+              activeRoute.kind === 'my-reviews'
+                ? 'activity'
+                : activeRoute.kind === 'my-achievements'
+                  ? 'reputation'
+                  : profileInitialTab
+            }
             user={user}
             githubUsername={githubUsername}
             userProfile={userProfile}
@@ -3158,17 +3336,14 @@ export default function App() {
             notifications={notifications}
             followersCount={followersCount}
             followingCount={followingRecords.length}
-            onGoStorefront={() => {
-              setActiveWorkspaceView('store');
-              pushAppPath('/');
-            }}
+            onGoStorefront={() => navigateToPath('/')}
             onOpenLibraryWorkspace={handleOpenLibraryWorkspace}
             onOpenProfileEditor={handleOpenProfileEditor}
             onOpenPrivacyCentre={handleOpenPrivacyCentre}
             onOpenMemberDirectory={handleOpenMemberDirectory}
             onMarkNotificationRead={handleMarkNotificationRead}
             onDeleteNotification={handleDeleteNotification}
-            onOpenAuth={() => setAuthModalOpen(true)}
+            onOpenAuth={() => navigateToPath('/login')}
             onSignOut={() => void signOutUser()}
             onSendVerification={() => void sendVerification()}
             onRefreshAuth={() => void refreshAuthUser()}
@@ -3188,7 +3363,7 @@ export default function App() {
             onDisableAutoImportStars={handleDisableAutoImportStars}
             onSyncGitHubStars={handleSyncGitHubStars}
           />
-        ) : activeWorkspaceView === 'trending' ? (
+        ) : activeRoute.kind === 'trending' ? (
           <>
             <PageHeader
               sectionLabel="Trending"
@@ -3232,7 +3407,7 @@ export default function App() {
               onToggleCompare={handleToggleCompare}
             />
           </>
-        ) : activeWorkspaceView === 'alternatives' ? (
+        ) : activeRoute.kind === 'alternatives' ? (
           <>
             <PageHeader
               sectionLabel="OSS Alternatives"
@@ -3241,15 +3416,15 @@ export default function App() {
               onGoHome={() => navigateToPath('/')}
               actions={
                 <a
-                  href="/catalog"
+                  href="/apps"
                   onClick={(e) => {
                     if (!isPlainLeftClick(e)) return;
                     e.preventDefault();
-                    navigateToPath('/catalog');
+                    navigateToPath('/apps');
                   }}
                   className="px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700 transition-colors whitespace-nowrap"
                 >
-                  Browse Full Catalog
+                  Browse Full Directory
                 </a>
               }
             />
@@ -3267,7 +3442,7 @@ export default function App() {
               onSaveBundleToCollection={handleSaveBundleToCollection}
             />
           </>
-        ) : activeWorkspaceView === 'rankings' ? (
+        ) : activeRoute.kind === 'rankings' ? (
           <>
             <PageHeader
               sectionLabel="Top 100"
@@ -3295,7 +3470,7 @@ export default function App() {
               onOpenRepoModal={handleOpenRepoModal}
             />
           </>
-        ) : activeWorkspaceView === 'catalog' ? (
+        ) : activeRoute.kind === 'apps' ? (
           <>
             <PageHeader
               sectionLabel="Explore & Categories"
@@ -3799,35 +3974,113 @@ export default function App() {
               onSelectHub={handleSelectTopicHub}
             />
 
-            {/* Home Page Section 3: Dedicated Destination Pages Directory */}
+            {/* Home Page Section 3: Browse Software Categories */}
+            <section className="border-b border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#0E121B]">
+              <div className="max-w-[1280px] 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 py-12 sm:py-14">
+                <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+                  <div>
+                    <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#111318] dark:text-slate-100">
+                      Browse Software Categories
+                    </h2>
+                    <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                      Explore verified open-source applications across {CATEGORY_CATALOG.length} dedicated engineering domains.
+                    </p>
+                  </div>
+                  <a
+                    href="/categories"
+                    onClick={(e) => {
+                      if (!isPlainLeftClick(e)) return;
+                      e.preventDefault();
+                      navigateToPath('/categories');
+                    }}
+                    className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#1D4ED8] dark:text-[#60A5FA] hover:underline whitespace-nowrap shrink-0"
+                  >
+                    <span>View all {CATEGORY_CATALOG.length} categories</span>
+                    <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                  </a>
+                </div>
+
+                <div className="mt-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                  {CATEGORY_CATALOG.slice(0, 8).map((cat) => {
+                    const count = getAppsForCategory(cat.name).length;
+                    return (
+                      <a
+                        key={cat.slug}
+                        href={`/categories/${cat.slug}`}
+                        onClick={(e) => {
+                          if (!isPlainLeftClick(e)) return;
+                          e.preventDefault();
+                          navigateToPath(`/categories/${cat.slug}`);
+                        }}
+                        className="group rounded-xl border border-slate-200 dark:border-slate-800 bg-[#F8F9FB] dark:bg-[#121620] hover:border-[#1D4ED8]/50 dark:hover:border-[#60A5FA]/50 p-4 flex flex-col justify-between transition-colors"
+                      >
+                        <div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                              {count} {count === 1 ? 'app' : 'apps'}
+                            </span>
+                            <Layers
+                              className="w-4 h-4 text-slate-400 group-hover:text-[#1D4ED8] dark:group-hover:text-[#60A5FA] transition-colors shrink-0"
+                              aria-hidden="true"
+                            />
+                          </div>
+                          <h3 className="mt-2 font-display text-sm sm:text-base font-semibold text-[#111318] dark:text-slate-100 group-hover:text-[#1D4ED8] dark:group-hover:text-[#60A5FA] transition-colors">
+                            {cat.name}
+                          </h3>
+                          <p className="mt-1 text-xs text-slate-600 dark:text-slate-400 line-clamp-2 leading-relaxed">
+                            {cat.shortSummary}
+                          </p>
+                        </div>
+                      </a>
+                    );
+                  })}
+                </div>
+              </div>
+            </section>
+
+            {/* Home Page Section 4: Dedicated Destination Pages Directory */}
             <section className="border-b border-slate-200/80 dark:border-slate-800/80 bg-[#F8F9FB] dark:bg-[#0B0E14]">
-              <div className="max-w-[1280px] mx-auto px-4 sm:px-6 py-12 sm:py-14">
+              <div className="max-w-[1280px] 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 py-12 sm:py-14">
                 <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
                   <div>
                     <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#111318] dark:text-slate-100">
                       Explore Storefront Sections
                     </h2>
                     <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-                      Jump directly into dedicated pages for live trends, curated categories, open-source replacements, and global leaderboards.
+                      Jump directly into dedicated pages for software discovery, curated stacks, developer reviews, and global rankings.
                     </p>
                   </div>
                 </div>
 
-                <div className="mt-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="mt-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                   {[
+                    {
+                      path: '/apps',
+                      title: 'Software Directory',
+                      meta: `${CURATED_APPS.length}+ curated apps`,
+                      description: 'Filter verified open-source apps by category, language, license, or run live GitHub search.',
+                      icon: LayoutGrid,
+                    },
+                    {
+                      path: '/collections',
+                      title: 'Curated Collections',
+                      meta: 'Stacks & workflows',
+                      description: 'Explore ready-to-save developer stacks and public collections curated by community members.',
+                      icon: FolderKanban,
+                    },
+                    {
+                      path: '/reviews',
+                      title: 'Community Reviews',
+                      meta: 'Hands-on evaluations',
+                      description: 'Read developer reviews, use-case notes, and ratings on production open-source tools.',
+                      icon: MessageSquareText,
+                    },
                     {
                       path: '/trending',
                       title: 'Trending Now',
                       meta: 'Daily · Weekly · Monthly',
                       description: 'Track fast-rising repositories gaining stars across GitHub right now.',
                       icon: Flame,
-                    },
-                    {
-                      path: '/catalog',
-                      title: 'Explore & Categories',
-                      meta: `${CURATED_APPS.length}+ curated apps`,
-                      description: 'Browse verified apps by category, language, license, or run live GitHub search.',
-                      icon: LayoutGrid,
                     },
                     {
                       path: '/alternatives',
@@ -3885,7 +4138,7 @@ export default function App() {
               </div>
             </section>
 
-            {/* Home Page Section 4: Curated Discovery Hub (Starter Stacks, Release Radar, Spotlights) */}
+            {/* Home Page Section 5: Curated Discovery Hub (Starter Stacks, Release Radar, Spotlights) */}
             <DiscoveryHubSection
               apps={CURATED_APPS}
               savedSet={savedSet}
@@ -3896,6 +4149,49 @@ export default function App() {
               onSaveBundleToCollection={handleSaveBundleToCollection}
               onOpenStackFinder={() => setStackFinderOpen(true)}
             />
+
+            {/* Home Page Section 6: Featured Community Curators (real public Firestore profiles only) */}
+            {featuredCurators.length > 0 && (
+              <section className="border-t border-slate-200/80 dark:border-slate-800/80 bg-[#F8F9FB] dark:bg-[#0B0E14]">
+                <div className="max-w-[1280px] 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 py-12 sm:py-14">
+                  <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+                    <div>
+                      <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#111318] dark:text-slate-100 flex items-center gap-2.5">
+                        <Users className="w-6 h-6 text-[#1D4ED8] dark:text-[#60A5FA]" aria-hidden="true" />
+                        Featured Community Curators
+                      </h2>
+                      <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                        Developers sharing public software collections, reviews, and curated stacks on GitiHub.
+                      </p>
+                    </div>
+                    <a
+                      href="/members"
+                      onClick={(e) => {
+                        if (!isPlainLeftClick(e)) return;
+                        e.preventDefault();
+                        navigateToPath('/members');
+                      }}
+                      className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#1D4ED8] dark:text-[#60A5FA] hover:underline whitespace-nowrap shrink-0"
+                    >
+                      <span>Browse all members</span>
+                      <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                    </a>
+                  </div>
+
+                  <div className="mt-6 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+                    {featuredCurators.map((member) => (
+                      <ProfileCard
+                        key={member.slug}
+                        variant="detailed"
+                        profile={toMemberCardProfile(member)}
+                        onOpenProfile={handleOpenPublicProfile}
+                        onInspectRepo={(owner, repo) => openRepository(owner, repo)}
+                      />
+                    ))}
+                  </div>
+                </div>
+              </section>
+            )}
           </>
         )}
       </main>

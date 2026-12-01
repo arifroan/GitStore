@@ -776,6 +776,27 @@ service cloud.firestore {
         && (!('directoryListed' in data) || data.directoryListed is bool)
         && (!('showStatistics' in data) || data.showStatistics is bool)
         && (!('showFollowLists' in data) || data.showFollowLists is bool)
+        // Enforce privacy at the database layer: never allow stat fields when showStatistics == false
+        && (!('showStatistics' in data) || data.showStatistics == true || (
+          !('reputationPoints' in data)
+          && !('savedReposCount' in data)
+          && !('collectionsCount' in data)
+          && !('reviewsCount' in data)
+          && !('upvotesCount' in data)
+        ))
+        // Enforce follow-list privacy at the database layer
+        && (!('showFollowLists' in data) || data.showFollowLists == true || (
+          !('followersCount' in data)
+          && !('followingCount' in data)
+        ))
+        // Enforce reputation-to-membershipLevel threshold consistency when points are published
+        && (!('reputationPoints' in data) || !('membershipLevel' in data) || (
+          (data.reputationPoints < 100 && data.membershipLevel == 'Explorer')
+          || (data.reputationPoints >= 100 && data.reputationPoints < 300 && data.membershipLevel == 'Contributor')
+          || (data.reputationPoints >= 300 && data.reputationPoints < 700 && data.membershipLevel == 'Curator')
+          || (data.reputationPoints >= 700 && data.reputationPoints < 1500 && data.membershipLevel == 'Expert')
+          || (data.reputationPoints >= 1500 && data.membershipLevel == 'Legend')
+        ))
         && (!('achievementsJson' in data) || (data.achievementsJson is string && data.achievementsJson.size() <= 4000))
         && (!('publicCollectionsJson' in data) || (data.publicCollectionsJson is string && data.publicCollectionsJson.size() <= 20000))
         && (!('publicReviewsJson' in data) || (data.publicReviewsJson is string && data.publicReviewsJson.size() <= 24000))

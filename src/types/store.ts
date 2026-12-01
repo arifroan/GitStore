@@ -470,7 +470,7 @@ export interface PublicCuratorProfileData {
   isVerified?: boolean;
   verificationLabel?: string;
   membershipLevel: MembershipLevel;
-  reputationPoints: number;
+  reputationPoints?: number;
   savedReposCount?: number;
   collectionsCount?: number;
   reviewsCount?: number;

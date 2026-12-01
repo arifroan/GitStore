@@ -273,7 +273,7 @@ export function projectPublicProfile(params: {
     verificationLabel:
       profile.isVerified && profile.verificationLabel ? profile.verificationLabel : undefined,
     membershipLevel: reputation.level,
-    reputationPoints: reputation.totalPoints,
+    reputationPoints: privacy.showStatistics ? reputation.totalPoints : undefined,
     savedReposCount: privacy.showStatistics && privacy.showSavedApps ? library.length : undefined,
     collectionsCount:
       privacy.showStatistics && privacy.showCollections ? publicCollections.length : undefined,

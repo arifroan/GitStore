@@ -1,11 +1,14 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 
 export type ThemeMode = 'light' | 'dark';
+export type ThemePreference = 'light' | 'dark' | 'system';
 
 interface ThemeContextValue {
   theme: ThemeMode;
+  preference: ThemePreference;
   isDark: boolean;
   setTheme: (next: ThemeMode) => void;
+  setPreference: (next: ThemePreference) => void;
   toggleTheme: () => void;
 }
 
@@ -13,30 +16,41 @@ const THEME_STORAGE_KEY = 'gitistore_theme';
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
-function getInitialTheme(): ThemeMode {
+function getSystemTheme(): ThemeMode {
   if (typeof window === 'undefined') return 'light';
+  return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
+    ? 'dark'
+    : 'light';
+}
+
+function getInitialPreference(): ThemePreference {
+  if (typeof window === 'undefined') return 'system';
   try {
     const stored = localStorage.getItem(THEME_STORAGE_KEY);
-    if (stored === 'dark' || stored === 'light') {
+    if (stored === 'dark' || stored === 'light' || stored === 'system') {
       return stored;
     }
   } catch {
     // Ignore storage access errors
   }
-  if (document.documentElement.classList.contains('dark')) {
-    return 'dark';
-  }
-  if (
-    window.matchMedia &&
-    window.matchMedia('(prefers-color-scheme: dark)').matches
-  ) {
-    return 'dark';
-  }
-  return 'light';
+  return 'system';
 }
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
-  const [theme, setThemeState] = useState<ThemeMode>(getInitialTheme);
+  const [preference, setPreferenceState] = useState<ThemePreference>(getInitialPreference);
+  const [systemTheme, setSystemTheme] = useState<ThemeMode>(getSystemTheme);
+
+  const theme: ThemeMode = preference === 'system' ? systemTheme : preference;
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (e: MediaQueryListEvent) => {
+      setSystemTheme(e.matches ? 'dark' : 'light');
+    };
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -47,32 +61,45 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     }
     root.style.colorScheme = theme;
     try {
-      localStorage.setItem(THEME_STORAGE_KEY, theme);
+      if (preference === 'system') {
+        localStorage.removeItem(THEME_STORAGE_KEY);
+      } else {
+        localStorage.setItem(THEME_STORAGE_KEY, preference);
+      }
     } catch {
       // Ignore storage write errors
     }
-  }, [theme]);
+  }, [theme, preference]);
 
   useEffect(() => {
     const handleStorage = (event: StorageEvent) => {
       if (event.key !== THEME_STORAGE_KEY) return;
       if (event.newValue === 'dark' || event.newValue === 'light') {
-        setThemeState(event.newValue);
+        setPreferenceState(event.newValue);
+      } else {
+        setPreferenceState('system');
       }
     };
     window.addEventListener('storage', handleStorage);
     return () => window.removeEventListener('storage', handleStorage);
   }, []);
 
-  const setTheme = (next: ThemeMode) => setThemeState(next);
-  const toggleTheme = () => setThemeState((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  const setPreference = (next: ThemePreference) => setPreferenceState(next);
+  const setTheme = (next: ThemeMode) => setPreferenceState(next);
+  const toggleTheme = () =>
+    setPreferenceState((prev) => {
+      const resolved = prev === 'system' ? systemTheme : prev;
+      return resolved === 'dark' ? 'light' : 'dark';
+    });
 
   return (
     <ThemeContext.Provider
       value={{
         theme,
+        preference,
         isDark: theme === 'dark',
         setTheme,
+        setPreference,
         toggleTheme,
       }}
     >

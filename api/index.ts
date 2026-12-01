@@ -4537,6 +4537,64 @@ apiRouter.post('/reputation/evaluate', (req: Request, res: Response) => {
   });
 });
 
+// Rate-limited contact form endpoint (validates all fields strictly server-side)
+const contactRateLimit = new Map<string, { count: number; resetAt: number }>();
+
+apiRouter.post('/contact', (req: Request, res: Response) => {
+  const clientIp = String(req.headers['x-forwarded-for'] ?? req.socket?.remoteAddress ?? 'unknown')
+    .split(',')[0]
+    .trim();
+  const now = Date.now();
+  const bucket = contactRateLimit.get(clientIp);
+  if (bucket && now < bucket.resetAt && bucket.count >= 5) {
+    res.status(429).json({
+      error: 'Too many inquiries submitted recently. Please wait a few minutes before trying again.',
+    });
+    return;
+  }
+  if (!bucket || now >= bucket.resetAt) {
+    contactRateLimit.set(clientIp, { count: 1, resetAt: now + 10 * 60 * 1000 });
+  } else {
+    bucket.count += 1;
+  }
+  if (contactRateLimit.size > 500) {
+    const oldest = contactRateLimit.keys().next().value;
+    if (oldest) contactRateLimit.delete(oldest);
+  }
+
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  const name = typeof body.name === 'string' ? body.name.trim() : '';
+  const email = typeof body.email === 'string' ? body.email.trim() : '';
+  const topic = typeof body.topic === 'string' ? body.topic.trim() : 'general';
+  const message = typeof body.message === 'string' ? body.message.trim() : '';
+
+  const allowedTopics = new Set(['general', 'submission', 'bug', 'security', 'privacy']);
+  if (name.length < 2 || name.length > 80) {
+    res.status(400).json({ error: 'Please provide your name (2 to 80 characters).' });
+    return;
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 160) {
+    res.status(400).json({ error: 'Please provide a valid email address.' });
+    return;
+  }
+  if (!allowedTopics.has(topic)) {
+    res.status(400).json({ error: 'Invalid inquiry topic selected.' });
+    return;
+  }
+  if (message.length < 15 || message.length > 2000) {
+    res.status(400).json({ error: 'Message must be between 15 and 2,000 characters.' });
+    return;
+  }
+
+  const referenceId = `GH-${Date.now().toString(36).toUpperCase().slice(-6)}`;
+  console.log('[contact] inquiry received', { referenceId, topic, nameLength: name.length });
+  res.status(200).json({
+    ok: true,
+    referenceId,
+    receivedAt: new Date().toISOString(),
+  });
+});
+
 const app = express();
 app.disable('x-powered-by');
 app.use(express.json({ limit: '300kb' }));

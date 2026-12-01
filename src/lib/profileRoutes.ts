@@ -1,33 +1,61 @@
 export type AppRouteView =
   | { kind: 'store' }
+  | { kind: 'apps' }
+  | { kind: 'categories' }
+  | { kind: 'category-detail'; slug: string }
+  | { kind: 'collections' }
+  | { kind: 'collection-detail'; slug: string }
+  | { kind: 'reviews' }
+  | { kind: 'review-detail'; id: string }
   | { kind: 'trending' }
-  | { kind: 'catalog' }
   | { kind: 'alternatives' }
   | { kind: 'rankings' }
   | { kind: 'repo'; owner: string; repo: string }
-  | { kind: 'library' }
-  | { kind: 'profile' }
+  | { kind: 'app-slug'; slug: string }
+  | { kind: 'members' }
+  | { kind: 'public-profile'; username: string }
+  | { kind: 'about' }
+  | { kind: 'contact' }
+  | { kind: 'help' }
+  | { kind: 'privacy' }
+  | { kind: 'terms' }
+  | { kind: 'login'; redirectTo?: string }
+  | { kind: 'register'; redirectTo?: string }
+  | { kind: 'forgot-password' }
+  | { kind: 'reset-password'; oobCode?: string }
+  | { kind: 'dashboard' }
+  | { kind: 'settings' }
   | { kind: 'settings-profile' }
   | { kind: 'settings-privacy' }
-  | { kind: 'members' }
-  | { kind: 'public-profile'; username: string };
+  | { kind: 'settings-appearance' }
+  | { kind: 'settings-security' }
+  | { kind: 'my-apps' }
+  | { kind: 'my-collections' }
+  | { kind: 'my-reviews' }
+  | { kind: 'my-achievements' }
+  | { kind: 'not-found'; path: string };
 
 export const RESERVED_USERNAMES = new Set<string>([
+  'about',
   'admin',
   'administrator',
   'alternatives',
   'api',
   'app',
+  'apps',
   'auth',
   'billing',
   'catalog',
+  'categories',
   'collections',
   'community',
+  'contact',
   'dashboard',
   'discover',
   'docs',
   'edit',
   'explore',
+  'forgot-password',
   'gitihub',
   'gitistore',
   'gitshelf',
@@ -41,6 +69,10 @@ export const RESERVED_USERNAMES = new Set<string>([
   'members',
   'mod',
   'moderator',
+  'my-achievements',
+  'my-apps',
+  'my-collections',
+  'my-reviews',
   'new',
   'notifications',
   'null',
@@ -49,8 +81,10 @@ export const RESERVED_USERNAMES = new Set<string>([
   'profile',
   'profiles',
   'rankings',
+  'register',
   'repo',
   'repos',
+  'reset-password',
   'reviews',
   'root',
   'search',
@@ -75,6 +109,7 @@ export const RESERVED_USERNAMES = new Set<string>([
 
 export const USERNAME_REGEX = /^[a-z0-9](?:[a-z0-9-]{1,30}[a-z0-9])?$/;
 const REPO_SEGMENT_REGEX = /^[A-Za-z0-9_.-]{1,100}$/;
+const SLUG_SEGMENT_REGEX = /^[A-Za-z0-9_.-]{1,120}$/;
 
 export function validateUsername(raw: string): {
   valid: boolean;
@@ -116,15 +151,105 @@ export function validateUsername(raw: string): {
   return { valid: true, normalized, error: null };
 }
 
-export function parseAppRoute(pathname: string, search: string): AppRouteView {
-  const cleanPath = (pathname || '/').replace(/\/+$/, '') || '/';
+/**
+ * Validates that a post-login redirect target is strictly a safe relative in-app path.
+ */
+export function getSafeRedirectTarget(raw: string | null | undefined): string | undefined {
+  if (!raw || typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.includes('\\')) {
+    return undefined;
+  }
+  // Never redirect back into an auth screen
+  if (
+    trimmed.startsWith('/login') ||
+    trimmed.startsWith('/register') ||
+    trimmed.startsWith('/forgot-password') ||
+    trimmed.startsWith('/reset-password')
+  ) {
+    return '/dashboard';
+  }
+  return trimmed.slice(0, 200);
+}
 
-  // Clean multi-page path routes take precedence
+export function buildLoginRedirectPath(returnTo: string): string {
+  const safe = getSafeRedirectTarget(returnTo);
+  if (!safe || safe === '/dashboard') return '/login';
+  return `/login?redirect=${encodeURIComponent(safe)}`;
+}
+
+export function isProtectedRoute(route: AppRouteView): boolean {
+  switch (route.kind) {
+    case 'dashboard':
+    case 'settings':
+    case 'settings-profile':
+    case 'settings-privacy':
+    case 'settings-appearance':
+    case 'settings-security':
+    case 'my-reviews':
+    case 'my-achievements':
+      return true;
+    default:
+      return false;
+  }
+}
+
+export function isNoIndexRoute(route: AppRouteView): boolean {
+  switch (route.kind) {
+    case 'login':
+    case 'register':
+    case 'forgot-password':
+    case 'reset-password':
+    case 'dashboard':
+    case 'settings':
+    case 'settings-profile':
+    case 'settings-privacy':
+    case 'settings-appearance':
+    case 'settings-security':
+    case 'my-apps':
+    case 'my-collections':
+    case 'my-reviews':
+    case 'my-achievements':
+    case 'not-found':
+      return true;
+    default:
+      return false;
+  }
+}
+
+export function parseAppRoute(pathname: string, search = ''): AppRouteView {
+  const cleanPath = (pathname || '/').replace(/\/+$/, '') || '/';
+  let params: URLSearchParams;
+  try {
+    params = new URLSearchParams(search);
+  } catch {
+    params = new URLSearchParams();
+  }
+
+  // Homepage (preserving backward compatibility with ?curator=<slug>)
+  if (cleanPath === '/') {
+    const curator = params.get('curator')?.trim().toLowerCase();
+    if (curator && USERNAME_REGEX.test(curator)) {
+      return { kind: 'public-profile', username: curator };
+    }
+    return { kind: 'store' };
+  }
+
+  // Public directory & discovery routes
+  if (cleanPath === '/apps' || cleanPath === '/catalog' || cleanPath === '/explore') {
+    return { kind: 'apps' };
+  }
+  if (cleanPath === '/categories') {
+    return { kind: 'categories' };
+  }
+  if (cleanPath === '/collections') {
+    return { kind: 'collections' };
+  }
+  if (cleanPath === '/reviews') {
+    return { kind: 'reviews' };
+  }
   if (cleanPath === '/trending') {
     return { kind: 'trending' };
-  }
-  if (cleanPath === '/catalog' || cleanPath === '/explore') {
-    return { kind: 'catalog' };
   }
   if (cleanPath === '/alternatives') {
     return { kind: 'alternatives' };
@@ -132,23 +257,65 @@ export function parseAppRoute(pathname: string, search: string): AppRouteView {
   if (cleanPath === '/rankings' || cleanPath === '/top-100') {
     return { kind: 'rankings' };
   }
+  if (cleanPath === '/members') {
+    return { kind: 'members' };
+  }
+
+  // Informational & legal routes
+  if (cleanPath === '/about') return { kind: 'about' };
+  if (cleanPath === '/contact') return { kind: 'contact' };
+  if (cleanPath === '/help') return { kind: 'help' };
+  if (cleanPath === '/privacy') return { kind: 'privacy' };
+  if (cleanPath === '/terms') return { kind: 'terms' };
+
+  // Auth routes
+  if (cleanPath === '/login' || cleanPath === '/signin') {
+    return { kind: 'login', redirectTo: getSafeRedirectTarget(params.get('redirect')) };
+  }
+  if (cleanPath === '/register' || cleanPath === '/signup') {
+    return { kind: 'register', redirectTo: getSafeRedirectTarget(params.get('redirect')) };
+  }
+  if (cleanPath === '/forgot-password') {
+    return { kind: 'forgot-password' };
+  }
+  if (cleanPath === '/reset-password') {
+    return { kind: 'reset-password', oobCode: params.get('oobCode')?.trim() || undefined };
+  }
+
+  // Account & Dashboard routes
+  if (cleanPath === '/dashboard' || cleanPath === '/profile') {
+    return { kind: 'dashboard' };
+  }
+  if (cleanPath === '/settings') {
+    return { kind: 'settings' };
+  }
   if (cleanPath === '/settings/profile') {
     return { kind: 'settings-profile' };
   }
   if (cleanPath === '/settings/privacy') {
     return { kind: 'settings-privacy' };
   }
-  if (cleanPath === '/members') {
-    return { kind: 'members' };
+  if (cleanPath === '/settings/appearance') {
+    return { kind: 'settings-appearance' };
   }
-  if (cleanPath === '/profile') {
-    return { kind: 'profile' };
+  if (cleanPath === '/settings/security') {
+    return { kind: 'settings-security' };
   }
-  if (cleanPath === '/library') {
-    return { kind: 'library' };
+  if (cleanPath === '/my-apps' || cleanPath === '/library') {
+    return { kind: 'my-apps' };
+  }
+  if (cleanPath === '/my-collections') {
+    return { kind: 'my-collections' };
+  }
+  if (cleanPath === '/my-reviews') {
+    return { kind: 'my-reviews' };
+  }
+  if (cleanPath === '/my-achievements') {
+    return { kind: 'my-achievements' };
   }
 
-  const repoMatch = cleanPath.match(/^\/repo\/([^/]+)\/([^/]+)$/);
+  // Parameterized routes: /repo/:owner/:repo and /apps/:owner/:repo
+  const repoMatch = cleanPath.match(/^\/(?:repo|apps)\/([^/]+)\/([^/]+)$/);
   if (repoMatch) {
     try {
       const owner = decodeURIComponent(repoMatch[1]).trim();
@@ -157,10 +324,63 @@ export function parseAppRoute(pathname: string, search: string): AppRouteView {
         return { kind: 'repo', owner, repo };
       }
     } catch {
-      // ignore malformed URI components
+      // fall through to 404
     }
   }
 
+  // Single-segment /apps/:slug (curated slug or owner--repo)
+  const appSlugMatch = cleanPath.match(/^\/apps\/([^/]+)$/);
+  if (appSlugMatch) {
+    try {
+      const slug = decodeURIComponent(appSlugMatch[1]).trim();
+      if (SLUG_SEGMENT_REGEX.test(slug)) {
+        return { kind: 'app-slug', slug };
+      }
+    } catch {
+      // fall through to 404
+    }
+  }
+
+  // /categories/:slug
+  const catMatch = cleanPath.match(/^\/categories\/([^/]+)$/);
+  if (catMatch) {
+    try {
+      const slug = decodeURIComponent(catMatch[1]).trim().toLowerCase();
+      if (SLUG_SEGMENT_REGEX.test(slug)) {
+        return { kind: 'category-detail', slug };
+      }
+    } catch {
+      // fall through to 404
+    }
+  }
+
+  // /collections/:slug
+  const colMatch = cleanPath.match(/^\/collections\/([^/]+)$/);
+  if (colMatch) {
+    try {
+      const slug = decodeURIComponent(colMatch[1]).trim();
+      if (SLUG_SEGMENT_REGEX.test(slug)) {
+        return { kind: 'collection-detail', slug };
+      }
+    } catch {
+      // fall through to 404
+    }
+  }
+
+  // /reviews/:id
+  const revMatch = cleanPath.match(/^\/reviews\/([^/]+)$/);
+  if (revMatch) {
+    try {
+      const id = decodeURIComponent(revMatch[1]).trim();
+      if (id.length >= 2 && id.length <= 200) {
+        return { kind: 'review-detail', id };
+      }
+    } catch {
+      // fall through to 404
+    }
+  }
+
+  // /u/:username
   const publicMatch = cleanPath.match(/^\/u\/([a-zA-Z0-9-]+)$/);
   if (publicMatch) {
     const check = validateUsername(publicMatch[1]);
@@ -169,22 +389,11 @@ export function parseAppRoute(pathname: string, search: string): AppRouteView {
     }
   }
 
-  // Backward compatibility with ?curator=<slug>
-  try {
-    const params = new URLSearchParams(search);
-    const curator = params.get('curator')?.trim().toLowerCase();
-    if (curator && USERNAME_REGEX.test(curator)) {
-      return { kind: 'public-profile', username: curator };
-    }
-  } catch {
-    // ignore malformed query strings
-  }
-
-  return { kind: 'store' };
+  return { kind: 'not-found', path: cleanPath };
 }
 
 export function buildRepoPath(owner: string, repo: string): string {
-  return `/repo/${encodeURIComponent(owner.trim())}/${encodeURIComponent(repo.trim())}`;
+  return `/apps/${encodeURIComponent(owner.trim())}/${encodeURIComponent(repo.trim())}`;
 }
 
 export function buildPublicProfilePath(username: string): string {
@@ -198,12 +407,16 @@ export function buildPublicProfileAbsoluteUrl(username: string): string {
   return `${window.location.origin}${path}`;
 }
 
-export function pushAppPath(path: string): void {
+export function pushAppPath(path: string, replace = false): void {
   if (typeof window === 'undefined') return;
   try {
     const current = `${window.location.pathname}${window.location.search}`;
     if (current !== path) {
-      window.history.pushState({}, '', path);
+      if (replace) {
+        window.history.replaceState({}, '', path);
+      } else {
+        window.history.pushState({}, '', path);
+      }
     }
   } catch {
     // ignore history restrictions in sandboxed frames
@@ -211,32 +424,78 @@ export function pushAppPath(path: string): void {
 }
 
 export function getRouteDocumentTitle(route: AppRouteView): string {
-  const suffix = 'GitiStore/GitiHub';
+  const suffix = 'GitiHub';
   switch (route.kind) {
+    case 'apps':
+      return `Software Directory & Search · ${suffix}`;
+    case 'categories':
+      return `Software Categories · ${suffix}`;
+    case 'category-detail':
+      return `${route.slug.replace(/-/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())} Software · ${suffix}`;
+    case 'collections':
+      return `Curated Software Collections · ${suffix}`;
+    case 'collection-detail':
+      return `Collection · ${suffix}`;
+    case 'reviews':
+      return `Community Software Reviews · ${suffix}`;
+    case 'review-detail':
+      return `Community Review · ${suffix}`;
     case 'trending':
       return `Trending Repositories · ${suffix}`;
-    case 'catalog':
-      return `Explore & Categories · ${suffix}`;
     case 'alternatives':
       return `Open-Source Alternatives · ${suffix}`;
     case 'rankings':
       return `Top 100 GitHub Rankings · ${suffix}`;
     case 'repo':
       return `${route.owner}/${route.repo} · ${suffix}`;
-    case 'library':
-      return `Library Workspace · ${suffix}`;
+    case 'app-slug':
+      return `${route.slug} · ${suffix}`;
     case 'members':
-      return `Members Directory · ${suffix}`;
-    case 'profile':
-      return `Account Dashboard · ${suffix}`;
-    case 'settings-profile':
-      return `Profile Editor · ${suffix}`;
-    case 'settings-privacy':
-      return `Privacy Centre · ${suffix}`;
+      return `Community Members Directory · ${suffix}`;
     case 'public-profile':
       return `@${route.username} · ${suffix}`;
+    case 'about':
+      return `About GitiHub · Open-Source Software Platform`;
+    case 'contact':
+      return `Contact GitiHub · Support & Feedback`;
+    case 'help':
+      return `Help Centre & FAQ · ${suffix}`;
+    case 'privacy':
+      return `Privacy Policy · ${suffix}`;
+    case 'terms':
+      return `Terms of Service · ${suffix}`;
+    case 'login':
+      return `Sign In · ${suffix}`;
+    case 'register':
+      return `Create Account · ${suffix}`;
+    case 'forgot-password':
+      return `Account Recovery · ${suffix}`;
+    case 'reset-password':
+      return `Reset Password · ${suffix}`;
+    case 'dashboard':
+      return `Account Dashboard · ${suffix}`;
+    case 'settings':
+      return `Account Settings · ${suffix}`;
+    case 'settings-profile':
+      return `Edit Profile · ${suffix}`;
+    case 'settings-privacy':
+      return `Privacy Controls · ${suffix}`;
+    case 'settings-appearance':
+      return `Appearance Settings · ${suffix}`;
+    case 'settings-security':
+      return `Account Security · ${suffix}`;
+    case 'my-apps':
+      return `My Saved Apps · ${suffix}`;
+    case 'my-collections':
+      return `My Collections · ${suffix}`;
+    case 'my-reviews':
+      return `My Reviews · ${suffix}`;
+    case 'my-achievements':
+      return `Achievements & Reputation · ${suffix}`;
+    case 'not-found':
+      return `Page Not Found · ${suffix}`;
     default:
-      return `${suffix} — GitHub App Store`;
+      return `GitiHub — Open-Source Software & GitHub App Store`;
   }
 }
 
@@ -268,7 +527,6 @@ export function validateProfileImageValue(
   const trimmed = value.trim();
   if (!trimmed) return { valid: true, error: null };
 
-  // Allow curated CSS/preset identifiers for covers
   if (kind === 'cover' && trimmed.startsWith('preset:')) {
     const ok = /^preset:[a-z0-9-]{2,32}$/.test(trimmed);
     return ok ? { valid: true, error: null } : { valid: false, error: 'Invalid cover preset.' };
