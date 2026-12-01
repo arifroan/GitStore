@@ -1,4 +1,4 @@
-import 'dotenv/config';
+import dotenv from 'dotenv';
 import express from 'express';
 import type { Request, Response } from 'express';
 import fs from 'node:fs';
@@ -8,6 +8,12 @@ import { apiRouter } from './api/index.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+const envLocalPath = path.resolve(__dirname, '.env.local');
+if (fs.existsSync(envLocalPath)) {
+  dotenv.config({ path: envLocalPath });
+}
+dotenv.config();
 
 function readCliArg(flag: string): string | undefined {
   const args = process.argv.slice(2);

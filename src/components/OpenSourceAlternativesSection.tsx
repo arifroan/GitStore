@@ -229,7 +229,7 @@ export default function OpenSourceAlternativesSection({
       aria-labelledby="oss-alternatives-heading"
       className="border-b border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#0E121B]"
     >
-      <div className="max-w-[1280px] mx-auto px-6 py-14">
+      <div className="max-w-[1280px] mx-auto px-4 sm:px-6 py-10 sm:py-14">
         {/* Section Header */}
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-5 pb-6 border-b border-slate-200 dark:border-slate-800">
           <div>

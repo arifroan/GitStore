@@ -14,7 +14,6 @@ import {
   getDocs,
   getDocFromServer,
   getFirestore,
-  initializeFirestore,
   limit,
   onSnapshot,
   query,
@@ -24,7 +23,6 @@ import {
   updateDoc,
   where,
   writeBatch,
-  type Firestore,
   type Unsubscribe,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -77,30 +75,7 @@ import { validateProfileImageValue, validateUsername } from './profileRoutes';
 const app: FirebaseApp =
   getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 
-function createFirestoreInstance(
-  firebaseApp: FirebaseApp,
-  databaseId: string
-): Firestore {
-  try {
-    return initializeFirestore(
-      firebaseApp,
-      {
-        experimentalForceLongPolling: true,
-        experimentalLongPollingOptions: {
-          timeoutSeconds: 20,
-        },
-      },
-      databaseId
-    );
-  } catch {
-    return getFirestore(firebaseApp, databaseId);
-  }
-}
-
-export const db = createFirestoreInstance(
-  app,
-  firebaseConfig.firestoreDatabaseId
-);
+export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 
 export const githubProvider = new GithubAuthProvider();

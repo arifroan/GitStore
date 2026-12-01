@@ -938,10 +938,10 @@ export default function RepoDetailView({
   return (
     <div
       key={`${owner}/${repo}`}
-      className="repo-detail-container max-w-[1280px] mx-auto px-6 py-8"
+      className="repo-detail-container max-w-[1280px] mx-auto px-4 sm:px-6 py-6 sm:py-8"
     >
       {/* Sticky Repository Header (keeps name, stars, and quick actions visible on scroll) */}
-      <header className="repo-detail-header sticky top-16 z-30 -mx-6 -mt-8 px-6 py-3 bg-[#F8F9FB]/92 dark:bg-[#0B0E14]/92 backdrop-blur-md border-b border-slate-200/90 dark:border-slate-800/90 transition-colors">
+      <header className="repo-detail-header sticky top-16 z-30 -mx-4 sm:-mx-6 -mt-6 sm:-mt-8 px-4 sm:px-6 py-3 bg-[#F8F9FB]/92 dark:bg-[#0B0E14]/92 backdrop-blur-md border-b border-slate-200/90 dark:border-slate-800/90 transition-colors">
         <div className="flex items-center justify-between gap-3 min-w-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <button

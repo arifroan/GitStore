@@ -55,7 +55,7 @@ export default function TopicHubsStrip({
       aria-label="Curated tech stack and topic hubs"
       className="border-b border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#0E121B]"
     >
-      <div className="max-w-[1280px] mx-auto px-6 py-10">
+      <div className="max-w-[1280px] mx-auto px-4 sm:px-6 py-8 sm:py-10">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
           <div>
             <h2 className="font-display text-lg sm:text-xl font-bold tracking-tight text-[#111318] dark:text-slate-100">

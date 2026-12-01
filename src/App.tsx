@@ -1,10 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowRight,
   ArrowUpRight,
   Compass,
   Download,
+  Flame,
+  LayoutGrid,
   Replace,
   SlidersHorizontal,
+  Trophy,
 } from 'lucide-react';
 import {
   CURATED_APPS,
@@ -46,6 +50,8 @@ import type {
   UserNotification,
 } from './types/store';
 import Header from './components/Header';
+import Footer from './components/Footer';
+import PageHeader from './components/PageHeader';
 import AppCard from './components/AppCard';
 import RepoDetailView from './components/RepoDetailView';
 import LibraryDrawer from './components/LibraryDrawer';
@@ -87,8 +93,12 @@ import {
 } from './lib/libraryShare';
 import {
   buildPublicProfilePath,
+  buildRepoPath,
+  getRouteDocumentTitle,
+  isPlainLeftClick,
   parseAppRoute,
   pushAppPath,
+  type AppRouteView,
 } from './lib/profileRoutes';
 import { evaluateReputation } from './lib/reputation';
 import {
@@ -291,12 +301,23 @@ function loadRepoVisits(): Record<string, RepoVisitRecord> {
 }
 
 export default function App() {
-  // Navigation & Selected Repo State
+  // Navigation & Selected Repo State (hydrated from /repo/:owner/:repo on direct load)
   const [selectedRepo, setSelectedRepo] = useState<{
     owner: string;
     repo: string;
     initialApp?: StoreApp | null;
-  } | null>(null);
+  } | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const parsed = parseAppRoute(window.location.pathname, window.location.search);
+    if (parsed.kind !== 'repo') return null;
+    const matched =
+      CURATED_APPS.find(
+        (a) =>
+          a.owner.toLowerCase() === parsed.owner.toLowerCase() &&
+          a.repo.toLowerCase() === parsed.repo.toLowerCase()
+      ) ?? null;
+    return { owner: parsed.owner, repo: parsed.repo, initialApp: matched };
+  });
 
   // Storefront Curated Catalog Filter & Pagination State
   const [catalogState, setCatalogState] = useState<CuratedCatalogState>(
@@ -359,15 +380,32 @@ export default function App() {
   const [openRepoModalOpen, setOpenRepoModalOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [activeWorkspaceView, setActiveWorkspaceView] = useState<
-    'store' | 'library' | 'profile' | 'settings-profile' | 'settings-privacy' | 'members'
+    | 'store'
+    | 'trending'
+    | 'catalog'
+    | 'alternatives'
+    | 'rankings'
+    | 'library'
+    | 'profile'
+    | 'settings-profile'
+    | 'settings-privacy'
+    | 'members'
   >(() => {
     if (typeof window === 'undefined') return 'store';
     const parsed = parseAppRoute(window.location.pathname, window.location.search);
-    if (parsed.kind === 'library') return 'library';
-    if (parsed.kind === 'profile') return 'profile';
-    if (parsed.kind === 'settings-profile') return 'settings-profile';
-    if (parsed.kind === 'settings-privacy') return 'settings-privacy';
-    if (parsed.kind === 'members') return 'members';
+    if (
+      parsed.kind === 'trending' ||
+      parsed.kind === 'catalog' ||
+      parsed.kind === 'alternatives' ||
+      parsed.kind === 'rankings' ||
+      parsed.kind === 'library' ||
+      parsed.kind === 'profile' ||
+      parsed.kind === 'settings-profile' ||
+      parsed.kind === 'settings-privacy' ||
+      parsed.kind === 'members'
+    ) {
+      return parsed.kind;
+    }
     return 'store';
   });
   const [profileInitialTab, setProfileInitialTab] = useState<ProfileTabId>('profile');
@@ -428,22 +466,57 @@ export default function App() {
       setActiveShareRoute(parseShareRouteFromSearch(window.location.search));
       setActiveRepoShareRoute(parseRepoShareRouteFromSearch(window.location.search));
       const parsed = parseAppRoute(window.location.pathname, window.location.search);
+      if (parsed.kind === 'repo') {
+        const matched =
+          CURATED_APPS.find(
+            (a) =>
+              a.owner.toLowerCase() === parsed.owner.toLowerCase() &&
+              a.repo.toLowerCase() === parsed.repo.toLowerCase()
+          ) ?? null;
+        setSelectedRepo({ owner: parsed.owner, repo: parsed.repo, initialApp: matched });
+        setActiveCuratorSlug(null);
+        return;
+      }
+      setSelectedRepo(null);
       if (parsed.kind === 'public-profile') {
         setActiveCuratorSlug(parsed.username);
         setActiveWorkspaceView('store');
       } else {
         setActiveCuratorSlug(null);
-        if (parsed.kind === 'library') setActiveWorkspaceView('library');
-        else if (parsed.kind === 'profile') setActiveWorkspaceView('profile');
-        else if (parsed.kind === 'settings-profile') setActiveWorkspaceView('settings-profile');
-        else if (parsed.kind === 'settings-privacy') setActiveWorkspaceView('settings-privacy');
-        else if (parsed.kind === 'members') setActiveWorkspaceView('members');
-        else setActiveWorkspaceView('store');
+        if (
+          parsed.kind === 'trending' ||
+          parsed.kind === 'catalog' ||
+          parsed.kind === 'alternatives' ||
+          parsed.kind === 'rankings' ||
+          parsed.kind === 'library' ||
+          parsed.kind === 'profile' ||
+          parsed.kind === 'settings-profile' ||
+          parsed.kind === 'settings-privacy' ||
+          parsed.kind === 'members'
+        ) {
+          setActiveWorkspaceView(parsed.kind);
+        } else {
+          setActiveWorkspaceView('store');
+        }
       }
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
+
+  // Keep browser document.title synchronized with the active page
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    let route: AppRouteView;
+    if (selectedRepo) {
+      route = { kind: 'repo', owner: selectedRepo.owner, repo: selectedRepo.repo };
+    } else if (activeCuratorSlug) {
+      route = { kind: 'public-profile', username: activeCuratorSlug };
+    } else {
+      route = { kind: activeWorkspaceView };
+    }
+    document.title = getRouteDocumentTitle(route);
+  }, [selectedRepo, activeCuratorSlug, activeWorkspaceView]);
 
   useEffect(() => {
     if (!activeRepoShareRoute) {
@@ -2302,7 +2375,11 @@ export default function App() {
       ) ??
       null;
     recordRepoVisit(`${owner}/${repo}`);
+    setActiveShareRoute(null);
+    setActiveRepoShareRoute(null);
+    setActiveCuratorSlug(null);
     setSelectedRepo({ owner, repo, initialApp: matched });
+    pushAppPath(buildRepoPath(owner, repo));
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -2386,13 +2463,16 @@ export default function App() {
     setSearchInput(rawQuery);
     setActiveHub(null);
     void runGitHubSearch(rawQuery, searchSort, 1, true, searchFilters, null);
-    const catalogEl = document.getElementById('catalog');
-    if (
-      catalogEl &&
-      (trimmed || hasFilters) &&
-      !parseRepoInput(rawQuery)
-    ) {
-      catalogEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if ((trimmed || hasFilters) && !parseRepoInput(rawQuery)) {
+      if (activeWorkspaceView !== 'catalog') {
+        setSelectedRepo(null);
+        setActiveShareRoute(null);
+        setActiveRepoShareRoute(null);
+        setActiveCuratorSlug(null);
+        setActiveWorkspaceView('catalog');
+        pushAppPath('/catalog');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
     }
   };
 
@@ -2408,9 +2488,14 @@ export default function App() {
     setSearchFilters(nextFilters);
     if (queryToUse.trim() || hasFilters) {
       void runGitHubSearch(queryToUse, searchSort, 1, false, nextFilters, activeHub);
-      const catalogEl = document.getElementById('catalog');
-      if (catalogEl && !searchModeActive) {
-        catalogEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      if (activeWorkspaceView !== 'catalog') {
+        setSelectedRepo(null);
+        setActiveShareRoute(null);
+        setActiveRepoShareRoute(null);
+        setActiveCuratorSlug(null);
+        setActiveWorkspaceView('catalog');
+        pushAppPath('/catalog');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
       }
     } else if (searchModeActive) {
       clearSearch();
@@ -2450,9 +2535,13 @@ export default function App() {
     setActiveHub(hub);
     setSearchSort('stars');
     void runGitHubSearch(hub.query, 'stars', 1, false, nextFilters, hub);
-    setTimeout(() => {
-      document.getElementById('catalog')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }, 50);
+    setSelectedRepo(null);
+    setActiveShareRoute(null);
+    setActiveRepoShareRoute(null);
+    setActiveCuratorSlug(null);
+    setActiveWorkspaceView('catalog');
+    pushAppPath('/catalog');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleSelectSuggestedRepo = (
@@ -2779,43 +2868,37 @@ export default function App() {
     [collections, library, canSyncCloud, user]
   );
 
-  const handleJumpToSection = (sectionId: string) => {
-    const needsStoreReturn = Boolean(
-      selectedRepo ||
-        activeShareRoute ||
-        activeRepoShareRoute ||
-        activeCuratorSlug ||
-        activeWorkspaceView !== 'store'
-    );
-    const needsSearchClear =
-      (sectionId === 'trending' ||
-        sectionId === 'hubs' ||
-        sectionId === 'alternatives' ||
-        sectionId === 'discover') &&
-      searchModeActive;
-
-    if (needsStoreReturn) {
+  const navigateToPath = useCallback(
+    (path: string) => {
+      const parsed = parseAppRoute(path, '');
+      setLibraryOpen(false);
       setSelectedRepo(null);
       setActiveShareRoute(null);
       setActiveRepoShareRoute(null);
-      setActiveCuratorSlug(null);
       setSharedRepoFinding(null);
       setSharedRepoError(null);
-      setActiveWorkspaceView('store');
       clearShareUrlParams();
-    }
-    if (needsSearchClear) {
-      clearSearch();
-    }
 
-    if (needsStoreReturn || needsSearchClear) {
-      setTimeout(() => {
-        document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth' });
-      }, 60);
-    } else {
-      document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth' });
-    }
-  };
+      if (parsed.kind === 'public-profile') {
+        setActiveCuratorSlug(parsed.username);
+        setActiveWorkspaceView('store');
+      } else if (parsed.kind === 'repo') {
+        setActiveCuratorSlug(null);
+        openRepository(parsed.owner, parsed.repo);
+        return;
+      } else {
+        setActiveCuratorSlug(null);
+        if (parsed.kind === 'profile') {
+          setProfileInitialTab('profile');
+        }
+        setActiveWorkspaceView(parsed.kind);
+      }
+
+      pushAppPath(path);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    []
+  );
 
   // Spotlight app for Hero right column
   const spotlightApp = CURATED_APPS[0];
@@ -2833,7 +2916,7 @@ export default function App() {
       onToggleCompare={handleToggleCompare}
       onOpenInCompare={handleOpenInCompare}
     >
-    <div className="min-h-screen flex flex-col bg-[#F8F9FB] dark:bg-[#0B0E14] text-[#111318] dark:text-slate-100 transition-colors">
+    <div className="min-h-screen flex flex-col overflow-x-clip bg-[#F8F9FB] dark:bg-[#0B0E14] text-[#111318] dark:text-slate-100 transition-colors">
       <Header
         libraryCount={library.length}
         isSignedIn={Boolean(user)}
@@ -2844,27 +2927,15 @@ export default function App() {
               ? 'public-profile'
               : activeWorkspaceView
         }
-        onGoHome={() => {
-          setSelectedRepo(null);
-          setActiveShareRoute(null);
-          setActiveRepoShareRoute(null);
-          setActiveCuratorSlug(null);
-          setSharedRepoFinding(null);
-          setSharedRepoError(null);
-          setActiveWorkspaceView('store');
-          clearShareUrlParams();
-          pushAppPath('/');
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-        }}
-        onJumpToSection={handleJumpToSection}
+        onNavigate={navigateToPath}
         onOpenRepoModal={handleOpenRepoModal}
-        onOpenProfile={() => handleOpenProfileWorkspace('profile')}
-        onOpenLibrary={() => setLibraryOpen(true)}
+        onOpenCompare={() => setCompareModalOpen(true)}
+        onOpenLibraryDrawer={() => setLibraryOpen(true)}
       />
 
       <OfflineStatusBar
         isOffline={isOffline}
-        onOpenLibrary={() => setLibraryOpen(true)}
+        onOpenLibrary={() => navigateToPath('/library')}
       />
 
       <main className="flex-1">
@@ -2910,6 +2981,23 @@ export default function App() {
               setSharedRepoFinding(null);
               setSharedRepoError(null);
               clearShareUrlParams();
+              const returnPath =
+                activeWorkspaceView === 'trending'
+                  ? '/trending'
+                  : activeWorkspaceView === 'catalog'
+                    ? '/catalog'
+                    : activeWorkspaceView === 'alternatives'
+                      ? '/alternatives'
+                      : activeWorkspaceView === 'rankings'
+                        ? '/rankings'
+                        : activeWorkspaceView === 'library'
+                          ? '/library'
+                          : activeWorkspaceView === 'members'
+                            ? '/members'
+                            : activeWorkspaceView === 'profile'
+                              ? '/profile'
+                              : '/';
+              pushAppPath(returnPath);
             }}
             onSelectRepo={(nextOwner, nextRepo, nextInitialApp) => {
               setSharedRepoFinding(null);
@@ -3100,26 +3188,425 @@ export default function App() {
             onDisableAutoImportStars={handleDisableAutoImportStars}
             onSyncGitHubStars={handleSyncGitHubStars}
           />
+        ) : activeWorkspaceView === 'trending' ? (
+          <>
+            <PageHeader
+              sectionLabel="Trending"
+              title="Trending on GitHub"
+              description="Live daily, weekly, and monthly breakout repositories across every major programming language."
+              onGoHome={() => navigateToPath('/')}
+              actions={
+                <>
+                  <a
+                    href="/rankings"
+                    onClick={(e) => {
+                      if (!isPlainLeftClick(e)) return;
+                      e.preventDefault();
+                      navigateToPath('/rankings');
+                    }}
+                    className="px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700 transition-colors whitespace-nowrap"
+                  >
+                    Top 100 Rankings
+                  </a>
+                  <a
+                    href="/catalog"
+                    onClick={(e) => {
+                      if (!isPlainLeftClick(e)) return;
+                      e.preventDefault();
+                      navigateToPath('/catalog');
+                    }}
+                    className="px-3.5 py-2 text-xs font-medium rounded-lg bg-[#111318] hover:bg-[#1D4ED8] dark:bg-slate-100 dark:text-[#0B0E14] dark:hover:bg-[#3B82F6] dark:hover:text-white text-white transition-colors whitespace-nowrap"
+                  >
+                    Explore Catalog
+                  </a>
+                </>
+              }
+            />
+            <TrendingReposSection
+              savedSet={savedSet}
+              comparedSet={comparedSet}
+              onSelectRepo={(selected) =>
+                openRepository(selected.owner, selected.repo, selected)
+              }
+              onToggleSave={handleToggleSave}
+              onToggleCompare={handleToggleCompare}
+            />
+          </>
+        ) : activeWorkspaceView === 'alternatives' ? (
+          <>
+            <PageHeader
+              sectionLabel="OSS Alternatives"
+              title="Open-Source Alternatives"
+              description="Switch from proprietary SaaS and desktop suites to vetted, self-hostable open-source replacements."
+              onGoHome={() => navigateToPath('/')}
+              actions={
+                <a
+                  href="/catalog"
+                  onClick={(e) => {
+                    if (!isPlainLeftClick(e)) return;
+                    e.preventDefault();
+                    navigateToPath('/catalog');
+                  }}
+                  className="px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700 transition-colors whitespace-nowrap"
+                >
+                  Browse Full Catalog
+                </a>
+              }
+            />
+            <OpenSourceAlternativesSection
+              apps={CURATED_APPS}
+              savedSet={savedSet}
+              savedCollectionByRepo={savedCollectionByRepo}
+              collections={collections}
+              comparedSet={comparedSet}
+              onSelectApp={(selected) =>
+                openRepository(selected.owner, selected.repo, selected)
+              }
+              onToggleSave={handleToggleSave}
+              onToggleCompare={handleToggleCompare}
+              onSaveBundleToCollection={handleSaveBundleToCollection}
+            />
+          </>
+        ) : activeWorkspaceView === 'rankings' ? (
+          <>
+            <PageHeader
+              sectionLabel="Top 100"
+              title="Top 100 GitHub Rankings"
+              description="Live leaderboards of the 100 most starred and 100 most forked public repositories across GitHub."
+              onGoHome={() => navigateToPath('/')}
+              actions={
+                <button
+                  type="button"
+                  onClick={handleOpenRepoModal}
+                  className="px-3.5 py-2 text-xs font-medium rounded-lg bg-[#111318] hover:bg-[#1D4ED8] dark:bg-slate-100 dark:text-[#0B0E14] dark:hover:bg-[#3B82F6] dark:hover:text-white text-white transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  Open Any Repo
+                </button>
+              }
+            />
+            <TopRankingsSection
+              savedSet={savedSet}
+              comparedSet={comparedSet}
+              onSelectApp={(selected) =>
+                openRepository(selected.owner, selected.repo, selected)
+              }
+              onToggleSave={handleToggleSave}
+              onToggleCompare={handleToggleCompare}
+              onOpenRepoModal={handleOpenRepoModal}
+            />
+          </>
+        ) : activeWorkspaceView === 'catalog' ? (
+          <>
+            <PageHeader
+              sectionLabel="Explore & Categories"
+              title="Explore Open-Source Software"
+              description="Search every public repository on GitHub or filter our curated catalog by category, language, license, and install method."
+              onGoHome={() => navigateToPath('/')}
+              actions={
+                <>
+                  <a
+                    href="/alternatives"
+                    onClick={(e) => {
+                      if (!isPlainLeftClick(e)) return;
+                      e.preventDefault();
+                      navigateToPath('/alternatives');
+                    }}
+                    className="px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700 transition-colors whitespace-nowrap"
+                  >
+                    OSS Alternatives
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setStackFinderOpen(true)}
+                    className="px-3.5 py-2 text-xs font-medium rounded-lg bg-[#111318] hover:bg-[#1D4ED8] dark:bg-slate-100 dark:text-[#0B0E14] dark:hover:bg-[#3B82F6] dark:hover:text-white text-white transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    Stack Finder
+                  </button>
+                </>
+              }
+            >
+              <div className="max-w-3xl">
+                <SearchAutocomplete
+                  value={searchInput}
+                  onChange={setSearchInput}
+                  onSubmitSearch={handleExecuteSearch}
+                  onSelectRepo={handleSelectSuggestedRepo}
+                  onClear={clearSearch}
+                  history={searchHistory}
+                  onRemoveHistoryItem={handleRemoveSearchHistoryItem}
+                  onClearHistory={handleClearSearchHistory}
+                  curatedApps={CURATED_APPS}
+                  repoVisits={repoVisits}
+                  latestReleases={latestReleases}
+                  onCheckRepoReleases={checkRepoReleases}
+                  isOffline={isOffline}
+                />
+              </div>
+            </PageHeader>
+
+            <TopicHubsStrip
+              activeHubId={activeHub?.id ?? null}
+              onSelectHub={handleSelectTopicHub}
+            />
+
+            <section id="catalog" className="bg-white dark:bg-[#0E121B]">
+              <div className="max-w-[1280px] mx-auto px-4 sm:px-6 py-10 sm:py-14">
+                {searchModeActive ? (
+                  <>
+                    {/* Live Search / Topic Hub Header & Controls */}
+                    <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-6 border-b border-slate-200 dark:border-slate-800">
+                      <div>
+                        <div className="text-xs font-medium text-[#1D4ED8] dark:text-[#60A5FA]">
+                          {activeHub ? 'Curated Stack Hub' : 'Live GitHub Search'}
+                        </div>
+                        <h2 className="mt-1 font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#111318] dark:text-slate-100">
+                          {activeHub
+                            ? activeHub.title
+                            : activeSearchQuery
+                              ? `Results for “${activeSearchQuery}”`
+                              : 'Filtered GitHub Repositories'}
+                        </h2>
+                        {activeHub && (
+                          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400 max-w-2xl">
+                            {activeHub.subtitle}
+                          </p>
+                        )}
+                        {!searchLoading && !searchError && (
+                          <p className="mt-1 text-xs sm:text-sm text-slate-500 dark:text-slate-400 tabular-nums">
+                            {searchTotalCount.toLocaleString('en-US')} matching repositories on GitHub
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-3">
+                        <div className="flex items-center gap-1 p-1 bg-[#ECEFF4] dark:bg-[#191F2C] rounded-lg max-w-full overflow-x-auto">
+                          {(
+                            [
+                              { id: 'stars', label: 'Most Stars' },
+                              { id: 'updated', label: 'Recently Updated' },
+                              { id: 'best-match', label: 'Best Match' },
+                            ] as const
+                          ).map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => {
+                                if (checkIsOffline()) {
+                                  notifyOfflineBlocked(
+                                    'Sorting live GitHub search results requires an internet connection.'
+                                  );
+                                  return;
+                                }
+                                setSearchSort(opt.id);
+                                void runGitHubSearch(
+                                  activeSearchQuery,
+                                  opt.id,
+                                  1,
+                                  false,
+                                  searchFilters,
+                                  activeHub
+                                );
+                              }}
+                              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                                searchSort === opt.id
+                                  ? 'bg-white dark:bg-[#242C3D] text-[#111318] dark:text-slate-100 shadow-xs'
+                                  : 'text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={clearSearch}
+                          className="px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700 transition-colors whitespace-nowrap cursor-pointer"
+                        >
+                          Back to Curated Catalog
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Persistent inline Advanced Filters tray on search results */}
+                    <AdvancedSearchFilters
+                      variant="results"
+                      filters={searchFilters}
+                      onChange={setSearchFilters}
+                      onApply={handleApplyFilters}
+                      onReset={handleResetFilters}
+                    />
+
+                    {searchLoading ? (
+                      <div className="mt-8 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                        {Array.from({ length: 6 }).map((_, idx) => (
+                          <div
+                            key={idx}
+                            className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] overflow-hidden animate-pulse"
+                          >
+                            <div className="aspect-[4/3] bg-slate-100 dark:bg-slate-800" />
+                            <div className="p-5 space-y-3">
+                              <div className="h-3 bg-slate-100 dark:bg-slate-800 rounded w-1/2" />
+                              <div className="h-5 bg-slate-100 dark:bg-slate-800 rounded w-2/3" />
+                              <div className="h-4 bg-slate-100 dark:bg-slate-800 rounded w-full" />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : searchError ? (
+                      <div className="mt-8 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] p-8 sm:p-10 text-center">
+                        <p className="font-display text-lg font-semibold text-[#111318] dark:text-slate-100">
+                          Search temporarily unavailable
+                        </p>
+                        <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400 max-w-md mx-auto">
+                          {searchError}
+                        </p>
+                        <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
+                          <button
+                            type="button"
+                            onClick={() => runGitHubSearch(activeSearchQuery, searchSort, searchPage)}
+                            className="px-4 py-2 text-xs font-medium rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] dark:bg-[#2563EB] dark:hover:bg-[#3B82F6] text-white transition-colors cursor-pointer"
+                          >
+                            Retry Search
+                          </button>
+                          <button
+                            type="button"
+                            onClick={clearSearch}
+                            className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-600 transition-colors cursor-pointer"
+                          >
+                            Browse Curated Apps
+                          </button>
+                        </div>
+                      </div>
+                    ) : searchResults.length === 0 ? (
+                      <div className="mt-8 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] p-8 sm:p-10 text-center">
+                        <p className="font-display text-lg font-semibold text-[#111318] dark:text-slate-100">
+                          No repositories found
+                        </p>
+                        <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
+                          Try a broader keyword or open a repository directly by its owner/repo slug.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={clearSearch}
+                          className="mt-5 px-4 py-2 text-xs font-medium rounded-lg bg-[#111318] hover:bg-[#1D4ED8] dark:bg-slate-100 dark:text-[#0B0E14] dark:hover:bg-[#3B82F6] dark:hover:text-white text-white transition-colors cursor-pointer"
+                        >
+                          Reset Search
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="mt-8 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                          {searchResults.map((app) => (
+                            <AppCard
+                              key={app.id}
+                              app={app}
+                              isSaved={savedSet.has(app.id)}
+                              isCompared={comparedSet.has(app.id)}
+                              showLicenseChip
+                              activeLicenseFilter={searchFilters.license}
+                              onFilterByLicense={(licenseKey) => {
+                                const nextLicense =
+                                  searchFilters.license.toLowerCase() === licenseKey.toLowerCase()
+                                    ? ''
+                                    : licenseKey;
+                                handleApplyFilters({
+                                  ...searchFilters,
+                                  license: nextLicense,
+                                });
+                              }}
+                              onSelect={(selected) =>
+                                openRepository(selected.owner, selected.repo, selected)
+                              }
+                              onToggleSave={handleToggleSave}
+                              onToggleCompare={handleToggleCompare}
+                            />
+                          ))}
+                        </div>
+
+                        {/* Clean Pagination */}
+                        <div className="mt-10 flex items-center justify-center gap-3">
+                          <button
+                            type="button"
+                            disabled={searchPage <= 1 || searchLoading}
+                            onClick={() =>
+                              void runGitHubSearch(
+                                activeSearchQuery,
+                                searchSort,
+                                searchPage - 1,
+                                false,
+                                searchFilters,
+                                activeHub
+                              )
+                            }
+                            className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                          >
+                            Previous Page
+                          </button>
+                          <span className="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                            Page {searchPage}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={searchResults.length < 12 || searchLoading}
+                            onClick={() =>
+                              void runGitHubSearch(
+                                activeSearchQuery,
+                                searchSort,
+                                searchPage + 1,
+                                false,
+                                searchFilters,
+                                activeHub
+                              )
+                            }
+                            className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                          >
+                            Next Page
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </>
+                ) : (
+                  <CuratedCatalogSection
+                    apps={CURATED_APPS}
+                    state={catalogState}
+                    onChangeState={setCatalogState}
+                    savedSet={savedSet}
+                    comparedSet={comparedSet}
+                    compareCount={compareList.length}
+                    onSelectApp={(selected) =>
+                      openRepository(selected.owner, selected.repo, selected)
+                    }
+                    onToggleSave={handleToggleSave}
+                    onToggleCompare={handleToggleCompare}
+                    onOpenCompare={() => setCompareModalOpen(true)}
+                    onSearchLiveGitHub={handleExecuteSearch}
+                  />
+                )}
+              </div>
+            </section>
+          </>
         ) : (
           <>
-            {/* Section 1: Storefront Hero (Balanced 2-column split, items-stretch) */}
+            {/* Home Page Section 1: Storefront Hero (Balanced 2-column split, items-stretch) */}
             <section className="border-b border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#0E121B]">
-              <div className="max-w-[1280px] mx-auto px-6 py-12 lg:py-16">
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-stretch">
+              <div className="max-w-[1280px] mx-auto px-4 sm:px-6 py-10 sm:py-12 lg:py-16">
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-stretch">
                   {/* Left: Editorial Headline + Live GitHub Search & Repo URL Bar */}
                   <div className="lg:col-span-7 flex flex-col justify-between py-1">
                     <div>
                       <p className="text-xs font-medium text-[#1D4ED8] dark:text-[#60A5FA] tracking-wide">
                         Open-Source Software Directory
                       </p>
-                      <h1 className="mt-3 font-display text-[clamp(2.25rem,4vw,3.5rem)] font-bold leading-[1.08] tracking-tight text-[#111318] dark:text-slate-100 text-balance max-w-2xl">
+                      <h1 className="mt-3 font-display text-[clamp(2rem,4vw,3.5rem)] font-bold leading-[1.08] tracking-tight text-[#111318] dark:text-slate-100 text-balance max-w-2xl">
                         Open-source software, ready to install.
                       </h1>
-                      <p className="mt-4 text-base text-slate-600 dark:text-slate-400 leading-relaxed max-w-xl">
+                      <p className="mt-4 text-sm sm:text-base text-slate-600 dark:text-slate-400 leading-relaxed max-w-xl">
                         Search every public repository on GitHub, inspect AI briefs, documentation, and source trees, and organize installs across custom collections.
                       </p>
 
-                      {/* Unified Live Search with History & Google/YouTube-style Word Suggestions */}
+                      {/* Unified Live Search with History & Word Suggestions */}
                       <SearchAutocomplete
                         value={searchInput}
                         onChange={setSearchInput}
@@ -3138,28 +3625,15 @@ export default function App() {
 
                       {/* Quick-search links + Advanced Filters drawer toggle */}
                       <div className="mt-3.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-xs text-slate-500 dark:text-slate-400">
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
                           <span>Popular:</span>
                           {['markdown editor', 'local llm', 'terminal emulator', 'video editor'].map(
                             (term, idx) => (
-                              <span key={term} className="inline-flex items-center gap-3">
+                              <span key={term} className="inline-flex items-center gap-2.5">
                                 {idx > 0 && <span aria-hidden="true">·</span>}
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    if (checkIsOffline()) {
-                                      notifyOfflineBlocked(
-                                        'Live GitHub search is unavailable while offline. Reconnect to search repositories.'
-                                      );
-                                      return;
-                                    }
-                                    setSearchInput(term);
-                                    setActiveHub(null);
-                                    void runGitHubSearch(term, 'stars', 1, true, searchFilters, null);
-                                    document
-                                      .getElementById('catalog')
-                                      ?.scrollIntoView({ behavior: 'smooth' });
-                                  }}
+                                  onClick={() => handleExecuteSearch(term)}
                                   className="text-slate-700 dark:text-slate-300 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] hover:underline underline-offset-2 transition-colors cursor-pointer"
                                 >
                                   {term}
@@ -3170,14 +3644,18 @@ export default function App() {
                         </div>
 
                         <div className="flex flex-wrap items-center gap-4">
-                          <button
-                            type="button"
-                            onClick={() => handleJumpToSection('alternatives')}
-                            className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-300 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] hover:underline underline-offset-2 transition-colors cursor-pointer whitespace-nowrap"
+                          <a
+                            href="/alternatives"
+                            onClick={(e) => {
+                              if (!isPlainLeftClick(e)) return;
+                              e.preventDefault();
+                              navigateToPath('/alternatives');
+                            }}
+                            className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-300 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] hover:underline underline-offset-2 transition-colors whitespace-nowrap"
                           >
                             <Replace className="w-3.5 h-3.5" />
                             <span>OSS Alternatives</span>
-                          </button>
+                          </a>
 
                           <button
                             type="button"
@@ -3221,7 +3699,7 @@ export default function App() {
                     </div>
 
                     {/* Clean quantitative proof strip below copy */}
-                    <div className="mt-10 pt-6 border-t border-slate-100 dark:border-slate-800/80 grid grid-cols-3 gap-6 max-w-lg">
+                    <div className="mt-8 sm:mt-10 pt-6 border-t border-slate-100 dark:border-slate-800/80 grid grid-cols-1 sm:grid-cols-3 gap-4 sm:gap-6 max-w-lg">
                       <div>
                         <div className="font-mono text-lg font-semibold text-[#111318] dark:text-slate-100 tabular-nums">
                           {CURATED_APPS.length}+
@@ -3234,20 +3712,24 @@ export default function App() {
                         <div className="font-mono text-lg font-semibold text-[#111318] dark:text-slate-100 tabular-nums">
                           Direct
                         </div>
-                        <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">ZIP, TAR & OS installers</div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                          ZIP, TAR & OS installers
+                        </div>
                       </div>
                       <div>
                         <div className="font-mono text-lg font-semibold text-[#111318] dark:text-slate-100 tabular-nums">
                           Live API
                         </div>
-                        <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Health grades & release radar</div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                          Health grades & release radar
+                        </div>
                       </div>
                     </div>
                   </div>
 
                   {/* Right: Featured Release Spotlight Card */}
                   <div className="lg:col-span-5 flex">
-                    <div className="relative w-full min-h-[320px] lg:h-full rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-[#ECEFF4] dark:bg-[#191F2C] group">
+                    <div className="relative w-full min-h-[280px] sm:min-h-[320px] lg:h-full rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-[#ECEFF4] dark:bg-[#191F2C] group">
                       <img
                         src={HERO_SHOWCASE_IMAGE}
                         alt="Featured open-source workstation showcase"
@@ -3258,21 +3740,21 @@ export default function App() {
                         className="absolute inset-0 bg-gradient-to-t from-[#0D1017]/90 via-[#0D1017]/35 to-transparent"
                         aria-hidden="true"
                       />
-                      <div className="absolute inset-x-0 bottom-0 p-6 text-white">
-                        <div className="flex items-center gap-2 text-xs text-white/80 font-mono tabular-nums">
+                      <div className="absolute inset-x-0 bottom-0 p-5 sm:p-6 text-white">
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-white/80 font-mono tabular-nums">
                           <span>Editor’s Spotlight</span>
                           <span aria-hidden="true">·</span>
                           <span>{spotlightApp.language}</span>
                           <span aria-hidden="true">·</span>
                           <span>{formatCompactNumber(spotlightApp.stars)} stars</span>
                         </div>
-                        <h2 className="mt-1.5 font-display text-2xl font-bold tracking-tight">
+                        <h2 className="mt-1.5 font-display text-xl sm:text-2xl font-bold tracking-tight">
                           {spotlightApp.name}
                         </h2>
-                        <p className="mt-1 text-sm text-white/85 leading-relaxed line-clamp-2">
+                        <p className="mt-1 text-xs sm:text-sm text-white/85 leading-relaxed line-clamp-2">
                           {spotlightApp.tagline}
                         </p>
-                        <div className="mt-4 flex items-center gap-3">
+                        <div className="mt-4 flex flex-wrap items-center gap-2.5 sm:gap-3">
                           <button
                             type="button"
                             onClick={() =>
@@ -3311,389 +3793,135 @@ export default function App() {
               </div>
             </section>
 
-            {/* Section 2: Curated Tech Stack & Topic Hubs */}
-            {!searchModeActive && (
-              <TopicHubsStrip
-                activeHubId={activeHub?.id ?? null}
-                onSelectHub={handleSelectTopicHub}
-              />
-            )}
+            {/* Home Page Section 2: Curated Tech Stack & Topic Hubs */}
+            <TopicHubsStrip
+              activeHubId={activeHub?.id ?? null}
+              onSelectHub={handleSelectTopicHub}
+            />
 
-            {/* Section 3: Daily / Weekly / Monthly Trending Repositories on GitHub */}
-            {!searchModeActive && (
-              <TrendingReposSection
-                savedSet={savedSet}
-                comparedSet={comparedSet}
-                onSelectRepo={(selected) =>
-                  openRepository(selected.owner, selected.repo, selected)
-                }
-                onToggleSave={handleToggleSave}
-                onToggleCompare={handleToggleCompare}
-              />
-            )}
-
-            {/* Section 3.5: Dedicated Open-Source Alternatives Directory */}
-            {!searchModeActive && (
-              <OpenSourceAlternativesSection
-                apps={CURATED_APPS}
-                savedSet={savedSet}
-                savedCollectionByRepo={savedCollectionByRepo}
-                collections={collections}
-                comparedSet={comparedSet}
-                onSelectApp={(selected) =>
-                  openRepository(selected.owner, selected.repo, selected)
-                }
-                onToggleSave={handleToggleSave}
-                onToggleCompare={handleToggleCompare}
-                onSaveBundleToCollection={handleSaveBundleToCollection}
-              />
-            )}
-
-            {/* Section 3.75: Curated Discovery Hub (Starter Stacks, Live Release Radar, Spotlights) */}
-            {!searchModeActive && (
-              <DiscoveryHubSection
-                apps={CURATED_APPS}
-                savedSet={savedSet}
-                onSelectApp={(selected) =>
-                  openRepository(selected.owner, selected.repo, selected)
-                }
-                onToggleSave={handleToggleSave}
-                onSaveBundleToCollection={handleSaveBundleToCollection}
-                onOpenStackFinder={() => setStackFinderOpen(true)}
-              />
-            )}
-
-            {/* Section 4: Curated Collection OR Live GitHub Search / Topic Hub Results */}
-            <section
-              id="catalog"
-              className="bg-white dark:bg-[#0E121B]"
-            >
-              <div className="max-w-[1280px] mx-auto px-6 py-14">
-              {searchModeActive ? (
-                <>
-                  {/* Live Search / Topic Hub Header & Controls */}
-                  <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-6 border-b border-slate-200 dark:border-slate-800">
-                    <div>
-                      <div className="text-xs font-medium text-[#1D4ED8] dark:text-[#60A5FA]">
-                        {activeHub ? 'Curated Stack Hub' : 'Live GitHub Search'}
-                      </div>
-                      <h2 className="mt-1 font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#111318] dark:text-slate-100">
-                        {activeHub
-                          ? activeHub.title
-                          : activeSearchQuery
-                            ? `Results for “${activeSearchQuery}”`
-                            : 'Filtered GitHub Repositories'}
-                      </h2>
-                      {activeHub && (
-                        <p className="mt-1 text-sm text-slate-600 dark:text-slate-400 max-w-2xl">
-                          {activeHub.subtitle}
-                        </p>
-                      )}
-                      {!searchLoading && !searchError && (
-                        <p className="mt-1 text-xs sm:text-sm text-slate-500 dark:text-slate-400 tabular-nums">
-                          {searchTotalCount.toLocaleString('en-US')} matching repositories on GitHub
-                        </p>
-                      )}
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-3">
-                      <div className="flex items-center gap-1 p-1 bg-[#ECEFF4] dark:bg-[#191F2C] rounded-lg">
-                        {(
-                          [
-                            { id: 'stars', label: 'Most Stars' },
-                            { id: 'updated', label: 'Recently Updated' },
-                            { id: 'best-match', label: 'Best Match' },
-                          ] as const
-                        ).map((opt) => (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            onClick={() => {
-                              if (checkIsOffline()) {
-                                notifyOfflineBlocked(
-                                  'Sorting live GitHub search results requires an internet connection.'
-                                );
-                                return;
-                              }
-                              setSearchSort(opt.id);
-                              void runGitHubSearch(
-                                activeSearchQuery,
-                                opt.id,
-                                1,
-                                false,
-                                searchFilters,
-                                activeHub
-                              );
-                            }}
-                            className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                              searchSort === opt.id
-                                ? 'bg-white dark:bg-[#242C3D] text-[#111318] dark:text-slate-100 shadow-xs'
-                                : 'text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100'
-                            }`}
-                          >
-                            {opt.label}
-                          </button>
-                        ))}
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={clearSearch}
-                        className="px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700 transition-colors whitespace-nowrap cursor-pointer"
-                      >
-                        Back to Storefront
-                      </button>
-                    </div>
+            {/* Home Page Section 3: Dedicated Destination Pages Directory */}
+            <section className="border-b border-slate-200/80 dark:border-slate-800/80 bg-[#F8F9FB] dark:bg-[#0B0E14]">
+              <div className="max-w-[1280px] mx-auto px-4 sm:px-6 py-12 sm:py-14">
+                <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+                  <div>
+                    <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#111318] dark:text-slate-100">
+                      Explore Storefront Sections
+                    </h2>
+                    <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                      Jump directly into dedicated pages for live trends, curated categories, open-source replacements, and global leaderboards.
+                    </p>
                   </div>
+                </div>
 
-                  {/* Persistent inline Advanced Filters tray on search results */}
-                  <AdvancedSearchFilters
-                    variant="results"
-                    filters={searchFilters}
-                    onChange={setSearchFilters}
-                    onApply={handleApplyFilters}
-                    onReset={handleResetFilters}
-                  />
-
-                  {searchLoading ? (
-                    <div className="mt-8 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                      {Array.from({ length: 6 }).map((_, idx) => (
-                        <div
-                          key={idx}
-                          className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] overflow-hidden animate-pulse"
-                        >
-                          <div className="aspect-[4/3] bg-slate-100 dark:bg-slate-800" />
-                          <div className="p-5 space-y-3">
-                            <div className="h-3 bg-slate-100 dark:bg-slate-800 rounded w-1/2" />
-                            <div className="h-5 bg-slate-100 dark:bg-slate-800 rounded w-2/3" />
-                            <div className="h-4 bg-slate-100 dark:bg-slate-800 rounded w-full" />
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  ) : searchError ? (
-                    <div className="mt-8 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] p-10 text-center">
-                      <p className="font-display text-lg font-semibold text-[#111318] dark:text-slate-100">
-                        Search temporarily unavailable
-                      </p>
-                      <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400 max-w-md mx-auto">
-                        {searchError}
-                      </p>
-                      <div className="mt-5 flex items-center justify-center gap-3">
-                        <button
-                          type="button"
-                          onClick={() => runGitHubSearch(activeSearchQuery, searchSort, searchPage)}
-                          className="px-4 py-2 text-xs font-medium rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] dark:bg-[#2563EB] dark:hover:bg-[#3B82F6] text-white transition-colors cursor-pointer"
-                        >
-                          Retry Search
-                        </button>
-                        <button
-                          type="button"
-                          onClick={clearSearch}
-                          className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-600 transition-colors cursor-pointer"
-                        >
-                          Browse Curated Apps
-                        </button>
-                      </div>
-                    </div>
-                  ) : searchResults.length === 0 ? (
-                    <div className="mt-8 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] p-10 text-center">
-                      <p className="font-display text-lg font-semibold text-[#111318] dark:text-slate-100">
-                        No repositories found
-                      </p>
-                      <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
-                        Try a broader keyword or open a repository directly by its owner/repo slug.
-                      </p>
-                      <button
-                        type="button"
-                        onClick={clearSearch}
-                        className="mt-5 px-4 py-2 text-xs font-medium rounded-lg bg-[#111318] hover:bg-[#1D4ED8] dark:bg-slate-100 dark:text-[#0B0E14] dark:hover:bg-[#3B82F6] dark:hover:text-white text-white transition-colors cursor-pointer"
+                <div className="mt-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  {[
+                    {
+                      path: '/trending',
+                      title: 'Trending Now',
+                      meta: 'Daily · Weekly · Monthly',
+                      description: 'Track fast-rising repositories gaining stars across GitHub right now.',
+                      icon: Flame,
+                    },
+                    {
+                      path: '/catalog',
+                      title: 'Explore & Categories',
+                      meta: `${CURATED_APPS.length}+ curated apps`,
+                      description: 'Browse verified apps by category, language, license, or run live GitHub search.',
+                      icon: LayoutGrid,
+                    },
+                    {
+                      path: '/alternatives',
+                      title: 'OSS Alternatives',
+                      meta: 'Self-hostable & open',
+                      description: 'Compare open-source replacements for popular commercial software suites.',
+                      icon: Replace,
+                    },
+                    {
+                      path: '/rankings',
+                      title: 'Top 100 Rankings',
+                      meta: 'Most starred & forked',
+                      description: 'Explore the top 100 repositories on GitHub with live filterable leaderboards.',
+                      icon: Trophy,
+                    },
+                  ].map((card) => {
+                    const Icon = card.icon;
+                    return (
+                      <a
+                        key={card.path}
+                        href={card.path}
+                        onClick={(e) => {
+                          if (!isPlainLeftClick(e)) return;
+                          e.preventDefault();
+                          navigateToPath(card.path);
+                        }}
+                        className="group rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] hover:border-slate-300 dark:hover:border-slate-700 p-5 flex flex-col justify-between transition-colors"
                       >
-                        Reset Search
-                      </button>
-                    </div>
-                  ) : (
-                    <>
-                      <div className="mt-8 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                        {searchResults.map((app) => (
-                          <AppCard
-                            key={app.id}
-                            app={app}
-                            isSaved={savedSet.has(app.id)}
-                            isCompared={comparedSet.has(app.id)}
-                            showLicenseChip
-                            activeLicenseFilter={searchFilters.license}
-                            onFilterByLicense={(licenseKey) => {
-                              const nextLicense =
-                                searchFilters.license.toLowerCase() === licenseKey.toLowerCase()
-                                  ? ''
-                                  : licenseKey;
-                              handleApplyFilters({
-                                ...searchFilters,
-                                license: nextLicense,
-                              });
-                            }}
-                            onSelect={(selected) =>
-                              openRepository(selected.owner, selected.repo, selected)
-                            }
-                            onToggleSave={handleToggleSave}
-                            onToggleCompare={handleToggleCompare}
+                        <div>
+                          <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 font-mono">
+                            <span>{card.meta}</span>
+                            <Icon
+                              className="w-4 h-4 text-slate-400 group-hover:text-[#1D4ED8] dark:group-hover:text-[#60A5FA] transition-colors shrink-0"
+                              aria-hidden="true"
+                            />
+                          </div>
+                          <h3 className="mt-2.5 font-display text-base font-semibold text-[#111318] dark:text-slate-100 group-hover:text-[#1D4ED8] dark:group-hover:text-[#60A5FA] transition-colors">
+                            {card.title}
+                          </h3>
+                          <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                            {card.description}
+                          </p>
+                        </div>
+                        <span className="mt-4 inline-flex items-center gap-1 text-xs font-medium text-[#1D4ED8] dark:text-[#60A5FA]">
+                          <span>Open page</span>
+                          <ArrowRight
+                            className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5"
+                            aria-hidden="true"
                           />
-                        ))}
-                      </div>
-
-                      {/* Clean Pagination */}
-                      <div className="mt-10 flex items-center justify-center gap-3">
-                        <button
-                          type="button"
-                          disabled={searchPage <= 1 || searchLoading}
-                          onClick={() =>
-                            void runGitHubSearch(
-                              activeSearchQuery,
-                              searchSort,
-                              searchPage - 1,
-                              false,
-                              searchFilters,
-                              activeHub
-                            )
-                          }
-                          className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                        >
-                          Previous Page
-                        </button>
-                        <span className="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                          Page {searchPage}
                         </span>
-                        <button
-                          type="button"
-                          disabled={searchResults.length < 12 || searchLoading}
-                          onClick={() =>
-                            void runGitHubSearch(
-                              activeSearchQuery,
-                              searchSort,
-                              searchPage + 1,
-                              false,
-                              searchFilters,
-                              activeHub
-                            )
-                          }
-                          className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                        >
-                          Next Page
-                        </button>
-                      </div>
-                    </>
-                  )}
-                </>
-              ) : (
-                <CuratedCatalogSection
-                  apps={CURATED_APPS}
-                  state={catalogState}
-                  onChangeState={setCatalogState}
-                  savedSet={savedSet}
-                  comparedSet={comparedSet}
-                  compareCount={compareList.length}
-                  onSelectApp={(selected) =>
-                    openRepository(selected.owner, selected.repo, selected)
-                  }
-                  onToggleSave={handleToggleSave}
-                  onToggleCompare={handleToggleCompare}
-                  onOpenCompare={() => setCompareModalOpen(true)}
-                  onSearchLiveGitHub={handleExecuteSearch}
-                />
-              )}
+                      </a>
+                    );
+                  })}
+                </div>
               </div>
             </section>
 
-            {/* Section 4: Live Top 100 Most Starred & Top 100 Most Popular Repositories */}
-            <TopRankingsSection
+            {/* Home Page Section 4: Curated Discovery Hub (Starter Stacks, Release Radar, Spotlights) */}
+            <DiscoveryHubSection
+              apps={CURATED_APPS}
               savedSet={savedSet}
-              comparedSet={comparedSet}
               onSelectApp={(selected) =>
                 openRepository(selected.owner, selected.repo, selected)
               }
               onToggleSave={handleToggleSave}
-              onToggleCompare={handleToggleCompare}
-              onOpenRepoModal={handleOpenRepoModal}
+              onSaveBundleToCollection={handleSaveBundleToCollection}
+              onOpenStackFinder={() => setStackFinderOpen(true)}
             />
           </>
         )}
       </main>
 
-      {/* Minimal Clean Footer */}
-      <footer className="border-t border-slate-200/80 dark:border-slate-800/80 bg-[#F8F9FB] dark:bg-[#0B0E14]">
-        <div className="max-w-[1280px] mx-auto px-6 py-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
-          <div>
-            <span className="font-display font-semibold text-[#111318] dark:text-slate-100">GitiStore/GitiHub</span>
-            <span className="mx-2" aria-hidden="true">·</span>
-            <span>Open-source repository storefront powered by the GitHub REST API.</span>
-          </div>
-          <div className="flex flex-wrap items-center gap-5">
-            <button
-              type="button"
-              onClick={handleOpenMemberDirectory}
-              className="hover:text-[#111318] dark:hover:text-slate-100 transition-colors cursor-pointer"
-            >
-              Members
-            </button>
-            <button
-              type="button"
-              onClick={() => handleOpenProfileWorkspace('profile')}
-              className="hover:text-[#111318] dark:hover:text-slate-100 transition-colors cursor-pointer"
-            >
-              {user
-                ? githubUsername
-                  ? `@${githubUsername}`
-                  : `Profile (${user.displayName || 'Synced'})`
-                : 'Profile & Sync'}
-            </button>
-            <button
-              type="button"
-              onClick={handleOpenPrivacyCentre}
-              className="hover:text-[#111318] dark:hover:text-slate-100 transition-colors cursor-pointer"
-            >
-              Privacy
-            </button>
-            <button
-              type="button"
-              onClick={() => setCompareModalOpen(true)}
-              className="hover:text-[#111318] dark:hover:text-slate-100 transition-colors cursor-pointer"
-            >
-              Compare Repos
-            </button>
-            <button
-              type="button"
-              onClick={handleOpenRepoModal}
-              className="hover:text-[#111318] dark:hover:text-slate-100 transition-colors cursor-pointer"
-            >
-              Open Any Repo
-            </button>
-            <button
-              type="button"
-              onClick={handleOpenLibraryWorkspace}
-              className="hover:text-[#111318] dark:hover:text-slate-100 transition-colors cursor-pointer tabular-nums"
-            >
-              Library ({library.length})
-            </button>
-            <a
-              href="https://github.com/explore"
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={(e) => {
-                if (checkIsOffline()) {
-                  e.preventDefault();
-                  notifyOfflineBlocked(
-                    'External navigation to GitHub Explore is unavailable while offline.'
-                  );
-                }
-              }}
-              className="hover:text-[#111318] dark:hover:text-slate-100 transition-colors"
-            >
-              GitHub Explore
-            </a>
-          </div>
-        </div>
-      </footer>
+      <Footer
+        libraryCount={library.length}
+        isSignedIn={Boolean(user)}
+        userDisplayLabel={
+          user
+            ? githubUsername
+              ? `@${githubUsername}`
+              : user.displayName || 'Account Dashboard'
+            : null
+        }
+        onNavigate={navigateToPath}
+        onOpenCompare={() => setCompareModalOpen(true)}
+        onOpenRepoModal={handleOpenRepoModal}
+        onExternalClick={(e, label) => {
+          if (checkIsOffline()) {
+            e.preventDefault();
+            notifyOfflineBlocked(
+              `External navigation to ${label} is unavailable while offline.`
+            );
+          }
+        }}
+      />
 
       {/* Slide-over Quick Library Drawer */}
       <LibraryDrawer

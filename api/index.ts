@@ -110,7 +110,7 @@ function setCached(
 }
 
 function createGeminiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  const apiKey = process.env.GEMINI_API_KEY?.trim() || process.env.API_KEY?.trim();
   if (!apiKey) return null;
   return new GoogleGenAI({
     apiKey,
@@ -3621,7 +3621,7 @@ interface AiBriefPayload {
 
 const REPO_SLUG_REGEX = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
 
-function cleanReadmeForPrompt(rawMarkdown: string, maxChars = 4800): string {
+function cleanReadmeForPrompt(rawMarkdown: string, maxChars = 3600): string {
   return rawMarkdown
     .replace(/<!--[\s\S]*?-->/g, ' ')
     .replace(/<img\b[^>]*>/gi, '')
@@ -3756,12 +3756,12 @@ async function generateWithResilientGemini(
 ): Promise<{ text: string; modelUsed: string }> {
   const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-  // Primary: gemini-4-hydrogen (ThinkingLevel.LOW) with an 8.5s timeout so slow upstream queues
-  // seamlessly fail over to ultra-fast gemini-3.1-flash-lite (ThinkingLevel.MINIMAL).
+  // Primary: gemini-4-hydrogen (ThinkingLevel.LOW) with a 14s window; if upstream queues
+  // stall, fail over rapidly to gemini-3.1-flash-lite (ThinkingLevel.MINIMAL), then retry.
   const attempts: Array<{ model: string; thinkingLevel: ThinkingLevel; timeoutMs: number }> = [
-    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 8500 },
+    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 14000 },
     { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 14000 },
-    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 16000 },
+    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 18000 },
   ];
 
   let lastErr: unknown = null;
@@ -3812,7 +3812,7 @@ async function generateWithResilientGemini(
       }
 
       if (i < attempts.length - 1) {
-        await sleep(350 + i * 450);
+        await sleep(500 * Math.pow(2, i));
       }
     }
   }
@@ -3847,6 +3847,14 @@ function sendGeminiErrorResponse(res: Response, err: unknown, routeTag: string):
     res.status(429).json({
       error:
         'AI summary rate limit reached right now. Please wait a moment and try again, or select a billing-enabled API key in Settings > Secrets.',
+    });
+    return;
+  }
+
+  if (status === 404 || /NOT_FOUND/i.test(rawMsg)) {
+    res.status(502).json({
+      error:
+        'The configured AI summary model is currently unavailable. Please try again shortly.',
     });
     return;
   }

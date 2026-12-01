@@ -1,5 +1,10 @@
 export type AppRouteView =
   | { kind: 'store' }
+  | { kind: 'trending' }
+  | { kind: 'catalog' }
+  | { kind: 'alternatives' }
+  | { kind: 'rankings' }
+  | { kind: 'repo'; owner: string; repo: string }
   | { kind: 'library' }
   | { kind: 'profile' }
   | { kind: 'settings-profile' }
@@ -10,6 +15,7 @@ export type AppRouteView =
 export const RESERVED_USERNAMES = new Set<string>([
   'admin',
   'administrator',
+  'alternatives',
   'api',
   'app',
   'auth',
@@ -68,6 +74,7 @@ export const RESERVED_USERNAMES = new Set<string>([
 ]);
 
 export const USERNAME_REGEX = /^[a-z0-9](?:[a-z0-9-]{1,30}[a-z0-9])?$/;
+const REPO_SEGMENT_REGEX = /^[A-Za-z0-9_.-]{1,100}$/;
 
 export function validateUsername(raw: string): {
   valid: boolean;
@@ -112,7 +119,19 @@ export function validateUsername(raw: string): {
 export function parseAppRoute(pathname: string, search: string): AppRouteView {
   const cleanPath = (pathname || '/').replace(/\/+$/, '') || '/';
 
-  // Clean path routes take precedence
+  // Clean multi-page path routes take precedence
+  if (cleanPath === '/trending') {
+    return { kind: 'trending' };
+  }
+  if (cleanPath === '/catalog' || cleanPath === '/explore') {
+    return { kind: 'catalog' };
+  }
+  if (cleanPath === '/alternatives') {
+    return { kind: 'alternatives' };
+  }
+  if (cleanPath === '/rankings' || cleanPath === '/top-100') {
+    return { kind: 'rankings' };
+  }
   if (cleanPath === '/settings/profile') {
     return { kind: 'settings-profile' };
   }
@@ -127,6 +146,19 @@ export function parseAppRoute(pathname: string, search: string): AppRouteView {
   }
   if (cleanPath === '/library') {
     return { kind: 'library' };
+  }
+
+  const repoMatch = cleanPath.match(/^\/repo\/([^/]+)\/([^/]+)$/);
+  if (repoMatch) {
+    try {
+      const owner = decodeURIComponent(repoMatch[1]).trim();
+      const repo = decodeURIComponent(repoMatch[2]).trim();
+      if (REPO_SEGMENT_REGEX.test(owner) && REPO_SEGMENT_REGEX.test(repo)) {
+        return { kind: 'repo', owner, repo };
+      }
+    } catch {
+      // ignore malformed URI components
+    }
   }
 
   const publicMatch = cleanPath.match(/^\/u\/([a-zA-Z0-9-]+)$/);
@@ -151,6 +183,10 @@ export function parseAppRoute(pathname: string, search: string): AppRouteView {
   return { kind: 'store' };
 }
 
+export function buildRepoPath(owner: string, repo: string): string {
+  return `/repo/${encodeURIComponent(owner.trim())}/${encodeURIComponent(repo.trim())}`;
+}
+
 export function buildPublicProfilePath(username: string): string {
   const clean = username.trim().toLowerCase().replace(/^@+/, '');
   return `/u/${encodeURIComponent(clean)}`;
@@ -172,6 +208,52 @@ export function pushAppPath(path: string): void {
   } catch {
     // ignore history restrictions in sandboxed frames
   }
+}
+
+export function getRouteDocumentTitle(route: AppRouteView): string {
+  const suffix = 'GitiStore/GitiHub';
+  switch (route.kind) {
+    case 'trending':
+      return `Trending Repositories · ${suffix}`;
+    case 'catalog':
+      return `Explore & Categories · ${suffix}`;
+    case 'alternatives':
+      return `Open-Source Alternatives · ${suffix}`;
+    case 'rankings':
+      return `Top 100 GitHub Rankings · ${suffix}`;
+    case 'repo':
+      return `${route.owner}/${route.repo} · ${suffix}`;
+    case 'library':
+      return `Library Workspace · ${suffix}`;
+    case 'members':
+      return `Members Directory · ${suffix}`;
+    case 'profile':
+      return `Account Dashboard · ${suffix}`;
+    case 'settings-profile':
+      return `Profile Editor · ${suffix}`;
+    case 'settings-privacy':
+      return `Privacy Centre · ${suffix}`;
+    case 'public-profile':
+      return `@${route.username} · ${suffix}`;
+    default:
+      return `${suffix} — GitHub App Store`;
+  }
+}
+
+export function isPlainLeftClick(event: {
+  button: number;
+  metaKey: boolean;
+  ctrlKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+}): boolean {
+  return (
+    event.button === 0 &&
+    !event.metaKey &&
+    !event.ctrlKey &&
+    !event.shiftKey &&
+    !event.altKey
+  );
 }
 
 export const AVATAR_MAX_BYTES = 72 * 1024; // 72 KB compressed data URL

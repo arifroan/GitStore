@@ -168,7 +168,7 @@ export default function TrendingReposSection({
       id="trending"
       className="border-b border-slate-200/80 dark:border-slate-800/80 bg-[#F8F9FB] dark:bg-[#0B0E14]"
     >
-      <div className="max-w-[1280px] mx-auto px-6 py-14">
+      <div className="max-w-[1280px] mx-auto px-4 sm:px-6 py-10 sm:py-14">
         {/* Heading + Timeframe Switcher + Language Filter */}
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
           <div>

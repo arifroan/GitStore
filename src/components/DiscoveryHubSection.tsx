@@ -199,7 +199,7 @@ export default function DiscoveryHubSection({
       aria-labelledby="discover-heading"
       className="border-b border-slate-200/80 dark:border-slate-800/80 bg-[#F8F9FB] dark:bg-[#0B0E14]"
     >
-      <div className="max-w-[1280px] mx-auto px-6 py-14">
+      <div className="max-w-[1280px] mx-auto px-4 sm:px-6 py-10 sm:py-14">
         {/* Section Header + Stack Finder Launcher */}
         <div className="flex flex-col md:flex-row md:items-end justify-between gap-5 pb-6 border-b border-slate-200 dark:border-slate-800">
           <div>
