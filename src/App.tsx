@@ -394,6 +394,7 @@ export default function App() {
   const [activeSearchQuery, setActiveSearchQuery] = useState('');
   const [searchFilters, setSearchFilters] = useState<SearchFilterOptions>(EMPTY_SEARCH_FILTERS);
   const [heroFiltersOpen, setHeroFiltersOpen] = useState(false);
+  const [appsHubsOpen, setAppsHubsOpen] = useState(false);
   const [activeHub, setActiveHub] = useState<TopicHub | null>(null);
   const [searchModeActive, setSearchModeActive] = useState(false);
   const [searchSort, setSearchSort] = useState<'stars' | 'updated' | 'best-match'>('stars');
@@ -2433,6 +2434,9 @@ export default function App() {
       ) ??
       null;
     recordRepoVisit(`${owner}/${repo}`);
+    setAppsHubsOpen(false);
+    setHeroFiltersOpen(false);
+    setStackFinderOpen(false);
     setActiveShareRoute(null);
     setActiveRepoShareRoute(null);
     setSelectedRepo({ owner, repo, initialApp: matched });
@@ -2520,6 +2524,7 @@ export default function App() {
     }
     setSearchInput(rawQuery);
     setActiveHub(null);
+    setAppsHubsOpen(false);
     void runGitHubSearch(rawQuery, searchSort, 1, true, searchFilters, null);
     if ((trimmed || hasFilters) && !parseRepoInput(rawQuery)) {
       if (activeRoute.kind !== 'apps') {
@@ -2528,8 +2533,8 @@ export default function App() {
         setActiveRepoShareRoute(null);
         setActiveRoute({ kind: 'apps' });
         pushAppPath('/apps');
-        window.scrollTo({ top: 0, behavior: 'smooth' });
       }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   };
 
@@ -2543,6 +2548,7 @@ export default function App() {
       return;
     }
     setSearchFilters(nextFilters);
+    setAppsHubsOpen(false);
     if (queryToUse.trim() || hasFilters) {
       void runGitHubSearch(queryToUse, searchSort, 1, false, nextFilters, activeHub);
       if (activeRoute.kind !== 'apps') {
@@ -2551,8 +2557,8 @@ export default function App() {
         setActiveRepoShareRoute(null);
         setActiveRoute({ kind: 'apps' });
         pushAppPath('/apps');
-        window.scrollTo({ top: 0, behavior: 'smooth' });
       }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     } else if (searchModeActive) {
       clearSearch();
     }
@@ -2589,6 +2595,7 @@ export default function App() {
     setSearchInput(hub.query);
     setSearchFilters(nextFilters);
     setActiveHub(hub);
+    setAppsHubsOpen(false);
     setSearchSort('stars');
     void runGitHubSearch(hub.query, 'stars', 1, false, nextFilters, hub);
     setSelectedRepo(null);
@@ -2919,6 +2926,7 @@ export default function App() {
       const [pathnamePart, searchPart] = rawPath.split('?');
       const parsed = parseAppRoute(pathnamePart || '/', searchPart ? `?${searchPart}` : '');
       setLibraryOpen(false);
+      setAppsHubsOpen(false);
       setActiveShareRoute(null);
       setActiveRepoShareRoute(null);
       setSharedRepoFinding(null);
@@ -2971,8 +2979,12 @@ export default function App() {
     </div>
   );
 
+  // Route guard: when inspecting a repository, explicitly hide all non-core discovery/storefront UI
+  const isInspectingRepo = selectedRepo !== null;
+  const showNonCoreDiscoveryUI = !isInspectingRepo;
+
   const headerActiveView =
-    selectedRepo || activeShareRoute || activeRepoShareRoute
+    isInspectingRepo || activeShareRoute || activeRepoShareRoute
       ? 'detail'
       : activeRoute.kind === 'repo' || activeRoute.kind === 'app-slug'
         ? 'detail'
@@ -3015,7 +3027,7 @@ export default function App() {
       />
 
       <main id="main-content" className="flex-1">
-        {selectedRepo ? (
+        {isInspectingRepo && selectedRepo ? (
           <RepoDetailView
             owner={selectedRepo.owner}
             repo={selectedRepo.repo}
@@ -3473,12 +3485,45 @@ export default function App() {
         ) : activeRoute.kind === 'apps' ? (
           <>
             <PageHeader
-              sectionLabel="Explore & Categories"
-              title="Explore Open-Source Software"
-              description="Search every public repository on GitHub or filter our curated catalog by category, language, license, and install method."
+              sectionLabel={
+                searchModeActive
+                  ? activeHub
+                    ? activeHub.title
+                    : 'Search Results'
+                  : 'Software Directory'
+              }
+              title={
+                searchModeActive
+                  ? activeHub
+                    ? activeHub.title
+                    : activeSearchQuery
+                      ? `Search: “${activeSearchQuery}”`
+                      : 'Filtered GitHub Repositories'
+                  : 'Explore Open-Source Software'
+              }
+              description={
+                searchModeActive
+                  ? activeHub
+                    ? activeHub.subtitle
+                    : 'Live results from public GitHub repositories matching your query and filters.'
+                  : 'Search every public repository on GitHub or filter our curated catalog by category, language, license, and install method.'
+              }
               onGoHome={() => navigateToPath('/')}
               actions={
                 <>
+                  <button
+                    type="button"
+                    aria-expanded={appsHubsOpen}
+                    onClick={() => setAppsHubsOpen((prev) => !prev)}
+                    className={`px-3.5 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap cursor-pointer inline-flex items-center gap-1.5 ${
+                      appsHubsOpen
+                        ? 'border-[#1D4ED8] dark:border-[#60A5FA] bg-blue-50/70 dark:bg-blue-950/35 text-[#1D4ED8] dark:text-[#60A5FA]'
+                        : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700'
+                    }`}
+                  >
+                    <Layers className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{appsHubsOpen ? 'Hide Topic Hubs' : 'Topic Hubs'}</span>
+                  </button>
                   <a
                     href="/alternatives"
                     onClick={(e) => {
@@ -3519,13 +3564,15 @@ export default function App() {
               </div>
             </PageHeader>
 
-            <TopicHubsStrip
-              activeHubId={activeHub?.id ?? null}
-              onSelectHub={handleSelectTopicHub}
-            />
+            {showNonCoreDiscoveryUI && appsHubsOpen && (
+              <TopicHubsStrip
+                activeHubId={activeHub?.id ?? null}
+                onSelectHub={handleSelectTopicHub}
+              />
+            )}
 
             <section id="catalog" className="bg-white dark:bg-[#0E121B]">
-              <div className="max-w-[1280px] mx-auto px-4 sm:px-6 py-10 sm:py-14">
+              <div className="max-w-[1280px] mx-auto px-4 sm:px-6 py-8 sm:py-10">
                 {searchModeActive ? (
                   <>
                     {/* Live Search / Topic Hub Header & Controls */}
@@ -3746,7 +3793,10 @@ export default function App() {
                   <CuratedCatalogSection
                     apps={CURATED_APPS}
                     state={catalogState}
-                    onChangeState={setCatalogState}
+                    onChangeState={(next) => {
+                      setAppsHubsOpen(false);
+                      setCatalogState(next);
+                    }}
                     savedSet={savedSet}
                     comparedSet={comparedSet}
                     compareCount={compareList.length}
@@ -3969,10 +4019,12 @@ export default function App() {
             </section>
 
             {/* Home Page Section 2: Curated Tech Stack & Topic Hubs */}
-            <TopicHubsStrip
-              activeHubId={activeHub?.id ?? null}
-              onSelectHub={handleSelectTopicHub}
-            />
+            {showNonCoreDiscoveryUI && (
+              <TopicHubsStrip
+                activeHubId={activeHub?.id ?? null}
+                onSelectHub={handleSelectTopicHub}
+              />
+            )}
 
             {/* Home Page Section 3: Browse Software Categories */}
             <section className="border-b border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#0E121B]">
@@ -4139,19 +4191,21 @@ export default function App() {
             </section>
 
             {/* Home Page Section 5: Curated Discovery Hub (Starter Stacks, Release Radar, Spotlights) */}
-            <DiscoveryHubSection
-              apps={CURATED_APPS}
-              savedSet={savedSet}
-              onSelectApp={(selected) =>
-                openRepository(selected.owner, selected.repo, selected)
-              }
-              onToggleSave={handleToggleSave}
-              onSaveBundleToCollection={handleSaveBundleToCollection}
-              onOpenStackFinder={() => setStackFinderOpen(true)}
-            />
+            {showNonCoreDiscoveryUI && (
+              <DiscoveryHubSection
+                apps={CURATED_APPS}
+                savedSet={savedSet}
+                onSelectApp={(selected) =>
+                  openRepository(selected.owner, selected.repo, selected)
+                }
+                onToggleSave={handleToggleSave}
+                onSaveBundleToCollection={handleSaveBundleToCollection}
+                onOpenStackFinder={() => setStackFinderOpen(true)}
+              />
+            )}
 
             {/* Home Page Section 6: Featured Community Curators (real public Firestore profiles only) */}
-            {featuredCurators.length > 0 && (
+            {showNonCoreDiscoveryUI && featuredCurators.length > 0 && (
               <section className="border-t border-slate-200/80 dark:border-slate-800/80 bg-[#F8F9FB] dark:bg-[#0B0E14]">
                 <div className="max-w-[1280px] 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 py-12 sm:py-14">
                   <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
@@ -4271,8 +4325,8 @@ export default function App() {
         onClose={() => setAuthModalOpen(false)}
       />
 
-      {/* Floating Comparison Selection Tray */}
-      {!compareModalOpen && (
+      {/* Floating Comparison Selection Tray (hidden while inspecting a repository) */}
+      {showNonCoreDiscoveryUI && !compareModalOpen && (
         <CompareBar
           repos={compareList}
           onRemove={handleRemoveCompareSlot}
@@ -4293,20 +4347,22 @@ export default function App() {
         onInspect={(owner, repo, initialApp) => openRepository(owner, repo, initialApp)}
       />
 
-      {/* Interactive 4-Step Stack Finder Wizard */}
-      <StackFinderModal
-        open={stackFinderOpen}
-        apps={CURATED_APPS}
-        onClose={() => setStackFinderOpen(false)}
-        onSelectApp={(selected) => openRepository(selected.owner, selected.repo, selected)}
-        onSaveBundleToCollection={handleSaveBundleToCollection}
-      />
+      {/* Interactive 4-Step Stack Finder Wizard (hidden while inspecting a repository) */}
+      {showNonCoreDiscoveryUI && (
+        <StackFinderModal
+          open={stackFinderOpen}
+          apps={CURATED_APPS}
+          onClose={() => setStackFinderOpen(false)}
+          onSelectApp={(selected) => openRepository(selected.owner, selected.repo, selected)}
+          onSaveBundleToCollection={handleSaveBundleToCollection}
+        />
+      )}
 
       {/* Subtle Offline / Reconnect Toast Notification */}
       <NetworkToast
         toast={networkToast}
         onDismiss={dismissNetworkToast}
-        offsetForBottomBar={!compareModalOpen && compareList.length > 0}
+        offsetForBottomBar={showNonCoreDiscoveryUI && !compareModalOpen && compareList.length > 0}
       />
     </div>
     </StoreQuickActionsProvider>
