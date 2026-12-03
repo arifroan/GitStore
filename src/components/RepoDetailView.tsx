@@ -821,10 +821,6 @@ export default function RepoDetailView({
     }
   }, [sharedFinding, owner, repo]);
 
-  const handleShare = () => {
-    setShareModalOpen(true);
-  };
-
   const handleCopyCloneUrl = async () => {
     const ok = await copyTextWithFallback(safeCloneUrl);
     if (ok) {
@@ -982,6 +978,89 @@ export default function RepoDetailView({
       setCopyLinkStatus('idle');
       setShareModalOpen(true);
     }
+  };
+
+  const handleShare = async () => {
+    const matchingFinding =
+      sharedFinding &&
+      sharedFinding.owner.toLowerCase() === owner.toLowerCase() &&
+      sharedFinding.repo.toLowerCase() === repo.toLowerCase()
+        ? sharedFinding
+        : null;
+
+    const personalNote = savedItem?.note?.trim() ?? '';
+    const personalTags = savedItem?.tags ?? [];
+    const effectiveNote = personalNote || matchingFinding?.note?.trim() || '';
+    const effectiveTags = personalTags.length > 0 ? personalTags : matchingFinding?.tags ?? [];
+
+    const rawDisplayName = user?.displayName?.trim() ?? '';
+    const safeUserDisplayName =
+      rawDisplayName &&
+      !rawDisplayName.includes('@gmail.') &&
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawDisplayName)
+        ? rawDisplayName.slice(0, 60)
+        : undefined;
+    const effectiveCurator = githubUsername
+      ? `@${githubUsername}`
+      : safeUserDisplayName ?? matchingFinding?.curator ?? undefined;
+    const canPublishCloud = Boolean(user && user.emailVerified);
+    const cacheKey = `${owner.toLowerCase()}/${repo.toLowerCase()}::${activeTab}::${effectiveNote}::${effectiveTags.join('|')}::${effectiveCurator ?? ''}::${canPublishCloud ? 'cloud' : 'url'}`;
+
+    let shareUrl = '';
+    if (cachedShareLinkRef.current && cachedShareLinkRef.current.key === cacheKey) {
+      shareUrl = cachedShareLinkRef.current.url;
+    } else if (
+      matchingFinding &&
+      matchingFinding.source === 'cloud' &&
+      isValidShareId(matchingFinding.id) &&
+      (matchingFinding.activeTab ?? 'overview') === activeTab &&
+      !personalNote &&
+      personalTags.length === 0
+    ) {
+      shareUrl = buildCloudRepoShareUrl(matchingFinding.id);
+    } else {
+      shareUrl = buildDirectRepoShareUrl({
+        owner: currentStoreApp.owner,
+        repo: currentStoreApp.repo,
+        curator: effectiveCurator ?? null,
+        note: effectiveNote || null,
+        tags: effectiveTags,
+        activeTab,
+      });
+    }
+
+    const shareText = effectiveNote
+      ? `${displayName} (${owner}/${repo}) — ${effectiveNote.slice(0, 180)}`
+      : displayDesc
+        ? `${displayName} (${owner}/${repo}) — ${displayDesc.slice(0, 180)}`
+        : `Explore ${owner}/${repo} on GitShelf`;
+
+    const shareData: ShareData = {
+      title: `${displayName} · ${owner}/${repo}`,
+      text: shareText,
+      url: shareUrl,
+    };
+
+    const canUseNativeShare =
+      typeof navigator !== 'undefined' &&
+      typeof navigator.share === 'function' &&
+      (typeof navigator.canShare !== 'function' || navigator.canShare(shareData));
+
+    if (canUseNativeShare) {
+      try {
+        await navigator.share(shareData);
+        setShareStatus('shared');
+        showToastFeedback('Shared repository', `${owner}/${repo}`);
+        return;
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return;
+        }
+        // Fall through to the in-app social share modal if native share is unavailable or blocked
+      }
+    }
+
+    setShareModalOpen(true);
   };
 
   const repoHealth = useMemo(
@@ -1196,7 +1275,7 @@ export default function RepoDetailView({
               href={safeGitHubUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="hidden md:inline-flex items-center gap-1.5 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] transition-colors whitespace-nowrap"
+              className="hidden lg:inline-flex items-center gap-1.5 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] transition-colors whitespace-nowrap"
             >
               <span>GitHub</span>
               <ExternalLink className="w-3.5 h-3.5" />
@@ -1271,21 +1350,27 @@ export default function RepoDetailView({
             </button>
             <button
               type="button"
-              onClick={handleShare}
-              title={`Customize shareable link, note & QR code for ${owner}/${repo}`}
-              aria-label={`Customize shareable link and QR code for ${owner}/${repo}`}
+              onClick={() => void handleShare()}
+              title={`Share ${owner}/${repo}`}
+              aria-label={`Share ${owner}/${repo}`}
               className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                shareStatus === 'copied'
+                shareStatus === 'copied' || shareStatus === 'shared'
                   ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-400'
-                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] text-[#111318] dark:text-slate-100 hover:border-slate-300 dark:hover:border-slate-600'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] text-[#111318] dark:text-slate-100 hover:border-[#1D4ED8]/40 hover:text-[#1D4ED8] dark:hover:border-[#60A5FA]/45 dark:hover:text-[#60A5FA]'
               }`}
             >
-              {shareStatus === 'copied' ? (
-                <Check className="w-3.5 h-3.5 shrink-0" />
+              {shareStatus === 'copied' || shareStatus === 'shared' ? (
+                <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               ) : (
-                <Share2 className="w-3.5 h-3.5 shrink-0" />
+                <Share2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               )}
-              <span className="hidden xl:inline">{shareStatus === 'copied' ? 'Link Copied' : 'Share'}</span>
+              <span className="hidden sm:inline">
+                {shareStatus === 'shared'
+                  ? 'Shared'
+                  : shareStatus === 'copied'
+                    ? 'Link Copied'
+                    : 'Share'}
+              </span>
             </button>
           </div>
         </div>

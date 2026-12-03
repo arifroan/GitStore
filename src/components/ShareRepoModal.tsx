@@ -7,6 +7,7 @@ import {
   ExternalLink,
   Link2,
   Loader2,
+  Mail,
   RefreshCw,
   Share2,
   X,
@@ -292,6 +293,77 @@ export default function ShareRepoModal({
 
   const parsedTagsPreview = parseTagInput(tagsInput);
 
+  const effectiveShareUrl = shareUrl || safeGitHubUrl;
+  const shareTitle = `${app.name} (${app.owner}/${app.repo})`;
+  const trimmedNote = noteInput.trim();
+  const baseSummary = app.description || app.tagline || `Open-source repository ${app.owner}/${app.repo}`;
+  const shareMessage = trimmedNote
+    ? `${shareTitle} — ${trimmedNote.slice(0, 180)}`
+    : `${shareTitle} — ${baseSummary.slice(0, 180)}`;
+
+  const socialShareLinks = [
+    {
+      id: 'x',
+      label: 'X / Twitter',
+      href: `https://twitter.com/intent/tweet?text=${encodeURIComponent(shareMessage)}&url=${encodeURIComponent(effectiveShareUrl)}`,
+      icon: (
+        <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 fill-current shrink-0" aria-hidden="true">
+          <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
+        </svg>
+      ),
+    },
+    {
+      id: 'linkedin',
+      label: 'LinkedIn',
+      href: `https://www.linkedin.com/sharing/share-offsite/?url=${encodeURIComponent(effectiveShareUrl)}`,
+      icon: (
+        <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 fill-current shrink-0" aria-hidden="true">
+          <path d="M19 3a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14m-.5 15.5v-5.3a3.26 3.26 0 0 0-3.26-3.26c-.85 0-1.84.52-2.28 1.3v-1.11h-2.79v8.37h2.79v-4.93c0-.77.62-1.4 1.39-1.4a1.4 1.4 0 0 1 1.4 1.4v4.93h2.75M6.88 8.56a1.68 1.68 0 0 0 1.68-1.68c0-.93-.75-1.69-1.68-1.69a1.69 1.69 0 0 0-1.69 1.69c0 .93.76 1.68 1.69 1.68m1.39 9.94v-8.37H5.5v8.37h2.77z" />
+        </svg>
+      ),
+    },
+    {
+      id: 'reddit',
+      label: 'Reddit',
+      href: `https://www.reddit.com/submit?url=${encodeURIComponent(effectiveShareUrl)}&title=${encodeURIComponent(shareTitle)}`,
+      icon: (
+        <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 fill-current shrink-0" aria-hidden="true">
+          <path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm5.89 11.12a1.46 1.46 0 0 1 .05.38c0 2.45-2.85 4.44-6.37 4.44s-6.37-1.99-6.37-4.44a1.5 1.5 0 0 1 .05-.38 1.6 1.6 0 0 1-.82-1.39 1.62 1.62 0 0 1 2.75-1.17 7.82 7.82 0 0 1 4.24-1.35l.81-3.79a.35.35 0 0 1 .41-.27l2.68.57a1.15 1.15 0 1 1-.16.72l-2.34-.5-.72 3.37a7.77 7.77 0 0 1 4.14 1.35 1.62 1.62 0 0 1 2.75 1.17 1.6 1.6 0 0 1-1.1 1.39zM9.25 13a1.05 1.05 0 1 0 1.05 1.05A1.05 1.05 0 0 0 9.25 13zm5.5 0a1.05 1.05 0 1 0 1.05 1.05A1.05 1.05 0 0 0 14.75 13zm-.47 3.16a4.2 4.2 0 0 1-4.56 0 .35.35 0 0 0-.39.58 4.86 4.86 0 0 0 5.34 0 .35.35 0 1 0-.39-.58z" />
+        </svg>
+      ),
+    },
+    {
+      id: 'hackernews',
+      label: 'Hacker News',
+      href: `https://news.ycombinator.com/submitlink?u=${encodeURIComponent(effectiveShareUrl)}&t=${encodeURIComponent(shareTitle)}`,
+      icon: (
+        <span
+          aria-hidden="true"
+          className="w-3.5 h-3.5 rounded-[3px] bg-current/12 inline-flex items-center justify-center font-mono text-[10px] font-bold leading-none shrink-0"
+        >
+          Y
+        </span>
+      ),
+    },
+    {
+      id: 'bluesky',
+      label: 'Bluesky',
+      href: `https://bsky.app/intent/compose?text=${encodeURIComponent(`${shareMessage} ${effectiveShareUrl}`)}`,
+      icon: (
+        <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 fill-current shrink-0" aria-hidden="true">
+          <path d="M12 10.8c-1.087-2.114-4.046-6.053-6.798-7.995C2.566.944 1.561 1.266.902 1.565.139 1.908 0 3.08 0 3.768c0 .69.378 5.65.624 6.479.815 2.736 3.713 3.66 6.383 3.364.136-.02.275-.039.415-.056-.138.022-.276.04-.415.056-3.912.58-7.387 2.005-2.83 7.078 5.013 5.19 6.87-1.113 7.823-4.308.953 3.195 2.05 9.271 7.733 4.308 4.267-4.308 1.172-6.498-2.74-7.078a8.741 8.741 0 0 1-.415-.056c.14.017.279.036.415.056 2.67.297 5.568-.628 6.383-3.364.246-.828.624-5.79.624-6.478 0-.69-.139-1.861-.902-2.206-.659-.298-1.664-.62-4.3 1.24C16.046 4.748 13.087 8.687 12 10.8z" />
+        </svg>
+      ),
+    },
+    {
+      id: 'email',
+      label: 'Email',
+      href: `mailto:?subject=${encodeURIComponent(shareTitle)}&body=${encodeURIComponent(`${shareMessage}\n\n${effectiveShareUrl}`)}`,
+      icon: <Mail className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />,
+      isMailto: true,
+    },
+  ];
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/55 backdrop-blur-[2px]"
@@ -414,6 +486,38 @@ export default function ShareRepoModal({
                 </button>
               </div>
             )}
+          </div>
+
+          {/* Social Media Sharing Options */}
+          <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#111318] dark:text-slate-200">
+                Share via Social & Community
+              </span>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                Includes your generated link
+              </span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {socialShareLinks.map((channel) => (
+                <a
+                  key={channel.id}
+                  href={channel.href}
+                  target={channel.isMailto ? undefined : '_blank'}
+                  rel={channel.isMailto ? undefined : 'noopener noreferrer'}
+                  aria-label={`Share ${app.owner}/${app.repo} on ${channel.label}`}
+                  className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-[#F8F9FB] dark:bg-[#0E121B] text-xs font-medium text-[#111318] dark:text-slate-100 hover:border-[#1D4ED8]/45 hover:text-[#1D4ED8] dark:hover:border-[#60A5FA]/45 dark:hover:text-[#60A5FA] hover:bg-white dark:hover:bg-[#141A26] transition-colors ${
+                    generating ? 'pointer-events-none opacity-60' : ''
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-2 min-w-0">
+                    {channel.icon}
+                    <span className="truncate">{channel.label}</span>
+                  </span>
+                  <ExternalLink className="w-3 h-3 text-slate-400 shrink-0" aria-hidden="true" />
+                </a>
+              ))}
+            </div>
           </div>
 
           {/* Curated Finding Context */}
