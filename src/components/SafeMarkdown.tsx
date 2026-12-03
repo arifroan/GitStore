@@ -11,8 +11,14 @@ import {
   Link2,
   MessageSquareWarning,
   Square,
+  WrapText,
 } from 'lucide-react';
 import { toSafeExternalUrl } from '../lib/githubApi';
+import {
+  CODE_TOKEN_CLASSES,
+  normalizeLanguageHint,
+  tokenizeCodeLines,
+} from '../lib/codeHighlighter';
 
 export interface MarkdownHeading {
   level: number;
@@ -591,6 +597,15 @@ function renderInline(
 
 function CodeBlock({ language, code }: { language: string; code: string }) {
   const [copied, setCopied] = useState(false);
+  const [wrapLines, setWrapLines] = useState(false);
+
+  const langInfo = useMemo(() => normalizeLanguageHint(language), [language]);
+  const lines = useMemo(() => code.replace(/\r\n/g, '\n').split('\n'), [code]);
+  const tokenizedLines = useMemo(
+    () => tokenizeCodeLines(lines, langInfo.id),
+    [lines, langInfo.id]
+  );
+  const showLineNumbers = lines.length >= 4;
 
   const handleCopy = async () => {
     try {
@@ -603,27 +618,89 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
   };
 
   return (
-    <div className="my-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-[#F8F9FB] dark:bg-[#0B0E14] overflow-hidden">
-      <div className="flex items-center justify-between px-4 py-2 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620]">
-        <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
-          {language || 'text'}
-        </span>
-        <button
-          type="button"
-          onClick={handleCopy}
-          className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          {copied ? (
-            <Check className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
-          ) : (
-            <Copy className="w-3.5 h-3.5" />
+    <div className="my-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-[#FAFBFD] dark:bg-[#0B0E14] overflow-hidden">
+      <div className="flex items-center justify-between gap-3 px-4 py-2 border-b border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#121620]">
+        <div className="flex items-center gap-2 text-xs font-mono text-slate-500 dark:text-slate-400 min-w-0">
+          <span className="font-medium text-slate-700 dark:text-slate-300 truncate">
+            {langInfo.label}
+          </span>
+          {lines.length > 1 && (
+            <>
+              <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
+                ·
+              </span>
+              <span className="tabular-nums whitespace-nowrap">
+                {lines.length} lines
+              </span>
+            </>
           )}
-          <span>{copied ? 'Copied' : 'Copy'}</span>
-        </button>
+        </div>
+        <div className="flex items-center gap-3 shrink-0">
+          <button
+            type="button"
+            onClick={() => setWrapLines((prev) => !prev)}
+            aria-pressed={wrapLines}
+            title="Toggle line wrapping"
+            className={`inline-flex items-center gap-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              wrapLines
+                ? 'text-[#1D4ED8] dark:text-[#60A5FA]'
+                : 'text-slate-500 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100'
+            }`}
+          >
+            <WrapText className="w-3.5 h-3.5" aria-hidden="true" />
+            <span className="hidden sm:inline">Wrap</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleCopy}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            {copied ? (
+              <Check className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
+            ) : (
+              <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+            )}
+            <span>{copied ? 'Copied' : 'Copy'}</span>
+          </button>
+        </div>
       </div>
-      <pre className="p-4 overflow-x-auto font-mono text-[13px] leading-relaxed text-[#111318] dark:text-slate-200">
-        <code>{code}</code>
-      </pre>
+
+      <div className="overflow-x-auto refined-scrollbar">
+        <pre className="py-3.5 font-mono text-[12.5px] sm:text-[13px] leading-6">
+          <code className="block">
+            {tokenizedLines.map((tokens, idx) => (
+              <div
+                key={idx}
+                className="flex hover:bg-slate-200/35 dark:hover:bg-slate-800/35 transition-colors"
+              >
+                {showLineNumbers && (
+                  <span
+                    aria-hidden="true"
+                    className="select-none text-right pr-3 pl-3.5 w-11 shrink-0 text-[11px] text-slate-400 dark:text-slate-600 tabular-nums border-r border-slate-200/70 dark:border-slate-800/80"
+                  >
+                    {idx + 1}
+                  </span>
+                )}
+                <span
+                  className={`flex-1 min-w-0 ${showLineNumbers ? 'pl-3.5 pr-4' : 'px-4'} ${
+                    wrapLines ? 'whitespace-pre-wrap break-words' : 'whitespace-pre'
+                  }`}
+                >
+                  {tokens.length === 0 ? (
+                    <span>&nbsp;</span>
+                  ) : (
+                    tokens.map((tok, tIdx) => (
+                      <span key={tIdx} className={CODE_TOKEN_CLASSES[tok.type]}>
+                        {tok.text}
+                      </span>
+                    ))
+                  )}
+                </span>
+              </div>
+            ))}
+          </code>
+        </pre>
+      </div>
     </div>
   );
 }

@@ -1,5 +1,6 @@
 import { useEffect, useState, type MouseEvent } from 'react';
 import {
+  ArrowLeft,
   Bookmark,
   Compass,
   Flame,
@@ -16,6 +17,7 @@ import {
   MessageSquareText,
   Moon,
   Replace,
+  Search,
   Settings,
   Shield,
   Sun,
@@ -67,7 +69,10 @@ interface HeaderProps {
   libraryCount: number;
   isSignedIn: boolean;
   activeView: HeaderActiveView;
+  isInspectingRepo?: boolean;
+  inspectedRepoLabel?: string | null;
   onNavigate: (path: string) => void;
+  onOpenQuickSearch?: () => void;
   onOpenRepoModal: () => void;
   onOpenCompare: () => void;
   onOpenLibraryDrawer: () => void;
@@ -113,17 +118,25 @@ export default function Header({
   libraryCount,
   isSignedIn,
   activeView,
+  isInspectingRepo = false,
+  inspectedRepoLabel = null,
   onNavigate,
+  onOpenQuickSearch,
   onOpenRepoModal,
   onOpenCompare,
   onOpenLibraryDrawer,
 }: HeaderProps) {
   const { isDark, toggleTheme } = useTheme();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const shortcutHint =
+    typeof navigator !== 'undefined' &&
+    /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)
+      ? '⌘K'
+      : 'Ctrl K';
 
   useEffect(() => {
     setMobileMenuOpen(false);
-  }, [activeView]);
+  }, [activeView, isInspectingRepo]);
 
   useEffect(() => {
     if (!mobileMenuOpen) return;
@@ -261,67 +274,113 @@ export default function Header({
     <>
       <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#0B0E14]/92 backdrop-blur border-b border-slate-200/80 dark:border-slate-800/80 transition-colors">
         <div className="max-w-[1280px] 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3 sm:gap-6">
-          {/* Brand wordmark */}
-          <a
-            href="/"
-            onClick={handleLinkClick('/')}
-            className="font-display text-lg sm:text-xl font-bold tracking-tight text-[#111318] dark:text-slate-100 whitespace-nowrap shrink-0"
-          >
-            GitiHub
-          </a>
-
-          {/* Tablet compact inline navigation (md to lg) */}
-          <nav
-            aria-label="Primary tablet navigation"
-            className="hidden md:flex lg:hidden items-center gap-5 text-sm font-medium text-slate-600 dark:text-slate-400"
-          >
-            {TABLET_NAV_ITEMS.map((item) => {
-              const isActive = item.matchViews.includes(activeView);
-              return (
-                <a
-                  key={item.path}
-                  href={item.path}
-                  onClick={handleLinkClick(item.path)}
-                  aria-current={isActive ? 'page' : undefined}
-                  className={`transition-colors whitespace-nowrap shrink-0 underline-offset-4 ${
-                    isActive
-                      ? 'text-[#111318] dark:text-slate-100 underline decoration-[#1D4ED8] dark:decoration-[#60A5FA]'
-                      : 'hover:text-[#111318] dark:hover:text-slate-100 hover:underline decoration-slate-300 dark:decoration-slate-600'
-                  }`}
+          {/* Brand wordmark + focused repository context when inspecting a repo */}
+          <div className="flex items-center gap-2.5 min-w-0">
+            <a
+              href="/"
+              onClick={handleLinkClick('/')}
+              className="font-display text-lg sm:text-xl font-bold tracking-tight text-[#111318] dark:text-slate-100 whitespace-nowrap shrink-0"
+            >
+              GitiHub
+            </a>
+            {isInspectingRepo && inspectedRepoLabel && (
+              <div className="hidden sm:flex items-center gap-2 min-w-0">
+                <span className="text-slate-300 dark:text-slate-700 select-none" aria-hidden="true">
+                  /
+                </span>
+                <span
+                  className="font-mono text-xs sm:text-sm text-slate-600 dark:text-slate-300 truncate max-w-[220px] md:max-w-[340px]"
+                  title={inspectedRepoLabel}
                 >
-                  {item.label}
-                </a>
-              );
-            })}
-          </nav>
+                  {inspectedRepoLabel}
+                </span>
+              </div>
+            )}
+          </div>
 
-          {/* Laptop & Desktop full navigation (lg+) */}
-          <nav
-            aria-label="Primary"
-            className="hidden lg:flex items-center gap-6 xl:gap-7 text-sm font-medium text-slate-600 dark:text-slate-400"
-          >
-            {DESKTOP_NAV_ITEMS.map((item) => {
-              const isActive = item.matchViews.includes(activeView);
-              return (
-                <a
-                  key={item.path}
-                  href={item.path}
-                  onClick={handleLinkClick(item.path)}
-                  aria-current={isActive ? 'page' : undefined}
-                  className={`transition-colors whitespace-nowrap shrink-0 underline-offset-4 ${
-                    isActive
-                      ? 'text-[#111318] dark:text-slate-100 underline decoration-[#1D4ED8] dark:decoration-[#60A5FA]'
-                      : 'hover:text-[#111318] dark:hover:text-slate-100 hover:underline decoration-slate-300 dark:decoration-slate-600'
-                  }`}
-                >
-                  {item.label}
-                </a>
-              );
-            })}
-          </nav>
+          {/* Storefront inline navigation (hidden while inspecting a repository) */}
+          {!isInspectingRepo && (
+            <>
+              {/* Tablet compact inline navigation (md to lg) */}
+              <nav
+                aria-label="Primary tablet navigation"
+                className="hidden md:flex lg:hidden items-center gap-5 text-sm font-medium text-slate-600 dark:text-slate-400"
+              >
+                {TABLET_NAV_ITEMS.map((item) => {
+                  const isActive = item.matchViews.includes(activeView);
+                  return (
+                    <a
+                      key={item.path}
+                      href={item.path}
+                      onClick={handleLinkClick(item.path)}
+                      aria-current={isActive ? 'page' : undefined}
+                      className={`transition-colors whitespace-nowrap shrink-0 underline-offset-4 ${
+                        isActive
+                          ? 'text-[#111318] dark:text-slate-100 underline decoration-[#1D4ED8] dark:decoration-[#60A5FA]'
+                          : 'hover:text-[#111318] dark:hover:text-slate-100 hover:underline decoration-slate-300 dark:decoration-slate-600'
+                      }`}
+                    >
+                      {item.label}
+                    </a>
+                  );
+                })}
+              </nav>
 
-          {/* Right controls: Theme toggle, Account/Sign In, Library, Drawer trigger */}
+              {/* Laptop & Desktop full navigation (lg+) */}
+              <nav
+                aria-label="Primary"
+                className="hidden lg:flex items-center gap-6 xl:gap-7 text-sm font-medium text-slate-600 dark:text-slate-400"
+              >
+                {DESKTOP_NAV_ITEMS.map((item) => {
+                  const isActive = item.matchViews.includes(activeView);
+                  return (
+                    <a
+                      key={item.path}
+                      href={item.path}
+                      onClick={handleLinkClick(item.path)}
+                      aria-current={isActive ? 'page' : undefined}
+                      className={`transition-colors whitespace-nowrap shrink-0 underline-offset-4 ${
+                        isActive
+                          ? 'text-[#111318] dark:text-slate-100 underline decoration-[#1D4ED8] dark:decoration-[#60A5FA]'
+                          : 'hover:text-[#111318] dark:hover:text-slate-100 hover:underline decoration-slate-300 dark:decoration-slate-600'
+                      }`}
+                    >
+                      {item.label}
+                    </a>
+                  );
+                })}
+              </nav>
+            </>
+          )}
+
+          {/* Right controls: Focused controls during repo inspection, full controls otherwise */}
           <div className="flex items-center gap-2 shrink-0">
+            {isInspectingRepo && (
+              <a
+                href="/apps"
+                onClick={handleLinkClick('/apps')}
+                className="inline-flex px-3 h-10 items-center justify-center gap-1.5 text-xs sm:text-sm font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700 transition-colors whitespace-nowrap shrink-0"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                <span className="hidden xs:inline sm:inline">Directory</span>
+              </a>
+            )}
+
+            {onOpenQuickSearch && (
+              <button
+                type="button"
+                onClick={onOpenQuickSearch}
+                aria-label={`Open quick search (${shortcutHint})`}
+                title={`Quick search (${shortcutHint})`}
+                className="h-10 w-10 sm:w-auto sm:px-3 inline-flex items-center justify-center gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] text-slate-600 dark:text-slate-300 hover:text-[#111318] dark:hover:text-white hover:border-slate-300 dark:hover:border-slate-700 transition-colors shrink-0 whitespace-nowrap cursor-pointer"
+              >
+                <Search className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span className="hidden sm:inline font-mono text-[11px] text-slate-400 dark:text-slate-500">
+                  {shortcutHint}
+                </span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={toggleTheme}
@@ -337,28 +396,30 @@ export default function Header({
               )}
             </button>
 
-            <a
-              href={isSignedIn ? '/dashboard' : '/login'}
-              onClick={handleLinkClick(isSignedIn ? '/dashboard' : '/login')}
-              aria-current={isAccountActive ? 'page' : undefined}
-              className={`hidden sm:inline-flex px-3 h-10 items-center justify-center gap-1.5 text-xs sm:text-sm font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
-                isAccountActive || activeView === 'login' || activeView === 'register'
-                  ? 'border-[#1D4ED8] text-[#1D4ED8] dark:border-[#60A5FA] dark:text-[#60A5FA] bg-blue-50/50 dark:bg-blue-950/30'
-                  : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700'
-              }`}
-            >
-              {isSignedIn ? (
-                <>
-                  <UserIcon className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Dashboard</span>
-                </>
-              ) : (
-                <>
-                  <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Sign In</span>
-                </>
-              )}
-            </a>
+            {!isInspectingRepo && (
+              <a
+                href={isSignedIn ? '/dashboard' : '/login'}
+                onClick={handleLinkClick(isSignedIn ? '/dashboard' : '/login')}
+                aria-current={isAccountActive ? 'page' : undefined}
+                className={`hidden sm:inline-flex px-3 h-10 items-center justify-center gap-1.5 text-xs sm:text-sm font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                  isAccountActive || activeView === 'login' || activeView === 'register'
+                    ? 'border-[#1D4ED8] text-[#1D4ED8] dark:border-[#60A5FA] dark:text-[#60A5FA] bg-blue-50/50 dark:bg-blue-950/30'
+                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700'
+                }`}
+              >
+                {isSignedIn ? (
+                  <>
+                    <UserIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Dashboard</span>
+                  </>
+                ) : (
+                  <>
+                    <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Sign In</span>
+                  </>
+                )}
+              </a>
+            )}
 
             <a
               href="/my-apps"
@@ -373,51 +434,55 @@ export default function Header({
               Library{libraryCount > 0 ? ` (${libraryCount})` : ''}
             </a>
 
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen((prev) => !prev)}
-              aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
-              aria-expanded={mobileMenuOpen}
-              aria-controls="mobile-nav-drawer"
-              className="lg:hidden w-10 h-10 inline-flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700 transition-colors shrink-0 cursor-pointer"
-            >
-              {mobileMenuOpen ? (
-                <X className="w-5 h-5" aria-hidden="true" />
-              ) : (
-                <Menu className="w-5 h-5" aria-hidden="true" />
-              )}
-            </button>
+            {!isInspectingRepo && (
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen((prev) => !prev)}
+                aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+                aria-expanded={mobileMenuOpen}
+                aria-controls="mobile-nav-drawer"
+                className="lg:hidden w-10 h-10 inline-flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700 transition-colors shrink-0 cursor-pointer"
+              >
+                {mobileMenuOpen ? (
+                  <X className="w-5 h-5" aria-hidden="true" />
+                ) : (
+                  <Menu className="w-5 h-5" aria-hidden="true" />
+                )}
+              </button>
+            )}
           </div>
         </div>
       </header>
 
-      {/* Mobile Fixed Bottom Navigation Bar (< 640px) */}
-      <nav
-        aria-label="Mobile quick navigation"
-        className="sm:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-[#0E121B]/95 backdrop-blur border-t border-slate-200 dark:border-slate-800"
-      >
-        <div className="grid grid-cols-4 h-14">
-          {bottomNavItems.map((item) => {
-            const Icon = item.icon;
-            return (
-              <a
-                key={item.path}
-                href={item.path}
-                onClick={handleLinkClick(item.path)}
-                aria-current={item.active ? 'page' : undefined}
-                className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
-                  item.active
-                    ? 'text-[#1D4ED8] dark:text-[#60A5FA]'
-                    : 'text-slate-500 dark:text-slate-400'
-                }`}
-              >
-                <Icon className="w-4 h-4" aria-hidden="true" />
-                <span className="truncate max-w-full px-1">{item.label}</span>
-              </a>
-            );
-          })}
-        </div>
-      </nav>
+      {/* Mobile Fixed Bottom Navigation Bar (< 640px, hidden while inspecting a repository) */}
+      {!isInspectingRepo && (
+        <nav
+          aria-label="Mobile quick navigation"
+          className="sm:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-[#0E121B]/95 backdrop-blur border-t border-slate-200 dark:border-slate-800"
+        >
+          <div className="grid grid-cols-4 h-14">
+            {bottomNavItems.map((item) => {
+              const Icon = item.icon;
+              return (
+                <a
+                  key={item.path}
+                  href={item.path}
+                  onClick={handleLinkClick(item.path)}
+                  aria-current={item.active ? 'page' : undefined}
+                  className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
+                    item.active
+                      ? 'text-[#1D4ED8] dark:text-[#60A5FA]'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  <Icon className="w-4 h-4" aria-hidden="true" />
+                  <span className="truncate max-w-full px-1">{item.label}</span>
+                </a>
+              );
+            })}
+          </div>
+        </nav>
+      )}
 
       {/* Responsive Mobile & Tablet Navigation Drawer */}
       {mobileMenuOpen && (

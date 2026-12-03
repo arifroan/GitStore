@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { toSafeExternalUrl } from '../lib/githubApi';
+import { CODE_TOKEN_CLASSES, tokenizeCodeLines } from '../lib/codeHighlighter';
 import SafeMarkdown, {
   estimateMarkdownReadMinutes,
   extractMarkdownHeadings,
@@ -65,10 +66,17 @@ export default function ReadmeTab({
     return plain ? plain.split(/\s+/).filter(Boolean).length : 0;
   }, [markdown]);
 
-  const lineCount = useMemo(() => {
-    if (!markdown) return 0;
-    return markdown.replace(/\r\n/g, '\n').split('\n').length;
+  const rawLines = useMemo(() => {
+    if (!markdown) return [];
+    return markdown.replace(/\r\n/g, '\n').split('\n');
   }, [markdown]);
+
+  const lineCount = rawLines.length;
+
+  const tokenizedRawLines = useMemo(() => {
+    if (viewMode !== 'raw' || rawLines.length === 0) return [];
+    return tokenizeCodeLines(rawLines, 'markdown');
+  }, [viewMode, rawLines]);
 
   const filteredHeadings = useMemo(() => {
     const q = tocFilter.trim().toLowerCase();
@@ -356,9 +364,36 @@ export default function ReadmeTab({
               )}
             </article>
           ) : (
-            <pre className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-[#F8F9FB] dark:bg-[#0B0E14] overflow-x-auto font-mono text-[13px] leading-relaxed text-[#111318] dark:text-slate-200 whitespace-pre">
-              <code>{markdown}</code>
-            </pre>
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-[#FAFBFD] dark:bg-[#0B0E14] overflow-x-auto refined-scrollbar">
+              <pre className="py-3.5 font-mono text-[12.5px] sm:text-[13px] leading-6">
+                <code className="block">
+                  {tokenizedRawLines.map((tokens, idx) => (
+                    <div
+                      key={idx}
+                      className="flex hover:bg-slate-200/35 dark:hover:bg-slate-800/35 transition-colors"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="select-none text-right pr-3 pl-3.5 w-12 shrink-0 text-[11px] text-slate-400 dark:text-slate-600 tabular-nums border-r border-slate-200/70 dark:border-slate-800/80"
+                      >
+                        {idx + 1}
+                      </span>
+                      <span className="flex-1 min-w-0 pl-3.5 pr-4 whitespace-pre">
+                        {tokens.length === 0 ? (
+                          <span>&nbsp;</span>
+                        ) : (
+                          tokens.map((tok, tIdx) => (
+                            <span key={tIdx} className={CODE_TOKEN_CLASSES[tok.type]}>
+                              {tok.text}
+                            </span>
+                          ))
+                        )}
+                      </span>
+                    </div>
+                  ))}
+                </code>
+              </pre>
+            </div>
           )
         ) : (
           <div className="py-12 text-center">

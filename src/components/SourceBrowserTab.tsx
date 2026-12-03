@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -19,18 +19,23 @@ import {
   WrapText,
   X,
 } from 'lucide-react';
-import type { GitHubContentEntry, GitHubFilePreview } from '../types/store';
+import type {
+  GitHubContentEntry,
+  GitHubFilePreview,
+  GitHubRepoTreeEntry,
+} from '../types/store';
 import {
   fetchGitHubContents,
   fetchGitHubFilePreview,
+  fetchGitHubRepoTree,
   formatBytes,
   toSafeExternalUrl,
 } from '../lib/githubApi';
 import {
+  CODE_TOKEN_CLASSES,
   detectFileLanguage,
   getKeyFilePriority,
-  tokenizeCodeLine,
-  type CodeTokenType,
+  tokenizeCodeLines,
 } from '../lib/codeHighlighter';
 import SafeMarkdown from './SafeMarkdown';
 
@@ -40,17 +45,14 @@ interface SourceBrowserTabProps {
   branch: string;
 }
 
-const TOKEN_CLASSES: Record<CodeTokenType, string> = {
-  plain: 'text-[#111318] dark:text-slate-100',
-  comment: 'text-slate-500 dark:text-slate-400 italic',
-  string: 'text-emerald-700 dark:text-emerald-400',
-  keyword: 'text-blue-700 dark:text-blue-400 font-medium',
-  number: 'text-amber-700 dark:text-amber-300',
-  property: 'text-indigo-700 dark:text-indigo-300',
-  type: 'text-teal-700 dark:text-teal-300',
-};
-
 const MAX_RENDERED_LINES = 2500;
+const MAX_FILTERED_RESULTS = 120;
+
+interface FilteredTreeMatch {
+  entry: GitHubRepoTreeEntry;
+  parentDir: string;
+  score: number;
+}
 
 function sortEntries(list: GitHubContentEntry[]): GitHubContentEntry[] {
   return [...list].sort((a, b) => {
@@ -58,6 +60,172 @@ function sortEntries(list: GitHubContentEntry[]): GitHubContentEntry[] {
     if (a.type !== 'dir' && b.type === 'dir') return 1;
     return a.name.localeCompare(b.name);
   });
+}
+
+function fuzzySubsequenceScore(text: string, query: string): number {
+  let qIdx = 0;
+  let firstMatch = -1;
+  let lastMatch = -1;
+  let consecutiveBonus = 0;
+  let prevMatch = -2;
+
+  for (let i = 0; i < text.length && qIdx < query.length; i += 1) {
+    if (text[i] === query[qIdx]) {
+      if (firstMatch === -1) firstMatch = i;
+      if (i === prevMatch + 1) consecutiveBonus += 6;
+      if (i === 0 || text[i - 1] === '/' || text[i - 1] === '-' || text[i - 1] === '_' || text[i - 1] === '.') {
+        consecutiveBonus += 8;
+      }
+      prevMatch = i;
+      lastMatch = i;
+      qIdx += 1;
+    }
+  }
+
+  if (qIdx !== query.length) return -1;
+  const span = Math.max(1, lastMatch - firstMatch + 1);
+  return 120 + consecutiveBonus - span * 0.5 - firstMatch * 0.25;
+}
+
+function scoreTreeEntry(entry: GitHubRepoTreeEntry, rawQuery: string): number {
+  const trimmed = rawQuery.trim().toLowerCase();
+  if (!trimmed) return -1;
+
+  const prefersDir = trimmed.endsWith('/');
+  const normalized = prefersDir ? trimmed.slice(0, -1).trim() : trimmed;
+  if (!normalized) return entry.type === 'dir' ? 100 : -1;
+
+  const pathLower = entry.path.toLowerCase();
+  const nameLower = entry.name.toLowerCase();
+  const tokens = normalized.split(/\s+/).filter(Boolean);
+  const typeBoost = prefersDir
+    ? entry.type === 'dir'
+      ? 45
+      : -15
+    : entry.type === 'file'
+      ? 18
+      : 0;
+
+  if (tokens.length > 1) {
+    let totalTokenScore = 0;
+    for (const token of tokens) {
+      const nameIdx = nameLower.indexOf(token);
+      if (nameIdx !== -1) {
+        totalTokenScore += 180 - nameIdx;
+        continue;
+      }
+      const pathIdx = pathLower.indexOf(token);
+      if (pathIdx !== -1) {
+        totalTokenScore += 110 - pathIdx * 0.2;
+        continue;
+      }
+      return -1;
+    }
+    return 420 + totalTokenScore - entry.path.length * 0.15 + typeBoost;
+  }
+
+  if (nameLower === normalized) {
+    return 1000 - entry.path.length * 0.1 + typeBoost;
+  }
+  if (nameLower.startsWith(normalized)) {
+    return 820 - entry.path.length * 0.15 + typeBoost;
+  }
+  const nameIdx = nameLower.indexOf(normalized);
+  if (nameIdx !== -1) {
+    return 680 - nameIdx * 2 - entry.path.length * 0.15 + typeBoost;
+  }
+  const pathIdx = pathLower.indexOf(normalized);
+  if (pathIdx !== -1) {
+    return 500 - pathIdx * 0.4 - entry.path.length * 0.15 + typeBoost;
+  }
+
+  const nameFuzzy = fuzzySubsequenceScore(nameLower, normalized);
+  if (nameFuzzy >= 0) {
+    return 280 + nameFuzzy - entry.path.length * 0.15 + typeBoost;
+  }
+  const pathFuzzy = fuzzySubsequenceScore(pathLower, normalized);
+  if (pathFuzzy >= 0) {
+    return 140 + pathFuzzy - entry.path.length * 0.15 + typeBoost;
+  }
+
+  return -1;
+}
+
+function renderHighlightedText(text: string, rawQuery: string) {
+  const cleaned = rawQuery.trim().replace(/\/+$/, '');
+  if (!cleaned) return text;
+
+  const lower = text.toLowerCase();
+  const tokens = cleaned
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
+
+  // Highlight direct substring token matches first
+  const ranges: Array<[number, number]> = [];
+  for (const token of tokens) {
+    let start = 0;
+    while (start < lower.length) {
+      const idx = lower.indexOf(token, start);
+      if (idx === -1) break;
+      ranges.push([idx, idx + token.length]);
+      start = idx + token.length;
+    }
+  }
+
+  // Fallback to fuzzy character highlights for single-token queries
+  if (ranges.length === 0 && tokens.length === 1) {
+    const q = tokens[0];
+    let qIdx = 0;
+    for (let i = 0; i < lower.length && qIdx < q.length; i += 1) {
+      if (lower[i] === q[qIdx]) {
+        ranges.push([i, i + 1]);
+        qIdx += 1;
+      }
+    }
+    if (qIdx !== q.length) {
+      return text;
+    }
+  }
+
+  if (ranges.length === 0) return text;
+
+  ranges.sort((a, b) => a[0] - b[0]);
+  const merged: Array<[number, number]> = [];
+  for (const [s, e] of ranges) {
+    const last = merged[merged.length - 1];
+    if (last && s <= last[1]) {
+      last[1] = Math.max(last[1], e);
+    } else {
+      merged.push([s, e]);
+    }
+  }
+
+  const parts: Array<{ str: string; hit: boolean }> = [];
+  let cursor = 0;
+  for (const [s, e] of merged) {
+    if (s > cursor) {
+      parts.push({ str: text.slice(cursor, s), hit: false });
+    }
+    parts.push({ str: text.slice(s, e), hit: true });
+    cursor = e;
+  }
+  if (cursor < text.length) {
+    parts.push({ str: text.slice(cursor), hit: false });
+  }
+
+  return parts.map((part, idx) =>
+    part.hit ? (
+      <mark
+        key={idx}
+        className="bg-[#DBEAFE] dark:bg-[#1D4ED8]/35 text-[#1E3A8A] dark:text-[#93C5FD] rounded-[2px] px-0 font-semibold"
+      >
+        {part.str}
+      </mark>
+    ) : (
+      <span key={idx}>{part.str}</span>
+    )
+  );
 }
 
 function isAllowedImageHost(urlStr: string): boolean {
@@ -86,6 +254,15 @@ export default function SourceBrowserTab({
   const [rootLoading, setRootLoading] = useState(true);
   const [rootError, setRootError] = useState<string | null>(null);
   const [treeFilter, setTreeFilter] = useState('');
+  const deferredTreeFilter = useDeferredValue(treeFilter);
+  const [filterFocused, setFilterFocused] = useState(false);
+  const [activeMatchIndex, setActiveMatchIndex] = useState(0);
+
+  // Full recursive repository tree index for fast cross-folder filtering on large repos
+  const [fullTreeEntries, setFullTreeEntries] = useState<GitHubRepoTreeEntry[] | null>(null);
+  const [fullTreeTotalCount, setFullTreeTotalCount] = useState<number>(0);
+  const [fullTreeTruncated, setFullTreeTruncated] = useState(false);
+  const [fullTreeLoading, setFullTreeLoading] = useState(false);
 
   const [selectedFilePath, setSelectedFilePath] = useState<string | null>(null);
   const [selectedFile, setSelectedFile] = useState<GitHubFilePreview | null>(null);
@@ -101,6 +278,10 @@ export default function SourceBrowserTab({
   const repoKeyRef = useRef('');
   const fileRequestIdRef = useRef(0);
   const autoOpenedRef = useRef(false);
+  const fullTreeLoadedRef = useRef(false);
+  const fullTreeInFlightRef = useRef(false);
+  const filterInputRef = useRef<HTMLInputElement | null>(null);
+  const activeMatchButtonRef = useRef<HTMLButtonElement | null>(null);
 
   const openFileByPath = useCallback(
     async (
@@ -218,18 +399,52 @@ export default function SourceBrowserTab({
     [owner, repo, branch, openFileByPath]
   );
 
-  // Reset and load root directory when repository changes
+  const ensureFullTreeIndex = useCallback(
+    async (force = false) => {
+      const currentRepoKey = `${owner.toLowerCase()}/${repo.toLowerCase()}`;
+      if (!force && (fullTreeLoadedRef.current || fullTreeInFlightRef.current)) {
+        return;
+      }
+      fullTreeInFlightRef.current = true;
+      setFullTreeLoading(true);
+      try {
+        const res = await fetchGitHubRepoTree(owner, repo, { branch, force });
+        if (repoKeyRef.current !== currentRepoKey) return;
+        fullTreeLoadedRef.current = true;
+        setFullTreeEntries(res.entries);
+        setFullTreeTotalCount(res.totalCount);
+        setFullTreeTruncated(res.truncated);
+      } catch {
+        // Gracefully fall back to filtering currently loaded directories
+      } finally {
+        if (repoKeyRef.current === currentRepoKey) {
+          fullTreeInFlightRef.current = false;
+          setFullTreeLoading(false);
+        }
+      }
+    },
+    [owner, repo, branch]
+  );
+
+  // Reset and load root directory (plus background recursive tree index) when repository changes
   useEffect(() => {
     const key = `${owner.toLowerCase()}/${repo.toLowerCase()}`;
     repoKeyRef.current = key;
     fileRequestIdRef.current += 1;
     autoOpenedRef.current = false;
+    fullTreeLoadedRef.current = false;
+    fullTreeInFlightRef.current = false;
 
     setDirMap({});
     setExpandedDirs({});
     setLoadingDirs({});
     setRootError(null);
     setTreeFilter('');
+    setActiveMatchIndex(0);
+    setFullTreeEntries(null);
+    setFullTreeTotalCount(0);
+    setFullTreeTruncated(false);
+    setFullTreeLoading(false);
     setSelectedFilePath(null);
     setSelectedFile(null);
     setFileError(null);
@@ -238,7 +453,31 @@ export default function SourceBrowserTab({
     setCodeSearchQuery('');
 
     void loadDirectory('', false);
-  }, [owner, repo, loadDirectory]);
+    void ensureFullTreeIndex(false);
+  }, [owner, repo, loadDirectory, ensureFullTreeIndex]);
+
+  // Press "/" to quickly focus the file tree filter when not typing in an input
+  useEffect(() => {
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (!filterInputRef.current) return;
+      e.preventDefault();
+      filterInputRef.current.focus();
+      filterInputRef.current.select();
+    };
+    window.addEventListener('keydown', handleGlobalKeyDown);
+    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
+  }, []);
 
   const handleToggleFolder = useCallback(
     (dirPath: string) => {
@@ -251,12 +490,33 @@ export default function SourceBrowserTab({
     [expandedDirs, dirMap, loadingDirs, loadDirectory]
   );
 
+  const revealDirectoryPath = useCallback(
+    (dirPath: string) => {
+      const segments = dirPath.split('/').filter(Boolean);
+      const nextExpanded: Record<string, boolean> = {};
+      const pathsToLoad: string[] = [];
+      for (let i = 0; i < segments.length; i += 1) {
+        const prefix = segments.slice(0, i + 1).join('/');
+        nextExpanded[prefix] = true;
+        if (!dirMap[prefix] && !loadingDirs[prefix]) {
+          pathsToLoad.push(prefix);
+        }
+      }
+      setExpandedDirs((prev) => ({ ...prev, ...nextExpanded }));
+      for (const p of pathsToLoad) {
+        void loadDirectory(p, false);
+      }
+    },
+    [dirMap, loadingDirs, loadDirectory]
+  );
+
   const handleRefreshAll = useCallback(() => {
     void loadDirectory('', true);
+    void ensureFullTreeIndex(true);
     if (selectedFilePath) {
       void openFileByPath(selectedFilePath, undefined, true);
     }
-  }, [loadDirectory, openFileByPath, selectedFilePath]);
+  }, [loadDirectory, ensureFullTreeIndex, openFileByPath, selectedFilePath]);
 
   const rootEntries = dirMap[''] ?? [];
 
@@ -273,42 +533,97 @@ export default function SourceBrowserTab({
       .map((item) => item.entry);
   }, [rootEntries]);
 
-  // Flatten visible tree rows (supporting inline nested folder expansion + live filtering)
+  // Flatten visible tree rows for standard browsable tree view
   const visibleTreeRows = useMemo(() => {
-    const query = treeFilter.trim().toLowerCase();
     const rows: { entry: GitHubContentEntry; depth: number }[] = [];
 
     const visit = (dirPath: string, depth: number) => {
       const items = dirMap[dirPath] ?? [];
       for (const entry of items) {
-        if (!query) {
-          rows.push({ entry, depth });
-          if (entry.type === 'dir' && expandedDirs[entry.path]) {
-            visit(entry.path, depth + 1);
-          }
-        } else {
-          const matchesSelf =
-            entry.name.toLowerCase().includes(query) ||
-            entry.path.toLowerCase().includes(query);
-          if (entry.type === 'dir') {
-            const beforeLen = rows.length;
-            if (expandedDirs[entry.path] || dirMap[entry.path]) {
-              visit(entry.path, depth + 1);
-            }
-            const hasMatchingChild = rows.length > beforeLen;
-            if (matchesSelf || hasMatchingChild) {
-              rows.splice(beforeLen, 0, { entry, depth });
-            }
-          } else if (matchesSelf) {
-            rows.push({ entry, depth });
-          }
+        rows.push({ entry, depth });
+        if (entry.type === 'dir' && expandedDirs[entry.path]) {
+          visit(entry.path, depth + 1);
         }
       }
     };
 
     visit('', 0);
     return rows;
-  }, [dirMap, expandedDirs, treeFilter]);
+  }, [dirMap, expandedDirs]);
+
+  // Fast ranked search across the full recursive repository tree (with instant fallback to loaded dirMap)
+  const { filteredMatches, totalFilteredCount } = useMemo(() => {
+    const query = deferredTreeFilter.trim();
+    if (!query) {
+      return { filteredMatches: [] as FilteredTreeMatch[], totalFilteredCount: 0 };
+    }
+
+    const sourceEntries: GitHubRepoTreeEntry[] =
+      fullTreeEntries ??
+      Object.values(dirMap)
+        .flat()
+        .map((entry) => ({
+          path: entry.path,
+          name: entry.name,
+          type: entry.type === 'dir' ? 'dir' : 'file',
+          size: entry.size,
+        }));
+
+    const scored: FilteredTreeMatch[] = [];
+    for (const entry of sourceEntries) {
+      const score = scoreTreeEntry(entry, query);
+      if (score >= 0) {
+        const lastSlash = entry.path.lastIndexOf('/');
+        scored.push({
+          entry,
+          parentDir: lastSlash > 0 ? entry.path.slice(0, lastSlash) : '',
+          score,
+        });
+      }
+    }
+
+    scored.sort((a, b) => b.score - a.score || a.entry.path.localeCompare(b.entry.path));
+    return {
+      filteredMatches: scored.slice(0, MAX_FILTERED_RESULTS),
+      totalFilteredCount: scored.length,
+    };
+  }, [deferredTreeFilter, fullTreeEntries, dirMap]);
+
+  const isFiltering = treeFilter.trim().length > 0;
+
+  useEffect(() => {
+    setActiveMatchIndex(0);
+  }, [deferredTreeFilter]);
+
+  useEffect(() => {
+    if (!isFiltering) return;
+    activeMatchButtonRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [activeMatchIndex, isFiltering]);
+
+  const handleSelectFilteredEntry = useCallback(
+    (entry: GitHubRepoTreeEntry) => {
+      if (entry.type === 'dir') {
+        revealDirectoryPath(entry.path);
+        setTreeFilter('');
+        return;
+      }
+
+      const lastSlash = entry.path.lastIndexOf('/');
+      if (lastSlash > 0) {
+        revealDirectoryPath(entry.path.slice(0, lastSlash));
+      }
+
+      const encodedPath = entry.path.split('/').map(encodeURIComponent).join('/');
+      const encodedRef = branch.split('/').map(encodeURIComponent).join('/');
+      void openFileByPath(entry.path, {
+        name: entry.name,
+        size: entry.size,
+        html_url: `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/blob/${encodedRef}/${encodedPath}`,
+        download_url: null,
+      });
+    },
+    [branch, openFileByPath, owner, repo, revealDirectoryPath]
+  );
 
   const selectedLangInfo = useMemo(
     () => (selectedFilePath ? detectFileLanguage(selectedFilePath) : null),
@@ -323,6 +638,11 @@ export default function SourceBrowserTab({
   const renderedLines = useMemo(
     () => fileLines.slice(0, MAX_RENDERED_LINES),
     [fileLines]
+  );
+
+  const tokenizedLines = useMemo(
+    () => tokenizeCodeLines(renderedLines, selectedLangInfo?.id || 'text'),
+    [renderedLines, selectedLangInfo?.id]
   );
 
   const matchingLineCount = useMemo(() => {
@@ -501,34 +821,121 @@ export default function SourceBrowserTab({
           aria-label="Repository directory tree"
           className="flex flex-col bg-[#FAFBFD] dark:bg-[#0F131C] lg:min-h-[540px] lg:max-h-[680px]"
         >
-          {/* Filter Input */}
-          <div className="p-3 border-b border-slate-200 dark:border-slate-800">
+          {/* Quick-Filter Input */}
+          <div className="p-3 border-b border-slate-200 dark:border-slate-800 space-y-1.5">
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
+                ref={filterInputRef}
                 type="text"
                 value={treeFilter}
-                onChange={(e) => setTreeFilter(e.target.value)}
-                placeholder="Filter files & folders..."
-                aria-label="Filter files and folders"
-                className="w-full pl-8 pr-7 py-1.5 text-xs bg-white dark:bg-[#121620] border border-slate-200 dark:border-slate-700 rounded-md text-[#111318] dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                onFocus={() => {
+                  setFilterFocused(true);
+                  void ensureFullTreeIndex(false);
+                }}
+                onBlur={() => setFilterFocused(false)}
+                onChange={(e) => {
+                  setTreeFilter(e.target.value);
+                  if (!fullTreeLoadedRef.current) {
+                    void ensureFullTreeIndex(false);
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    if (treeFilter) {
+                      e.preventDefault();
+                      setTreeFilter('');
+                    } else {
+                      e.currentTarget.blur();
+                    }
+                    return;
+                  }
+                  if (!isFiltering || filteredMatches.length === 0) return;
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    setActiveMatchIndex((prev) => (prev + 1) % filteredMatches.length);
+                  } else if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setActiveMatchIndex(
+                      (prev) => (prev - 1 + filteredMatches.length) % filteredMatches.length
+                    );
+                  } else if (e.key === 'Enter') {
+                    e.preventDefault();
+                    const picked = filteredMatches[activeMatchIndex] ?? filteredMatches[0];
+                    if (picked) {
+                      handleSelectFilteredEntry(picked.entry);
+                    }
+                  }
+                }}
+                placeholder="Quick filter files & paths..."
+                aria-label="Quick filter repository files and paths"
+                className="w-full pl-8 pr-8 py-1.5 text-xs bg-white dark:bg-[#121620] border border-slate-200 dark:border-slate-700 rounded-md text-[#111318] dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 transition-colors"
               />
-              {treeFilter && (
+              {treeFilter ? (
                 <button
                   type="button"
-                  onClick={() => setTreeFilter('')}
+                  onClick={() => {
+                    setTreeFilter('');
+                    filterInputRef.current?.focus();
+                  }}
                   aria-label="Clear file filter"
                   className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
-              )}
+              ) : !filterFocused ? (
+                <kbd
+                  aria-hidden="true"
+                  className="hidden sm:inline-flex items-center justify-center absolute right-2 top-1/2 -translate-y-1/2 px-1.5 py-0.5 text-[10px] font-mono text-slate-400 dark:text-slate-500 bg-slate-100 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700 rounded pointer-events-none"
+                >
+                  /
+                </kbd>
+              ) : null}
             </div>
+
+            {(isFiltering || fullTreeLoading || (fullTreeEntries && fullTreeEntries.length > 0)) && (
+              <div className="flex items-center justify-between gap-2 px-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                <span className="inline-flex items-center gap-1.5 min-w-0 truncate tabular-nums">
+                  {fullTreeLoading && (
+                    <Loader2 className="w-3 h-3 animate-spin text-[#1D4ED8] dark:text-[#60A5FA] shrink-0" />
+                  )}
+                  {isFiltering ? (
+                    <span className="truncate">
+                      {totalFilteredCount === 0
+                        ? fullTreeLoading
+                          ? 'Searching full tree…'
+                          : 'No matching files'
+                        : totalFilteredCount > MAX_FILTERED_RESULTS
+                          ? `Top ${MAX_FILTERED_RESULTS} of ${totalFilteredCount.toLocaleString('en-US')} matches`
+                          : `${totalFilteredCount.toLocaleString('en-US')} match${totalFilteredCount === 1 ? '' : 'es'}`}
+                    </span>
+                  ) : fullTreeLoading ? (
+                    <span>Indexing repository tree…</span>
+                  ) : (
+                    <span className="truncate">
+                      {fullTreeEntries?.length.toLocaleString('en-US')} paths indexed
+                      {fullTreeTruncated && fullTreeTotalCount > (fullTreeEntries?.length ?? 0)
+                        ? ` (of ${fullTreeTotalCount.toLocaleString('en-US')})`
+                        : ''}
+                    </span>
+                  )}
+                </span>
+                {isFiltering && (
+                  <button
+                    type="button"
+                    onClick={() => setTreeFilter('')}
+                    className="text-[#1D4ED8] dark:text-[#60A5FA] hover:underline font-medium shrink-0 cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
-          {/* Tree Rows */}
-          <div className="flex-1 overflow-y-auto max-h-[340px] lg:max-h-none py-1.5">
-            {rootLoading ? (
+          {/* Tree Rows / Fast Filtered Results */}
+          <div className="flex-1 overflow-y-auto refined-scrollbar max-h-[340px] lg:max-h-none py-1.5">
+            {rootLoading && !isFiltering ? (
               <div className="px-3 py-2 space-y-2">
                 {[0, 1, 2, 3, 4, 5, 6, 7].map((i) => (
                   <div
@@ -537,7 +944,7 @@ export default function SourceBrowserTab({
                   />
                 ))}
               </div>
-            ) : rootError ? (
+            ) : rootError && !fullTreeEntries ? (
               <div className="p-5 text-center">
                 <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 mx-auto mb-2" />
                 <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
@@ -552,9 +959,87 @@ export default function SourceBrowserTab({
                   <span>Retry</span>
                 </button>
               </div>
+            ) : isFiltering ? (
+              filteredMatches.length === 0 ? (
+                <div className="p-6 text-center space-y-2">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {fullTreeLoading
+                      ? 'Scanning nested directories…'
+                      : `No files or folders match “${treeFilter.trim()}”.`}
+                  </p>
+                  {!fullTreeLoading && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTreeFilter('');
+                        filterInputRef.current?.focus();
+                      }}
+                      className="text-xs font-medium text-[#1D4ED8] dark:text-[#60A5FA] hover:underline cursor-pointer"
+                    >
+                      Reset filter
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <ul role="listbox" aria-label="Filtered repository files">
+                  {filteredMatches.map(({ entry, parentDir }, idx) => {
+                    const isDir = entry.type === 'dir';
+                    const isSelectedFile = !isDir && selectedFilePath === entry.path;
+                    const isKeyboardActive = idx === activeMatchIndex;
+                    const entryLang = !isDir ? detectFileLanguage(entry.name) : null;
+
+                    return (
+                      <li key={entry.path} role="option" aria-selected={isSelectedFile || isKeyboardActive}>
+                        <button
+                          ref={isKeyboardActive ? activeMatchButtonRef : undefined}
+                          type="button"
+                          onMouseEnter={() => setActiveMatchIndex(idx)}
+                          onClick={() => handleSelectFilteredEntry(entry)}
+                          className={`w-full px-3 py-1.5 flex items-start justify-between gap-2 text-left transition-colors cursor-pointer ${
+                            isSelectedFile
+                              ? 'bg-[#EFF4FF] dark:bg-[#192338] text-[#1D4ED8] dark:text-[#60A5FA]'
+                              : isKeyboardActive
+                                ? 'bg-slate-100/95 dark:bg-slate-800/75 text-[#111318] dark:text-slate-100'
+                                : 'text-[#111318] dark:text-slate-200 hover:bg-slate-100/80 dark:hover:bg-slate-800/50'
+                          }`}
+                        >
+                          <span className="flex items-start gap-2 min-w-0 flex-1">
+                            <span className="mt-0.5 shrink-0">
+                              {isDir ? (
+                                <Folder className="w-3.5 h-3.5 text-[#1D4ED8] dark:text-[#60A5FA]" />
+                              ) : entryLang?.isRasterImage ? (
+                                <ImageIcon className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+                              ) : entryLang?.isMarkdown ? (
+                                <FileText className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+                              ) : (
+                                <FileCode2 className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+                              )}
+                            </span>
+                            <span className="min-w-0 flex-1">
+                              <span className="block font-mono text-xs truncate font-medium">
+                                {renderHighlightedText(entry.name, deferredTreeFilter)}
+                              </span>
+                              {parentDir && (
+                                <span className="block font-mono text-[10.5px] text-slate-400 dark:text-slate-500 truncate mt-0.5">
+                                  {renderHighlightedText(parentDir, deferredTreeFilter)}
+                                </span>
+                              )}
+                            </span>
+                          </span>
+                          {!isDir && entry.size > 0 && (
+                            <span className="font-mono text-[10.5px] text-slate-400 dark:text-slate-500 tabular-nums shrink-0 mt-0.5">
+                              {formatBytes(entry.size)}
+                            </span>
+                          )}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )
             ) : visibleTreeRows.length === 0 ? (
               <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
-                {treeFilter ? 'No files match your filter.' : 'This directory is empty.'}
+                This directory is empty.
               </div>
             ) : (
               <ul role="tree" aria-label="Repository files">
@@ -805,7 +1290,7 @@ export default function SourceBrowserTab({
                 )}
 
               {/* File Body */}
-              <div className="flex-1 overflow-auto bg-[#FAFBFD] dark:bg-[#0B0E14]">
+              <div className="flex-1 overflow-auto refined-scrollbar bg-[#FAFBFD] dark:bg-[#0B0E14]">
                 {fileLoading ? (
                   <div className="p-6 space-y-2.5">
                     {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((i) => (
@@ -911,7 +1396,7 @@ export default function SourceBrowserTab({
                     <table className="w-full border-collapse">
                       <tbody>
                         {renderedLines.map((line, idx) => {
-                          const tokens = tokenizeCodeLine(line, selectedLangInfo?.id || 'text');
+                          const tokens = tokenizedLines[idx] ?? [];
                           const isMatch =
                             codeSearchQuery.trim().length > 0 &&
                             line.toLowerCase().includes(codeSearchQuery.trim().toLowerCase());
@@ -941,7 +1426,7 @@ export default function SourceBrowserTab({
                                   <span>&nbsp;</span>
                                 ) : (
                                   tokens.map((tok, tIdx) => (
-                                    <span key={tIdx} className={TOKEN_CLASSES[tok.type]}>
+                                    <span key={tIdx} className={CODE_TOKEN_CLASSES[tok.type]}>
                                       {tok.text}
                                     </span>
                                   ))

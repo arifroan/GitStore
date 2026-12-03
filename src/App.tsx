@@ -57,7 +57,7 @@ import Header from './components/Header';
 import Footer from './components/Footer';
 import PageHeader from './components/PageHeader';
 import AppCard from './components/AppCard';
-import RepoDetailView from './components/RepoDetailView';
+import RepoDetailView, { type RepoBreadcrumbItem } from './components/RepoDetailView';
 import LibraryDrawer from './components/LibraryDrawer';
 import LibraryWorkspaceView from './components/LibraryWorkspaceView';
 import ProfileView, { type ProfileTabId } from './components/ProfileView';
@@ -66,6 +66,7 @@ import ProfileEditorView from './components/ProfileEditorView';
 import PrivacyCentreView from './components/PrivacyCentreView';
 import MemberDirectoryView from './components/MemberDirectoryView';
 import OpenRepoModal from './components/OpenRepoModal';
+import QuickSearchModal from './components/QuickSearchModal';
 import AuthModal from './components/AuthModal';
 import TopRankingsSection from './components/TopRankingsSection';
 import TrendingReposSection from './components/TrendingReposSection';
@@ -105,7 +106,13 @@ import {
   pushAppPath,
   type AppRouteView,
 } from './lib/profileRoutes';
-import { CATEGORY_CATALOG, getAppsForCategory, resolveAppBySlug } from './lib/categories';
+import {
+  CATEGORY_CATALOG,
+  getAppsForCategory,
+  getCategoryBySlug,
+  resolveAppBySlug,
+  toCategorySlug,
+} from './lib/categories';
 import { applyRouteSeo } from './lib/seo';
 import ProfileCard, { toMemberCardProfile } from './components/ProfileCard';
 import { evaluateReputation } from './lib/reputation';
@@ -352,6 +359,18 @@ function loadRepoVisits(): Record<string, RepoVisitRecord> {
   }
 }
 
+interface RepoBrowseOrigin {
+  backLabel: string;
+  backPath: string;
+  preserveSearchMode?: boolean;
+  crumbs: Array<{
+    label: string;
+    path: string;
+    preserveSearchMode?: boolean;
+    clearSearchOnReturn?: boolean;
+  }>;
+}
+
 export default function App() {
   // Navigation & Selected Repo State (hydrated from /apps/:owner/:repo, /repo/:owner/:repo, or /apps/:slug)
   const [selectedRepo, setSelectedRepo] = useState<{
@@ -379,6 +398,44 @@ export default function App() {
     return null;
   });
 
+  const [repoBrowseOrigin, setRepoBrowseOrigin] = useState<RepoBrowseOrigin | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const parsed = parseAppRoute(window.location.pathname, window.location.search);
+    let matched: StoreApp | null = null;
+    if (parsed.kind === 'repo') {
+      matched =
+        CURATED_APPS.find(
+          (a) =>
+            a.owner.toLowerCase() === parsed.owner.toLowerCase() &&
+            a.repo.toLowerCase() === parsed.repo.toLowerCase()
+        ) ?? null;
+    } else if (parsed.kind === 'app-slug') {
+      matched = resolveAppBySlug(parsed.slug);
+    } else {
+      return null;
+    }
+    if (matched?.category) {
+      const slug = toCategorySlug(matched.category);
+      return {
+        backLabel: matched.category,
+        backPath: `/categories/${slug}`,
+        crumbs: [
+          { label: 'Home', path: '/' },
+          { label: 'Categories', path: '/categories' },
+          { label: matched.category, path: `/categories/${slug}` },
+        ],
+      };
+    }
+    return {
+      backLabel: 'Directory',
+      backPath: '/apps',
+      crumbs: [
+        { label: 'Home', path: '/' },
+        { label: 'Directory', path: '/apps' },
+      ],
+    };
+  });
+
   // Storefront Curated Catalog Filter & Pagination State
   const [catalogState, setCatalogState] = useState<CuratedCatalogState>(
     INITIAL_CURATED_CATALOG_STATE
@@ -395,6 +452,7 @@ export default function App() {
   const [searchFilters, setSearchFilters] = useState<SearchFilterOptions>(EMPTY_SEARCH_FILTERS);
   const [heroFiltersOpen, setHeroFiltersOpen] = useState(false);
   const [appsHubsOpen, setAppsHubsOpen] = useState(false);
+  const [quickSearchOpen, setQuickSearchOpen] = useState(false);
   const [activeHub, setActiveHub] = useState<TopicHub | null>(null);
   const [searchModeActive, setSearchModeActive] = useState(false);
   const [searchSort, setSearchSort] = useState<'stars' | 'updated' | 'best-match'>('stars');
@@ -531,10 +589,31 @@ export default function App() {
         return;
       }
       setSelectedRepo(null);
+      setRepoBrowseOrigin(null);
       setActiveRoute(parsed);
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  // Global Command+K / Control+K keyboard shortcut to toggle Quick Search from anywhere
+  useEffect(() => {
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setQuickSearchOpen((prev) => {
+          const next = !prev;
+          if (next) {
+            setLibraryOpen(false);
+            setOpenRepoModalOpen(false);
+            setStackFinderOpen(false);
+          }
+          return next;
+        });
+      }
+    };
+    window.addEventListener('keydown', handleGlobalKeyDown);
+    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
   }, []);
 
   // Load up to 3 real public curators for the homepage Featured Curators section
@@ -2418,6 +2497,29 @@ export default function App() {
     setOpenRepoModalOpen(true);
   };
 
+  const buildFallbackBrowseOrigin = (matched: StoreApp | null): RepoBrowseOrigin => {
+    if (matched?.category) {
+      const slug = toCategorySlug(matched.category);
+      return {
+        backLabel: matched.category,
+        backPath: `/categories/${slug}`,
+        crumbs: [
+          { label: 'Home', path: '/' },
+          { label: 'Categories', path: '/categories' },
+          { label: matched.category, path: `/categories/${slug}` },
+        ],
+      };
+    }
+    return {
+      backLabel: 'Directory',
+      backPath: '/apps',
+      crumbs: [
+        { label: 'Home', path: '/' },
+        { label: 'Directory', path: '/apps' },
+      ],
+    };
+  };
+
   const openRepository = (owner: string, repo: string, initialApp?: StoreApp | null) => {
     if (checkIsOffline()) {
       notifyOfflineBlocked(
@@ -2433,7 +2535,208 @@ export default function App() {
           a.repo.toLowerCase() === repo.toLowerCase()
       ) ??
       null;
+
+    // Capture the parent category, search, or page context when entering repo inspection
+    if (selectedRepo === null) {
+      if (activeRoute.kind === 'apps' && searchModeActive) {
+        if (activeHub) {
+          setRepoBrowseOrigin({
+            backLabel: activeHub.title,
+            backPath: '/apps',
+            preserveSearchMode: true,
+            crumbs: [
+              { label: 'Home', path: '/' },
+              { label: 'Directory', path: '/apps', clearSearchOnReturn: true },
+              { label: activeHub.title, path: '/apps', preserveSearchMode: true },
+            ],
+          });
+        } else if (activeSearchQuery.trim()) {
+          const queryLabel = `Search: “${activeSearchQuery.trim()}”`;
+          setRepoBrowseOrigin({
+            backLabel: queryLabel,
+            backPath: '/apps',
+            preserveSearchMode: true,
+            crumbs: [
+              { label: 'Home', path: '/' },
+              { label: 'Directory', path: '/apps', clearSearchOnReturn: true },
+              { label: queryLabel, path: '/apps', preserveSearchMode: true },
+            ],
+          });
+        } else {
+          setRepoBrowseOrigin({
+            backLabel: 'Filtered Search',
+            backPath: '/apps',
+            preserveSearchMode: true,
+            crumbs: [
+              { label: 'Home', path: '/' },
+              { label: 'Directory', path: '/apps', clearSearchOnReturn: true },
+              { label: 'Filtered Search', path: '/apps', preserveSearchMode: true },
+            ],
+          });
+        }
+      } else if (activeRoute.kind === 'apps') {
+        if (catalogState.category !== 'All Apps') {
+          setRepoBrowseOrigin({
+            backLabel: catalogState.category,
+            backPath: '/apps',
+            preserveSearchMode: true,
+            crumbs: [
+              { label: 'Home', path: '/' },
+              { label: 'Directory', path: '/apps', clearSearchOnReturn: true },
+              { label: catalogState.category, path: '/apps', preserveSearchMode: true },
+            ],
+          });
+        } else if (matched?.category) {
+          const slug = toCategorySlug(matched.category);
+          setRepoBrowseOrigin({
+            backLabel: 'Directory',
+            backPath: '/apps',
+            crumbs: [
+              { label: 'Home', path: '/' },
+              { label: 'Directory', path: '/apps' },
+              { label: matched.category, path: `/categories/${slug}` },
+            ],
+          });
+        } else {
+          setRepoBrowseOrigin({
+            backLabel: 'Directory',
+            backPath: '/apps',
+            crumbs: [
+              { label: 'Home', path: '/' },
+              { label: 'Directory', path: '/apps' },
+            ],
+          });
+        }
+      } else if (activeRoute.kind === 'category-detail') {
+        const catMeta = getCategoryBySlug(activeRoute.slug);
+        const catLabel = catMeta?.name ?? activeRoute.slug;
+        setRepoBrowseOrigin({
+          backLabel: catLabel,
+          backPath: `/categories/${activeRoute.slug}`,
+          crumbs: [
+            { label: 'Home', path: '/' },
+            { label: 'Categories', path: '/categories' },
+            { label: catLabel, path: `/categories/${activeRoute.slug}` },
+          ],
+        });
+      } else if (activeRoute.kind === 'categories') {
+        setRepoBrowseOrigin({
+          backLabel: 'Categories',
+          backPath: '/categories',
+          crumbs: [
+            { label: 'Home', path: '/' },
+            { label: 'Categories', path: '/categories' },
+          ],
+        });
+      } else if (activeRoute.kind === 'collection-detail') {
+        const collectionLabel = activeRoute.slug
+          .replace(/-/g, ' ')
+          .replace(/\b\w/g, (c) => c.toUpperCase());
+        setRepoBrowseOrigin({
+          backLabel: collectionLabel,
+          backPath: `/collections/${activeRoute.slug}`,
+          crumbs: [
+            { label: 'Home', path: '/' },
+            { label: 'Collections', path: '/collections' },
+            { label: collectionLabel, path: `/collections/${activeRoute.slug}` },
+          ],
+        });
+      } else if (activeRoute.kind === 'collections') {
+        setRepoBrowseOrigin({
+          backLabel: 'Collections',
+          backPath: '/collections',
+          crumbs: [
+            { label: 'Home', path: '/' },
+            { label: 'Collections', path: '/collections' },
+          ],
+        });
+      } else if (activeRoute.kind === 'trending') {
+        setRepoBrowseOrigin({
+          backLabel: 'Trending',
+          backPath: '/trending',
+          crumbs: [
+            { label: 'Home', path: '/' },
+            { label: 'Trending', path: '/trending' },
+          ],
+        });
+      } else if (activeRoute.kind === 'alternatives') {
+        setRepoBrowseOrigin({
+          backLabel: 'OSS Alternatives',
+          backPath: '/alternatives',
+          crumbs: [
+            { label: 'Home', path: '/' },
+            { label: 'OSS Alternatives', path: '/alternatives' },
+          ],
+        });
+      } else if (activeRoute.kind === 'rankings') {
+        setRepoBrowseOrigin({
+          backLabel: 'Rankings',
+          backPath: '/rankings',
+          crumbs: [
+            { label: 'Home', path: '/' },
+            { label: 'Rankings', path: '/rankings' },
+          ],
+        });
+      } else if (activeRoute.kind === 'reviews' || activeRoute.kind === 'review-detail') {
+        setRepoBrowseOrigin({
+          backLabel: 'Reviews',
+          backPath: '/reviews',
+          crumbs: [
+            { label: 'Home', path: '/' },
+            { label: 'Reviews', path: '/reviews' },
+          ],
+        });
+      } else if (activeRoute.kind === 'public-profile') {
+        const handle = `@${activeRoute.username}`;
+        setRepoBrowseOrigin({
+          backLabel: handle,
+          backPath: `/u/${activeRoute.username}`,
+          crumbs: [
+            { label: 'Home', path: '/' },
+            { label: 'Members', path: '/members' },
+            { label: handle, path: `/u/${activeRoute.username}` },
+          ],
+        });
+      } else if (activeRoute.kind === 'my-apps') {
+        setRepoBrowseOrigin({
+          backLabel: 'My Apps',
+          backPath: '/my-apps',
+          crumbs: [
+            { label: 'Home', path: '/' },
+            { label: 'My Apps', path: '/my-apps' },
+          ],
+        });
+      } else if (activeRoute.kind === 'my-collections') {
+        setRepoBrowseOrigin({
+          backLabel: 'My Collections',
+          backPath: '/my-collections',
+          crumbs: [
+            { label: 'Home', path: '/' },
+            { label: 'My Collections', path: '/my-collections' },
+          ],
+        });
+      } else if (
+        activeRoute.kind === 'dashboard' ||
+        activeRoute.kind === 'my-reviews' ||
+        activeRoute.kind === 'my-achievements'
+      ) {
+        setRepoBrowseOrigin({
+          backLabel: 'Dashboard',
+          backPath: '/dashboard',
+          crumbs: [
+            { label: 'Home', path: '/' },
+            { label: 'Dashboard', path: '/dashboard' },
+          ],
+        });
+      } else {
+        setRepoBrowseOrigin(buildFallbackBrowseOrigin(matched));
+      }
+    } else if (!repoBrowseOrigin) {
+      setRepoBrowseOrigin(buildFallbackBrowseOrigin(matched));
+    }
+
     recordRepoVisit(`${owner}/${repo}`);
+    setQuickSearchOpen(false);
     setAppsHubsOpen(false);
     setHeroFiltersOpen(false);
     setStackFinderOpen(false);
@@ -2524,6 +2827,7 @@ export default function App() {
     }
     setSearchInput(rawQuery);
     setActiveHub(null);
+    setQuickSearchOpen(false);
     setAppsHubsOpen(false);
     void runGitHubSearch(rawQuery, searchSort, 1, true, searchFilters, null);
     if ((trimmed || hasFilters) && !parseRepoInput(rawQuery)) {
@@ -2926,6 +3230,7 @@ export default function App() {
       const [pathnamePart, searchPart] = rawPath.split('?');
       const parsed = parseAppRoute(pathnamePart || '/', searchPart ? `?${searchPart}` : '');
       setLibraryOpen(false);
+      setQuickSearchOpen(false);
       setAppsHubsOpen(false);
       setActiveShareRoute(null);
       setActiveRepoShareRoute(null);
@@ -3015,7 +3320,10 @@ export default function App() {
         libraryCount={library.length}
         isSignedIn={Boolean(user)}
         activeView={headerActiveView}
+        isInspectingRepo={isInspectingRepo}
+        inspectedRepoLabel={selectedRepo ? `${selectedRepo.owner}/${selectedRepo.repo}` : null}
         onNavigate={navigateToPath}
+        onOpenQuickSearch={() => setQuickSearchOpen(true)}
         onOpenRepoModal={handleOpenRepoModal}
         onOpenCompare={() => setCompareModalOpen(true)}
         onOpenLibraryDrawer={() => setLibraryOpen(true)}
@@ -3028,62 +3336,105 @@ export default function App() {
 
       <main id="main-content" className="flex-1">
         {isInspectingRepo && selectedRepo ? (
-          <RepoDetailView
-            owner={selectedRepo.owner}
-            repo={selectedRepo.repo}
-            initialApp={selectedRepo.initialApp}
-            isSaved={savedSet.has(`${selectedRepo.owner}/${selectedRepo.repo}`)}
-            savedItem={
-              library.find(
-                (i) => i.fullName === `${selectedRepo.owner}/${selectedRepo.repo}`
-              ) ?? null
-            }
-            collections={collections}
-            isCompared={comparedSet.has(`${selectedRepo.owner}/${selectedRepo.repo}`)}
-            comparedSet={comparedSet}
-            user={user}
-            githubUsername={githubUsername}
-            currentUsername={userProfile.publicProfileSlug}
-            currentPhotoUrl={userProfile.photoUrl ?? user?.photoURL ?? null}
-            currentMembershipLevel={userReputation.level}
-            blockedUids={blockedUids}
-            sharedFinding={sharedRepoFinding}
-            onDismissSharedFinding={() => {
-              setSharedRepoFinding(null);
-              setActiveRepoShareRoute(null);
-              clearShareUrlParams();
-            }}
-            onOpenAuth={() => (user ? setLibraryOpen(true) : setAuthModalOpen(true))}
-            onOpenMemberProfile={handleOpenPublicProfile}
-            onBlockAuthor={(authorUid, authorName, authorUsername) =>
-              handleBlockMember({
-                ownerUid: authorUid,
-                displayName: authorName,
-                slug: authorUsername,
-              })
-            }
-            onReportReview={handleSubmitModerationReport}
-            onBack={() => {
+          (() => {
+            const effectiveOrigin =
+              repoBrowseOrigin ?? buildFallbackBrowseOrigin(selectedRepo.initialApp ?? null);
+            const returnToContext = (
+              targetPath: string,
+              options?: { preserveSearchMode?: boolean; clearSearchOnReturn?: boolean }
+            ) => {
               setSelectedRepo(null);
               setActiveRepoShareRoute(null);
               setSharedRepoFinding(null);
               setSharedRepoError(null);
               clearShareUrlParams();
-              setActiveRoute({ kind: 'apps' });
-              pushAppPath('/apps');
-            }}
-            onSelectRepo={(nextOwner, nextRepo, nextInitialApp) => {
-              setSharedRepoFinding(null);
-              setActiveRepoShareRoute(null);
-              clearShareUrlParams();
-              openRepository(nextOwner, nextRepo, nextInitialApp);
-            }}
-            onToggleSave={handleToggleSave}
-            onUpdateItemCuration={handleUpdateItemCuration}
-            onToggleCompare={handleToggleCompare}
-            onOpenCompare={() => setCompareModalOpen(true)}
-            onReleaseSnapshot={recordRepoVisit}
-          />
+
+              if (options?.clearSearchOnReturn) {
+                clearSearch();
+                setCatalogState(INITIAL_CURATED_CATALOG_STATE);
+                setActiveRoute({ kind: 'apps' });
+                pushAppPath('/apps');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+                return;
+              }
+
+              if (options?.preserveSearchMode) {
+                setActiveRoute({ kind: 'apps' });
+                pushAppPath('/apps');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+                return;
+              }
+
+              navigateToPath(targetPath);
+            };
+
+            const repoBreadcrumbs: RepoBreadcrumbItem[] = effectiveOrigin.crumbs.map((crumb) => ({
+              label: crumb.label,
+              href: crumb.path,
+              onClick: () =>
+                returnToContext(crumb.path, {
+                  preserveSearchMode: crumb.preserveSearchMode,
+                  clearSearchOnReturn: crumb.clearSearchOnReturn,
+                }),
+            }));
+
+            return (
+              <RepoDetailView
+                owner={selectedRepo.owner}
+                repo={selectedRepo.repo}
+                initialApp={selectedRepo.initialApp}
+                breadcrumbs={repoBreadcrumbs}
+                backLabel={effectiveOrigin.backLabel}
+                isSaved={savedSet.has(`${selectedRepo.owner}/${selectedRepo.repo}`)}
+                savedItem={
+                  library.find(
+                    (i) => i.fullName === `${selectedRepo.owner}/${selectedRepo.repo}`
+                  ) ?? null
+                }
+                collections={collections}
+                isCompared={comparedSet.has(`${selectedRepo.owner}/${selectedRepo.repo}`)}
+                comparedSet={comparedSet}
+                user={user}
+                githubUsername={githubUsername}
+                currentUsername={userProfile.publicProfileSlug}
+                currentPhotoUrl={userProfile.photoUrl ?? user?.photoURL ?? null}
+                currentMembershipLevel={userReputation.level}
+                blockedUids={blockedUids}
+                sharedFinding={sharedRepoFinding}
+                onDismissSharedFinding={() => {
+                  setSharedRepoFinding(null);
+                  setActiveRepoShareRoute(null);
+                  clearShareUrlParams();
+                }}
+                onOpenAuth={() => (user ? setLibraryOpen(true) : setAuthModalOpen(true))}
+                onOpenMemberProfile={handleOpenPublicProfile}
+                onBlockAuthor={(authorUid, authorName, authorUsername) =>
+                  handleBlockMember({
+                    ownerUid: authorUid,
+                    displayName: authorName,
+                    slug: authorUsername,
+                  })
+                }
+                onReportReview={handleSubmitModerationReport}
+                onBack={() =>
+                  returnToContext(effectiveOrigin.backPath, {
+                    preserveSearchMode: effectiveOrigin.preserveSearchMode,
+                  })
+                }
+                onSelectRepo={(nextOwner, nextRepo, nextInitialApp) => {
+                  setSharedRepoFinding(null);
+                  setActiveRepoShareRoute(null);
+                  clearShareUrlParams();
+                  openRepository(nextOwner, nextRepo, nextInitialApp);
+                }}
+                onToggleSave={handleToggleSave}
+                onUpdateItemCuration={handleUpdateItemCuration}
+                onToggleCompare={handleToggleCompare}
+                onOpenCompare={() => setCompareModalOpen(true)}
+                onReleaseSnapshot={recordRepoVisit}
+              />
+            );
+          })()
         ) : sharedRepoLoading ? (
           <div className="max-w-xl mx-auto px-6 py-20 text-center">
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] p-10">
@@ -3566,8 +3917,14 @@ export default function App() {
 
             {showNonCoreDiscoveryUI && appsHubsOpen && (
               <TopicHubsStrip
+                variant="panel"
                 activeHubId={activeHub?.id ?? null}
                 onSelectHub={handleSelectTopicHub}
+                onOpenStackFinder={() => {
+                  setAppsHubsOpen(false);
+                  setStackFinderOpen(true);
+                }}
+                onClose={() => setAppsHubsOpen(false)}
               />
             )}
 
@@ -4021,8 +4378,10 @@ export default function App() {
             {/* Home Page Section 2: Curated Tech Stack & Topic Hubs */}
             {showNonCoreDiscoveryUI && (
               <TopicHubsStrip
+                variant="section"
                 activeHubId={activeHub?.id ?? null}
                 onSelectHub={handleSelectTopicHub}
+                onOpenStackFinder={() => setStackFinderOpen(true)}
               />
             )}
 
@@ -4307,6 +4666,25 @@ export default function App() {
         onUpdateItemCuration={handleUpdateItemCuration}
         onSyncGitHubStars={handleSyncGitHubStars}
         onPreviewSharedRoute={handlePreviewSharedRoute}
+      />
+
+      {/* Global Quick Search Modal (Command+K / Control+K) */}
+      <QuickSearchModal
+        open={quickSearchOpen}
+        onClose={() => setQuickSearchOpen(false)}
+        value={searchInput}
+        onChange={setSearchInput}
+        onSubmitSearch={handleExecuteSearch}
+        onSelectRepo={handleSelectSuggestedRepo}
+        onClear={clearSearch}
+        history={searchHistory}
+        onRemoveHistoryItem={handleRemoveSearchHistoryItem}
+        onClearHistory={handleClearSearchHistory}
+        curatedApps={CURATED_APPS}
+        repoVisits={repoVisits}
+        latestReleases={latestReleases}
+        onCheckRepoReleases={checkRepoReleases}
+        isOffline={isOffline}
       />
 
       {/* Open Any Repo Modal */}

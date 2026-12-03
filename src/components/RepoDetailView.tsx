@@ -5,6 +5,7 @@ import {
   Bookmark,
   BookOpen,
   Check,
+  ChevronRight,
   Clock,
   Copy,
   Download,
@@ -12,6 +13,7 @@ import {
   GitCommitHorizontal,
   GitCompareArrows,
   Globe,
+  Link2,
   Loader2,
   Package,
   Scale,
@@ -22,6 +24,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import type { User } from 'firebase/auth';
 import type {
   GitHubContributorsSummary,
@@ -90,15 +93,30 @@ import { assessMaintenanceRisk } from '../lib/repoAlternatives';
 import {
   deleteRepoReview,
   fetchRepoCommunityData,
+  publishSharedRepoLink,
   toggleRepoUpvote,
   upsertRepoReview,
 } from '../lib/firebase';
-import type { RepoDetailTabId, SharedRepoFinding } from '../lib/libraryShare';
+import {
+  buildCloudRepoShareUrl,
+  buildDirectRepoShareUrl,
+  isValidShareId,
+  type RepoDetailTabId,
+  type SharedRepoFinding,
+} from '../lib/libraryShare';
+
+export interface RepoBreadcrumbItem {
+  label: string;
+  href?: string;
+  onClick?: () => void;
+}
 
 interface RepoDetailViewProps {
   owner: string;
   repo: string;
   initialApp?: StoreApp | null;
+  breadcrumbs?: RepoBreadcrumbItem[];
+  backLabel?: string;
   isSaved: boolean;
   savedItem?: LibraryItem | null;
   collections?: LibraryCollection[];
@@ -129,6 +147,16 @@ interface RepoDetailViewProps {
 }
 
 type DetailTab = RepoDetailTabId;
+
+const DETAIL_TAB_ORDER: DetailTab[] = [
+  'overview',
+  'readme',
+  'analytics',
+  'releases',
+  'dependencies',
+  'files',
+  'details',
+];
 
 const PLATFORM_ORDER: AssetPlatform[] = [
   'macOS',
@@ -171,6 +199,8 @@ export default function RepoDetailView({
   owner,
   repo,
   initialApp,
+  breadcrumbs,
+  backLabel,
   isSaved,
   savedItem,
   collections = [],
@@ -196,7 +226,20 @@ export default function RepoDetailView({
   onOpenCompare,
   onReleaseSnapshot,
 }: RepoDetailViewProps) {
+  const prefersReducedMotion = useReducedMotion();
   const [activeTab, setActiveTab] = useState<DetailTab>(sharedFinding?.activeTab ?? 'overview');
+  const [tabDirection, setTabDirection] = useState<1 | -1>(1);
+
+  const handleSelectTab = useCallback(
+    (nextTab: DetailTab) => {
+      if (nextTab === activeTab) return;
+      const prevIdx = DETAIL_TAB_ORDER.indexOf(activeTab);
+      const nextIdx = DETAIL_TAB_ORDER.indexOf(nextTab);
+      setTabDirection(nextIdx >= prevIdx ? 1 : -1);
+      setActiveTab(nextTab);
+    },
+    [activeTab]
+  );
   const [shareModalOpen, setShareModalOpen] = useState(false);
   const [repoData, setRepoData] = useState<GitHubRepoResponse | null>(null);
   const [releases, setReleases] = useState<GitHubRelease[]>([]);
@@ -231,11 +274,15 @@ export default function RepoDetailView({
   );
   const [copiedCmd, setCopiedCmd] = useState(false);
   const [cloneCopied, setCloneCopied] = useState(false);
+  const [copyLinkStatus, setCopyLinkStatus] = useState<'idle' | 'generating' | 'copied'>('idle');
   const [shareStatus, setShareStatus] = useState<'idle' | 'shared' | 'copied'>('idle');
   const [toastFeedback, setToastFeedback] = useState<{ label: string; detail: string } | null>(null);
   const shareToastTimerRef = useRef<number | null>(null);
   const cloneCopiedTimerRef = useRef<number | null>(null);
   const cmdCopiedTimerRef = useRef<number | null>(null);
+  const copyLinkTimerRef = useRef<number | null>(null);
+  const copyLinkRequestIdRef = useRef(0);
+  const cachedShareLinkRef = useRef<{ key: string; url: string; mode: 'cloud' | 'url' } | null>(null);
 
   // Dependencies tab state (lazy-loaded on tab activation)
   const [dependenciesData, setDependenciesData] = useState<GitHubRepoDependenciesResponse | null>(null);
@@ -291,6 +338,9 @@ export default function RepoDetailView({
     setAnalyticsLoaded(false);
     setCopiedCmd(false);
     setCloneCopied(false);
+    copyLinkRequestIdRef.current += 1;
+    cachedShareLinkRef.current = null;
+    setCopyLinkStatus('idle');
     setShareStatus('idle');
     setToastFeedback(null);
     if (shareToastTimerRef.current !== null) {
@@ -304,6 +354,10 @@ export default function RepoDetailView({
     if (cmdCopiedTimerRef.current !== null) {
       window.clearTimeout(cmdCopiedTimerRef.current);
       cmdCopiedTimerRef.current = null;
+    }
+    if (copyLinkTimerRef.current !== null) {
+      window.clearTimeout(copyLinkTimerRef.current);
+      copyLinkTimerRef.current = null;
     }
     setInstallMethod(initialApp?.installHint ? 'hint' : 'git');
 
@@ -703,6 +757,9 @@ export default function RepoDetailView({
       if (cmdCopiedTimerRef.current !== null) {
         window.clearTimeout(cmdCopiedTimerRef.current);
       }
+      if (copyLinkTimerRef.current !== null) {
+        window.clearTimeout(copyLinkTimerRef.current);
+      }
     };
   }, []);
 
@@ -807,6 +864,124 @@ export default function RepoDetailView({
     installHint: initialApp?.installHint,
     coverImage: initialApp?.coverImage || '',
     avatarUrl: repoData?.owner?.avatar_url || initialApp?.avatarUrl,
+  };
+
+  const handleCopyShareableLink = async () => {
+    if (copyLinkStatus === 'generating') return;
+
+    const matchingFinding =
+      sharedFinding &&
+      sharedFinding.owner.toLowerCase() === owner.toLowerCase() &&
+      sharedFinding.repo.toLowerCase() === repo.toLowerCase()
+        ? sharedFinding
+        : null;
+
+    const canPublishCloud = Boolean(user && user.emailVerified);
+    const personalNote = savedItem?.note?.trim() ?? '';
+    const personalTags = savedItem?.tags ?? [];
+    const effectiveNote = personalNote || matchingFinding?.note?.trim() || '';
+    const effectiveTags = personalTags.length > 0 ? personalTags : matchingFinding?.tags ?? [];
+
+    const rawDisplayName = user?.displayName?.trim() ?? '';
+    const safeUserDisplayName =
+      rawDisplayName &&
+      !rawDisplayName.includes('@gmail.') &&
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawDisplayName)
+        ? rawDisplayName.slice(0, 60)
+        : undefined;
+    const effectiveCurator = githubUsername
+      ? `@${githubUsername}`
+      : safeUserDisplayName ?? matchingFinding?.curator ?? undefined;
+
+    const cacheKey = `${owner.toLowerCase()}/${repo.toLowerCase()}::${activeTab}::${effectiveNote}::${effectiveTags.join('|')}::${effectiveCurator ?? ''}::${canPublishCloud ? 'cloud' : 'url'}`;
+    const requestId = ++copyLinkRequestIdRef.current;
+
+    let resolvedUrl = '';
+    let resolvedMode: 'cloud' | 'url' = 'url';
+
+    if (cachedShareLinkRef.current && cachedShareLinkRef.current.key === cacheKey) {
+      resolvedUrl = cachedShareLinkRef.current.url;
+      resolvedMode = cachedShareLinkRef.current.mode;
+    } else if (
+      matchingFinding &&
+      matchingFinding.source === 'cloud' &&
+      isValidShareId(matchingFinding.id) &&
+      (matchingFinding.activeTab ?? 'overview') === activeTab &&
+      !personalNote &&
+      personalTags.length === 0
+    ) {
+      resolvedUrl = buildCloudRepoShareUrl(matchingFinding.id);
+      resolvedMode = 'cloud';
+      cachedShareLinkRef.current = { key: cacheKey, url: resolvedUrl, mode: resolvedMode };
+    } else if (canPublishCloud && user && user.emailVerified) {
+      setCopyLinkStatus('generating');
+      try {
+        const published = await publishSharedRepoLink(user, {
+          owner: currentStoreApp.owner,
+          repo: currentStoreApp.repo,
+          name: currentStoreApp.name,
+          description: currentStoreApp.description || currentStoreApp.tagline || '',
+          category: currentStoreApp.category || 'Developer Tools',
+          language: currentStoreApp.language || 'Multi-language',
+          stars: currentStoreApp.stars ?? 0,
+          defaultBranch: currentStoreApp.defaultBranch || 'main',
+          curator: effectiveCurator ?? null,
+          note: effectiveNote || null,
+          tags: effectiveTags,
+          activeTab,
+        });
+        if (requestId !== copyLinkRequestIdRef.current) return;
+        resolvedUrl = buildCloudRepoShareUrl(published.shareId);
+        resolvedMode = 'cloud';
+        cachedShareLinkRef.current = { key: cacheKey, url: resolvedUrl, mode: resolvedMode };
+      } catch {
+        if (requestId !== copyLinkRequestIdRef.current) return;
+        resolvedUrl = buildDirectRepoShareUrl({
+          owner: currentStoreApp.owner,
+          repo: currentStoreApp.repo,
+          curator: effectiveCurator ?? null,
+          note: effectiveNote || null,
+          tags: effectiveTags,
+          activeTab,
+        });
+        resolvedMode = 'url';
+        cachedShareLinkRef.current = { key: cacheKey, url: resolvedUrl, mode: resolvedMode };
+      }
+    } else {
+      resolvedUrl = buildDirectRepoShareUrl({
+        owner: currentStoreApp.owner,
+        repo: currentStoreApp.repo,
+        curator: effectiveCurator ?? null,
+        note: effectiveNote || null,
+        tags: effectiveTags,
+        activeTab,
+      });
+      resolvedMode = 'url';
+      cachedShareLinkRef.current = { key: cacheKey, url: resolvedUrl, mode: resolvedMode };
+    }
+
+    if (requestId !== copyLinkRequestIdRef.current) return;
+
+    const copied = await copyTextWithFallback(resolvedUrl);
+    if (requestId !== copyLinkRequestIdRef.current) return;
+
+    if (copied) {
+      setCopyLinkStatus('copied');
+      if (copyLinkTimerRef.current !== null) {
+        window.clearTimeout(copyLinkTimerRef.current);
+      }
+      copyLinkTimerRef.current = window.setTimeout(() => {
+        setCopyLinkStatus('idle');
+        copyLinkTimerRef.current = null;
+      }, 2200);
+      showToastFeedback(
+        resolvedMode === 'cloud' ? 'Permanent link copied' : 'Shareable link copied',
+        resolvedUrl
+      );
+    } else {
+      setCopyLinkStatus('idle');
+      setShareModalOpen(true);
+    }
   };
 
   const repoHealth = useMemo(
@@ -935,6 +1110,14 @@ export default function RepoDetailView({
     return { languageEntries: top, totalLanguageBytes: total };
   }, [languages]);
 
+  const resolvedBreadcrumbs: RepoBreadcrumbItem[] =
+    breadcrumbs && breadcrumbs.length > 0
+      ? breadcrumbs
+      : [{ label: 'Directory', href: '/apps', onClick: onBack }];
+
+  const resolvedBackLabel =
+    backLabel || resolvedBreadcrumbs[resolvedBreadcrumbs.length - 1]?.label || 'Directory';
+
   return (
     <div
       key={`${owner}/${repo}`}
@@ -947,11 +1130,12 @@ export default function RepoDetailView({
             <button
               type="button"
               onClick={onBack}
-              aria-label="Back to Storefront"
+              aria-label={`Back to ${resolvedBackLabel}`}
+              title={`Return to ${resolvedBackLabel}`}
               className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-700 dark:text-slate-200 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <ArrowLeft className="w-4 h-4 shrink-0" />
-              <span className="hidden sm:inline">Storefront</span>
+              <span className="hidden sm:inline max-w-[170px] truncate">{resolvedBackLabel}</span>
             </button>
 
             <span
@@ -1002,7 +1186,7 @@ export default function RepoDetailView({
                 href={safeHomepage}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="hidden lg:inline-flex items-center gap-1.5 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] transition-colors whitespace-nowrap"
+                className="hidden xl:inline-flex items-center gap-1.5 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] transition-colors whitespace-nowrap"
               >
                 <Globe className="w-3.5 h-3.5" />
                 <span>Website</span>
@@ -1038,7 +1222,7 @@ export default function RepoDetailView({
               onClick={handleCopyCloneUrl}
               title={safeCloneUrl}
               aria-label={`Copy Git clone URL ${safeCloneUrl} to clipboard`}
-              className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 cloneCopied
                   ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-400'
                   : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] text-[#111318] dark:text-slate-100 hover:border-slate-300 dark:hover:border-slate-600'
@@ -1053,8 +1237,43 @@ export default function RepoDetailView({
             </button>
             <button
               type="button"
+              onClick={() => void handleCopyShareableLink()}
+              disabled={copyLinkStatus === 'generating'}
+              title={`Copy permanent shareable link for ${owner}/${repo}`}
+              aria-label={`Copy shareable link for ${owner}/${repo} to clipboard`}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-65 ${
+                copyLinkStatus === 'copied'
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-400'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] text-[#111318] dark:text-slate-100 hover:border-[#1D4ED8]/40 hover:text-[#1D4ED8] dark:hover:border-[#60A5FA]/45 dark:hover:text-[#60A5FA]'
+              }`}
+            >
+              {copyLinkStatus === 'generating' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
+              ) : copyLinkStatus === 'copied' ? (
+                <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              ) : (
+                <Link2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              )}
+              <span className="hidden lg:inline">
+                {copyLinkStatus === 'generating'
+                  ? 'Generating…'
+                  : copyLinkStatus === 'copied'
+                    ? 'Link Copied'
+                    : 'Copy Shareable Link'}
+              </span>
+              <span className="hidden sm:inline lg:hidden">
+                {copyLinkStatus === 'generating'
+                  ? 'Generating…'
+                  : copyLinkStatus === 'copied'
+                    ? 'Copied!'
+                    : 'Copy Link'}
+              </span>
+            </button>
+            <button
+              type="button"
               onClick={handleShare}
-              aria-label={`Generate a persistent shareable link for ${owner}/${repo}`}
+              title={`Customize shareable link, note & QR code for ${owner}/${repo}`}
+              aria-label={`Customize shareable link and QR code for ${owner}/${repo}`}
               className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 shareStatus === 'copied'
                   ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-400'
@@ -1066,7 +1285,7 @@ export default function RepoDetailView({
               ) : (
                 <Share2 className="w-3.5 h-3.5 shrink-0" />
               )}
-              <span className="hidden sm:inline">{shareStatus === 'copied' ? 'Link Copied' : 'Share'}</span>
+              <span className="hidden xl:inline">{shareStatus === 'copied' ? 'Link Copied' : 'Share'}</span>
             </button>
           </div>
         </div>
@@ -1149,7 +1368,7 @@ export default function RepoDetailView({
               onClick={onBack}
               className="px-4 py-2 text-sm font-medium rounded-lg bg-[#111318] dark:bg-slate-100 text-white dark:text-[#0B0E14] hover:bg-[#1D4ED8] dark:hover:bg-[#3B82F6] dark:hover:text-white transition-colors cursor-pointer"
             >
-              Return to Storefront
+              Return to {resolvedBackLabel}
             </button>
             <a
               href={safeGitHubUrl}
@@ -1163,7 +1382,81 @@ export default function RepoDetailView({
         </div>
       ) : (
         <>
-        <div className="mt-8 grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
+        <nav
+          aria-label="Breadcrumb"
+          className="mt-5 flex items-center justify-between gap-4 pb-3.5 border-b border-slate-200/75 dark:border-slate-800/75"
+        >
+          <ol className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 min-w-0 overflow-x-auto whitespace-nowrap refined-scrollbar py-0.5">
+            {resolvedBreadcrumbs.map((crumb, idx) => (
+              <li
+                key={`${crumb.label}-${idx}`}
+                className="inline-flex items-center gap-1.5 shrink-0"
+              >
+                {idx > 0 && (
+                  <ChevronRight
+                    className="w-3.5 h-3.5 text-slate-400 dark:text-slate-600 shrink-0"
+                    aria-hidden="true"
+                  />
+                )}
+                {crumb.href ? (
+                  <a
+                    href={crumb.href}
+                    onClick={(e) => {
+                      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+                        return;
+                      }
+                      if (crumb.onClick) {
+                        e.preventDefault();
+                        crumb.onClick();
+                      }
+                    }}
+                    title={crumb.label}
+                    className="max-w-[180px] sm:max-w-[260px] truncate hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] hover:underline underline-offset-2 transition-colors"
+                  >
+                    {crumb.label}
+                  </a>
+                ) : crumb.onClick ? (
+                  <button
+                    type="button"
+                    onClick={crumb.onClick}
+                    title={crumb.label}
+                    className="max-w-[180px] sm:max-w-[260px] truncate hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] hover:underline underline-offset-2 transition-colors cursor-pointer"
+                  >
+                    {crumb.label}
+                  </button>
+                ) : (
+                  <span className="max-w-[180px] sm:max-w-[260px] truncate" title={crumb.label}>
+                    {crumb.label}
+                  </span>
+                )}
+              </li>
+            ))}
+            <li className="inline-flex items-center gap-1.5 min-w-0 shrink-0">
+              <ChevronRight
+                className="w-3.5 h-3.5 text-slate-400 dark:text-slate-600 shrink-0"
+                aria-hidden="true"
+              />
+              <span
+                aria-current="page"
+                title={`${owner}/${repo}`}
+                className="font-medium text-[#111318] dark:text-slate-100 max-w-[180px] sm:max-w-[280px] truncate"
+              >
+                {displayName}
+              </span>
+            </li>
+          </ol>
+
+          <button
+            type="button"
+            onClick={onBack}
+            className="hidden sm:inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <ArrowLeft className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span className="max-w-[220px] truncate">Back to {resolvedBackLabel}</span>
+          </button>
+        </nav>
+
+        <div className="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
           {/* Left Content Column (8 cols) */}
           <div className="lg:col-span-8 min-w-0">
             {/* App Title Header */}
@@ -1288,7 +1581,7 @@ export default function RepoDetailView({
             <div
               role="tablist"
               aria-label="Repository sections"
-              className="mt-6 flex items-center gap-1 p-1 bg-[#ECEFF4] dark:bg-[#191F2C] rounded-lg w-fit max-w-full overflow-x-auto"
+              className="mt-6 flex items-center gap-1 p-1 bg-[#ECEFF4] dark:bg-[#191F2C] rounded-lg w-fit max-w-full overflow-x-auto refined-scrollbar"
             >
               {(
                 [
@@ -1306,26 +1599,66 @@ export default function RepoDetailView({
                   { id: 'files', label: 'Source Browser' },
                   { id: 'details', label: 'Details' },
                 ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === tab.id}
-                  onClick={() => setActiveTab(tab.id)}
-                  className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
-                    activeTab === tab.id
-                      ? 'bg-white dark:bg-[#242C3D] text-[#111318] dark:text-slate-100 shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
+              ).map((tab) => {
+                const isSelected = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    id={`repo-tab-${tab.id}`}
+                    type="button"
+                    role="tab"
+                    aria-selected={isSelected}
+                    aria-controls={`repo-tabpanel-${tab.id}`}
+                    onClick={() => handleSelectTab(tab.id)}
+                    className={`relative px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
+                      isSelected
+                        ? 'text-[#111318] dark:text-slate-100'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100'
+                    }`}
+                  >
+                    {isSelected && (
+                      <motion.span
+                        layoutId="repo-detail-active-tab-pill"
+                        aria-hidden="true"
+                        transition={
+                          prefersReducedMotion
+                            ? { duration: 0 }
+                            : { type: 'spring', stiffness: 480, damping: 36, mass: 0.7 }
+                        }
+                        className="absolute inset-0 rounded-md bg-white dark:bg-[#242C3D] shadow-xs"
+                      />
+                    )}
+                    <span className="relative z-10">{tab.label}</span>
+                  </button>
+                );
+              })}
             </div>
 
             {/* Tab Panel Content */}
             <div className="mt-6">
+              <AnimatePresence mode="wait" initial={false}>
+                <motion.div
+                  key={activeTab}
+                  id={`repo-tabpanel-${activeTab}`}
+                  role="tabpanel"
+                  aria-labelledby={`repo-tab-${activeTab}`}
+                  initial={
+                    prefersReducedMotion
+                      ? { opacity: 1 }
+                      : { opacity: 0, x: tabDirection * 12, y: 2 }
+                  }
+                  animate={{ opacity: 1, x: 0, y: 0 }}
+                  exit={
+                    prefersReducedMotion
+                      ? { opacity: 1 }
+                      : { opacity: 0, x: tabDirection * -8, y: -1 }
+                  }
+                  transition={
+                    prefersReducedMotion
+                      ? { duration: 0 }
+                      : { duration: 0.18, ease: [0.16, 1, 0.3, 1] }
+                  }
+                >
               {activeTab === 'overview' && (
                 <div>
                   <AiRepoBriefPanel
@@ -1473,7 +1806,7 @@ export default function RepoDetailView({
                   loading={readmeLoading}
                   error={readmeError}
                   onRefresh={() => void handleRetryReadme()}
-                  onOpenSourceBrowser={() => setActiveTab('files')}
+                  onOpenSourceBrowser={() => handleSelectTab('files')}
                 />
               )}
 
@@ -1634,7 +1967,7 @@ export default function RepoDetailView({
                   loading={dependenciesLoading}
                   error={dependenciesError}
                   onRetry={(force) => void loadDependencies(Boolean(force))}
-                  onOpenFilesTab={() => setActiveTab('files')}
+                  onOpenFilesTab={() => handleSelectTab('files')}
                 />
               )}
 
@@ -1898,6 +2231,8 @@ export default function RepoDetailView({
                   )}
                 </div>
               )}
+                </motion.div>
+              </AnimatePresence>
             </div>
           </div>
 

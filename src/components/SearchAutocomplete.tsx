@@ -34,6 +34,10 @@ interface SearchAutocompleteProps {
   latestReleases: Record<string, LatestReleaseSummary | null>;
   onCheckRepoReleases?: (slugs: string[]) => void;
   isOffline?: boolean;
+  autoFocus?: boolean;
+  defaultOpen?: boolean;
+  embedded?: boolean;
+  onRequestClose?: () => void;
 }
 
 const TRENDING_SEARCHES = [
@@ -236,8 +240,12 @@ export default function SearchAutocomplete({
   latestReleases,
   onCheckRepoReleases,
   isOffline = false,
+  autoFocus = false,
+  defaultOpen = false,
+  embedded = false,
+  onRequestClose,
 }: SearchAutocompleteProps) {
-  const [isOpen, setIsOpen] = useState(false);
+  const [isOpen, setIsOpen] = useState(defaultOpen);
   const [activeIndex, setActiveIndex] = useState(-1);
   const [liveRepos, setLiveRepos] = useState<StoreApp[]>([]);
   const [liveLoading, setLiveLoading] = useState(false);
@@ -245,6 +253,19 @@ export default function SearchAutocomplete({
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listboxId = useId();
+
+  useEffect(() => {
+    if (!autoFocus) return;
+    const rafId = window.requestAnimationFrame(() => {
+      const input = inputRef.current;
+      if (!input) return;
+      input.focus();
+      if (input.value) {
+        input.select();
+      }
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [autoFocus]);
 
   const trimmed = value.trim();
   const directRepoRef = useMemo(() => parseRepoInput(trimmed), [trimmed]);
@@ -567,6 +588,11 @@ export default function SearchAutocomplete({
     }
 
     if (e.key === 'Escape') {
+      if (embedded && onRequestClose) {
+        e.preventDefault();
+        onRequestClose();
+        return;
+      }
       setIsOpen(false);
       setActiveIndex(-1);
       return;
@@ -605,7 +631,7 @@ export default function SearchAutocomplete({
   const getIndexOf = (id: string) => flatItems.findIndex((i) => i.id === id);
 
   return (
-    <div ref={containerRef} className="mt-7 max-w-xl relative">
+    <div ref={containerRef} className={embedded ? 'w-full relative' : 'mt-7 max-w-xl relative'}>
       <form onSubmit={handleFormSubmit}>
         <div className="flex flex-col sm:flex-row gap-2.5">
           <div className="relative flex-1">
@@ -688,9 +714,19 @@ export default function SearchAutocomplete({
           id={listboxId}
           role="listbox"
           aria-label="Search suggestions and history"
-          className="absolute left-0 right-0 top-full mt-1.5 z-40 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] shadow-lg shadow-slate-900/10 dark:shadow-black/50 overflow-hidden"
+          className={
+            embedded
+              ? 'mt-3 border-t border-slate-100 dark:border-slate-800/80 bg-white dark:bg-[#10141E] overflow-hidden'
+              : 'absolute left-0 right-0 top-full mt-1.5 z-40 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] shadow-lg shadow-slate-900/10 dark:shadow-black/50 overflow-hidden'
+          }
         >
-          <div className="max-h-[420px] overflow-y-auto py-1.5">
+          <div
+            className={
+              embedded
+                ? 'max-h-[52vh] overflow-y-auto py-1.5 refined-scrollbar'
+                : 'max-h-[420px] overflow-y-auto py-1.5 refined-scrollbar'
+            }
+          >
             {/* Direct Repository Shortcut */}
             {directItem && directItem.kind === 'direct-repo' && (() => {
               const idx = getIndexOf(directItem.id);
