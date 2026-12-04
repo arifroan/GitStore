@@ -97,9 +97,11 @@ import {
   type SharedRepoFinding,
 } from './lib/libraryShare';
 import {
+  buildDashboardPath,
   buildLoginRedirectPath,
   buildPublicProfilePath,
   buildRepoPath,
+  getDashboardSectionFromRoute,
   isPlainLeftClick,
   isProtectedRoute,
   parseAppRoute,
@@ -511,7 +513,6 @@ export default function App() {
     return parsed;
   });
   const [featuredCurators, setFeaturedCurators] = useState<PublicCuratorProfileData[]>([]);
-  const [profileInitialTab, setProfileInitialTab] = useState<ProfileTabId>('profile');
   const [userProfile, setUserProfile] = useState<UserDeveloperProfile>(DEFAULT_DEVELOPER_PROFILE);
   const [communityActivity, setCommunityActivity] = useState<UserCommunityActivityItem[]>([]);
   const [followingRecords, setFollowingRecords] = useState<MemberFollowRecord[]>([]);
@@ -2715,18 +2716,35 @@ export default function App() {
             { label: 'My Collections', path: '/my-collections' },
           ],
         });
-      } else if (
-        activeRoute.kind === 'dashboard' ||
-        activeRoute.kind === 'my-reviews' ||
-        activeRoute.kind === 'my-achievements'
-      ) {
+      } else if (getDashboardSectionFromRoute(activeRoute) !== null) {
+        const dashSection = getDashboardSectionFromRoute(activeRoute)!;
+        const dashPath = buildDashboardPath(dashSection);
+        const sectionLabels: Record<typeof dashSection, string> = {
+          overview: 'Dashboard',
+          profile: 'Profile',
+          apps: 'Saved Software',
+          collections: 'Collections',
+          reviews: 'Reviews',
+          reputation: 'Reputation',
+          notifications: 'Notifications',
+          activity: 'Activity',
+          connections: 'GitHub Connections',
+        };
+        const label = sectionLabels[dashSection];
         setRepoBrowseOrigin({
-          backLabel: 'Dashboard',
-          backPath: '/dashboard',
-          crumbs: [
-            { label: 'Home', path: '/' },
-            { label: 'Dashboard', path: '/dashboard' },
-          ],
+          backLabel: dashSection === 'overview' ? 'Dashboard' : `Dashboard · ${label}`,
+          backPath: dashPath,
+          crumbs:
+            dashSection === 'overview'
+              ? [
+                  { label: 'Home', path: '/' },
+                  { label: 'Dashboard', path: '/dashboard' },
+                ]
+              : [
+                  { label: 'Home', path: '/' },
+                  { label: 'Dashboard', path: '/dashboard' },
+                  { label, path: dashPath },
+                ],
         });
       } else {
         setRepoBrowseOrigin(buildFallbackBrowseOrigin(matched));
@@ -3033,16 +3051,29 @@ export default function App() {
   }, [clearShareUrlParams]);
 
   const handleOpenProfileWorkspace = useCallback(
-    (tab: ProfileTabId = 'profile') => {
+    (tab?: ProfileTabId) => {
       setSelectedRepo(null);
       setActiveShareRoute(null);
       setActiveRepoShareRoute(null);
       setSharedRepoFinding(null);
       setSharedRepoError(null);
       clearShareUrlParams();
-      setProfileInitialTab(tab);
-      setActiveRoute({ kind: 'dashboard' });
-      pushAppPath('/dashboard');
+
+      const targetPath =
+        tab === 'profile'
+          ? '/dashboard/profile'
+          : tab === 'reputation'
+            ? '/dashboard/reputation'
+            : tab === 'notifications'
+              ? '/dashboard/notifications'
+              : tab === 'activity'
+                ? '/dashboard/activity'
+                : tab === 'sync'
+                  ? '/dashboard/connections'
+                  : '/dashboard';
+
+      setActiveRoute(parseAppRoute(targetPath));
+      pushAppPath(targetPath);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     },
     [clearShareUrlParams]
@@ -3257,13 +3288,6 @@ export default function App() {
       }
 
       setSelectedRepo(null);
-      if (parsed.kind === 'dashboard') {
-        setProfileInitialTab('profile');
-      } else if (parsed.kind === 'my-reviews') {
-        setProfileInitialTab('activity');
-      } else if (parsed.kind === 'my-achievements') {
-        setProfileInitialTab('reputation');
-      }
       setActiveRoute(parsed);
 
       pushAppPath(rawPath);
@@ -3670,17 +3694,9 @@ export default function App() {
             onToggleFollow={handleToggleFollowMember}
             onOpenPrivacySettings={handleOpenPrivacyCentre}
           />
-        ) : activeRoute.kind === 'dashboard' ||
-          activeRoute.kind === 'my-reviews' ||
-          activeRoute.kind === 'my-achievements' ? (
+        ) : getDashboardSectionFromRoute(activeRoute) !== null ? (
           <ProfileView
-            initialTab={
-              activeRoute.kind === 'my-reviews'
-                ? 'activity'
-                : activeRoute.kind === 'my-achievements'
-                  ? 'reputation'
-                  : profileInitialTab
-            }
+            activeSection={getDashboardSectionFromRoute(activeRoute)!}
             user={user}
             githubUsername={githubUsername}
             userProfile={userProfile}
@@ -3699,6 +3715,7 @@ export default function App() {
             notifications={notifications}
             followersCount={followersCount}
             followingCount={followingRecords.length}
+            onNavigate={navigateToPath}
             onGoStorefront={() => navigateToPath('/')}
             onOpenLibraryWorkspace={handleOpenLibraryWorkspace}
             onOpenProfileEditor={handleOpenProfileEditor}
@@ -3717,6 +3734,11 @@ export default function App() {
             onPreviewSharedRoute={handlePreviewSharedRoute}
             onOpenSharedRepoShareId={handleOpenSharedRepoShareId}
             onInspectRepo={(owner, repo) => openRepository(owner, repo)}
+            onRemoveLibraryItem={handleRemoveLibraryItem}
+            onUpdateItemCuration={handleUpdateItemCuration}
+            onCreateCollection={handleCreateCollection}
+            onUpdateCollection={handleUpdateCollection}
+            onDeleteCollection={handleDeleteCollection}
             onRemoveUpvote={handleRemoveCommunityUpvote}
             onDeleteReview={handleDeleteCommunityReview}
             onConnectOrganization={handleConnectOrganization}

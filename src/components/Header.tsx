@@ -54,6 +54,14 @@ export type HeaderActiveView =
   | 'forgot-password'
   | 'reset-password'
   | 'dashboard'
+  | 'dashboard-profile'
+  | 'dashboard-apps'
+  | 'dashboard-collections'
+  | 'dashboard-reviews'
+  | 'dashboard-reputation'
+  | 'dashboard-notifications'
+  | 'dashboard-activity'
+  | 'dashboard-connections'
   | 'settings'
   | 'settings-profile'
   | 'settings-privacy'
@@ -104,6 +112,14 @@ const TABLET_NAV_ITEMS: Array<{
 
 const ACCOUNT_VIEWS: HeaderActiveView[] = [
   'dashboard',
+  'dashboard-profile',
+  'dashboard-apps',
+  'dashboard-collections',
+  'dashboard-reviews',
+  'dashboard-reputation',
+  'dashboard-notifications',
+  'dashboard-activity',
+  'dashboard-connections',
   'settings',
   'settings-profile',
   'settings-privacy',
@@ -219,7 +235,11 @@ export default function Header({
       label: isSignedIn ? 'Account Dashboard' : 'Sign In / Register',
       path: isSignedIn ? '/dashboard' : '/login',
       icon: isSignedIn ? UserIcon : LogIn,
-      active: activeView === 'dashboard' || activeView === 'login' || activeView === 'register',
+      active:
+        activeView === 'dashboard' ||
+        activeView.startsWith('dashboard-') ||
+        activeView === 'login' ||
+        activeView === 'register',
     },
     {
       label: 'Settings Hub',

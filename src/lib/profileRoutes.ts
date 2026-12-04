@@ -1,3 +1,14 @@
+export type DashboardSectionId =
+  | 'overview'
+  | 'profile'
+  | 'apps'
+  | 'collections'
+  | 'reviews'
+  | 'reputation'
+  | 'notifications'
+  | 'activity'
+  | 'connections';
+
 export type AppRouteView =
   | { kind: 'store' }
   | { kind: 'apps' }
@@ -24,6 +35,14 @@ export type AppRouteView =
   | { kind: 'forgot-password' }
   | { kind: 'reset-password'; oobCode?: string }
   | { kind: 'dashboard' }
+  | { kind: 'dashboard-profile' }
+  | { kind: 'dashboard-apps' }
+  | { kind: 'dashboard-collections' }
+  | { kind: 'dashboard-reviews' }
+  | { kind: 'dashboard-reputation' }
+  | { kind: 'dashboard-notifications' }
+  | { kind: 'dashboard-activity' }
+  | { kind: 'dashboard-connections' }
   | { kind: 'settings' }
   | { kind: 'settings-profile' }
   | { kind: 'settings-privacy' }
@@ -178,9 +197,65 @@ export function buildLoginRedirectPath(returnTo: string): string {
   return `/login?redirect=${encodeURIComponent(safe)}`;
 }
 
+export function isDashboardRoute(route: AppRouteView): boolean {
+  switch (route.kind) {
+    case 'dashboard':
+    case 'dashboard-profile':
+    case 'dashboard-apps':
+    case 'dashboard-collections':
+    case 'dashboard-reviews':
+    case 'dashboard-reputation':
+    case 'dashboard-notifications':
+    case 'dashboard-activity':
+    case 'dashboard-connections':
+      return true;
+    default:
+      return false;
+  }
+}
+
+export function getDashboardSectionFromRoute(route: AppRouteView): DashboardSectionId | null {
+  switch (route.kind) {
+    case 'dashboard':
+      return 'overview';
+    case 'dashboard-profile':
+      return 'profile';
+    case 'dashboard-apps':
+      return 'apps';
+    case 'dashboard-collections':
+      return 'collections';
+    case 'dashboard-reviews':
+    case 'my-reviews':
+      return 'reviews';
+    case 'dashboard-reputation':
+    case 'my-achievements':
+      return 'reputation';
+    case 'dashboard-notifications':
+      return 'notifications';
+    case 'dashboard-activity':
+      return 'activity';
+    case 'dashboard-connections':
+      return 'connections';
+    default:
+      return null;
+  }
+}
+
+export function buildDashboardPath(section: DashboardSectionId): string {
+  return section === 'overview' ? '/dashboard' : `/dashboard/${section}`;
+}
+
 export function isProtectedRoute(route: AppRouteView): boolean {
   switch (route.kind) {
     case 'dashboard':
+    case 'dashboard-profile':
+    case 'dashboard-apps':
+    case 'dashboard-collections':
+    case 'dashboard-reviews':
+    case 'dashboard-reputation':
+    case 'dashboard-notifications':
+    case 'dashboard-activity':
+    case 'dashboard-connections':
     case 'settings':
     case 'settings-profile':
     case 'settings-privacy':
@@ -201,6 +276,14 @@ export function isNoIndexRoute(route: AppRouteView): boolean {
     case 'forgot-password':
     case 'reset-password':
     case 'dashboard':
+    case 'dashboard-profile':
+    case 'dashboard-apps':
+    case 'dashboard-collections':
+    case 'dashboard-reviews':
+    case 'dashboard-reputation':
+    case 'dashboard-notifications':
+    case 'dashboard-activity':
+    case 'dashboard-connections':
     case 'settings':
     case 'settings-profile':
     case 'settings-privacy':
@@ -282,9 +365,33 @@ export function parseAppRoute(pathname: string, search = ''): AppRouteView {
     return { kind: 'reset-password', oobCode: params.get('oobCode')?.trim() || undefined };
   }
 
-  // Account & Dashboard routes
-  if (cleanPath === '/dashboard' || cleanPath === '/profile') {
+  // Account & Dashboard workspace routes
+  if (cleanPath === '/dashboard') {
     return { kind: 'dashboard' };
+  }
+  if (cleanPath === '/dashboard/profile' || cleanPath === '/profile') {
+    return { kind: 'dashboard-profile' };
+  }
+  if (cleanPath === '/dashboard/apps') {
+    return { kind: 'dashboard-apps' };
+  }
+  if (cleanPath === '/dashboard/collections') {
+    return { kind: 'dashboard-collections' };
+  }
+  if (cleanPath === '/dashboard/reviews') {
+    return { kind: 'dashboard-reviews' };
+  }
+  if (cleanPath === '/dashboard/reputation') {
+    return { kind: 'dashboard-reputation' };
+  }
+  if (cleanPath === '/dashboard/notifications') {
+    return { kind: 'dashboard-notifications' };
+  }
+  if (cleanPath === '/dashboard/activity') {
+    return { kind: 'dashboard-activity' };
+  }
+  if (cleanPath === '/dashboard/connections') {
+    return { kind: 'dashboard-connections' };
   }
   if (cleanPath === '/settings') {
     return { kind: 'settings' };
@@ -473,7 +580,23 @@ export function getRouteDocumentTitle(route: AppRouteView): string {
     case 'reset-password':
       return `Reset Password · ${suffix}`;
     case 'dashboard':
-      return `Account Dashboard · ${suffix}`;
+      return `Dashboard Overview · ${suffix}`;
+    case 'dashboard-profile':
+      return `Profile & Showcase · Dashboard · ${suffix}`;
+    case 'dashboard-apps':
+      return `Saved Software · Dashboard · ${suffix}`;
+    case 'dashboard-collections':
+      return `Collections · Dashboard · ${suffix}`;
+    case 'dashboard-reviews':
+      return `Reviews · Dashboard · ${suffix}`;
+    case 'dashboard-reputation':
+      return `Reputation & Badges · Dashboard · ${suffix}`;
+    case 'dashboard-notifications':
+      return `Notifications · Dashboard · ${suffix}`;
+    case 'dashboard-activity':
+      return `Activity & Shares · Dashboard · ${suffix}`;
+    case 'dashboard-connections':
+      return `GitHub Connections · Dashboard · ${suffix}`;
     case 'settings':
       return `Account Settings · ${suffix}`;
     case 'settings-profile':

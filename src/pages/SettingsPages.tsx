@@ -128,15 +128,15 @@ export function SettingsHubPage({
   ];
 
   const workspaceShortcuts = [
-    { label: 'My Saved Apps', meta: `${libraryCount} saved`, path: '/my-apps', icon: Bookmark },
+    { label: 'Saved Software', meta: `${libraryCount} saved`, path: '/dashboard/apps', icon: Bookmark },
     {
-      label: 'My Collections',
+      label: 'Collections',
       meta: `${collectionsCount} lists`,
-      path: '/my-collections',
+      path: '/dashboard/collections',
       icon: FolderKanban,
     },
-    { label: 'My Reviews', meta: 'Published feedback', path: '/my-reviews', icon: MessageSquareText },
-    { label: 'My Achievements', meta: 'Reputation ledger', path: '/my-achievements', icon: Award },
+    { label: 'Reviews', meta: 'Published feedback', path: '/dashboard/reviews', icon: MessageSquareText },
+    { label: 'Reputation & Badges', meta: 'Reputation ledger', path: '/dashboard/reputation', icon: Award },
   ];
 
   return (

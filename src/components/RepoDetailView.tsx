@@ -1320,7 +1320,7 @@ export default function RepoDetailView({
               disabled={copyLinkStatus === 'generating'}
               title={`Copy permanent shareable link for ${owner}/${repo}`}
               aria-label={`Copy shareable link for ${owner}/${repo} to clipboard`}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-65 ${
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-all duration-150 ease-out hover:scale-[1.03] active:scale-[0.98] disabled:hover:scale-100 motion-reduce:transform-none whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-65 ${
                 copyLinkStatus === 'copied'
                   ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-400'
                   : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] text-[#111318] dark:text-slate-100 hover:border-[#1D4ED8]/40 hover:text-[#1D4ED8] dark:hover:border-[#60A5FA]/45 dark:hover:text-[#60A5FA]'
@@ -1353,7 +1353,7 @@ export default function RepoDetailView({
               onClick={() => void handleShare()}
               title={`Share ${owner}/${repo}`}
               aria-label={`Share ${owner}/${repo}`}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-all duration-150 ease-out hover:scale-[1.03] active:scale-[0.98] motion-reduce:transform-none whitespace-nowrap shrink-0 cursor-pointer ${
                 shareStatus === 'copied' || shareStatus === 'shared'
                   ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-400'
                   : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] text-[#111318] dark:text-slate-100 hover:border-[#1D4ED8]/40 hover:text-[#1D4ED8] dark:hover:border-[#60A5FA]/45 dark:hover:text-[#60A5FA]'
