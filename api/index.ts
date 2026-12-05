@@ -230,6 +230,95 @@ apiRouter.get('/health', (_req: Request, res: Response) => {
   res.json({ ok: true });
 });
 
+interface CachedGitHubApiStatus {
+  indicator: 'none' | 'minor' | 'major' | 'critical' | 'maintenance';
+  description: string;
+  apiComponentStatus: string;
+  updatedAt: string | null;
+  statusPageUrl: string;
+  fetchedAt: string;
+}
+
+let cachedGitHubStatus: { data: CachedGitHubApiStatus; expiresAt: number } | null = null;
+
+apiRouter.get('/github/status', async (_req: Request, res: Response) => {
+  const now = Date.now();
+  if (cachedGitHubStatus && cachedGitHubStatus.expiresAt > now) {
+    res.setHeader('Cache-Control', 'public, max-age=45');
+    res.json(cachedGitHubStatus.data);
+    return;
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 6000);
+  try {
+    const response = await fetch('https://www.githubstatus.com/api/v2/summary.json', {
+      signal: controller.signal,
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': 'GitiHub-Dashboard-Status/1.0',
+      },
+    });
+    if (!response.ok) {
+      throw new Error(`GitHub Status responded with HTTP ${response.status}`);
+    }
+    const json = (await response.json()) as {
+      page?: { updated_at?: string; url?: string };
+      status?: { indicator?: string; description?: string };
+      components?: Array<{ name?: string; status?: string }>;
+    };
+
+    const rawIndicator = json.status?.indicator ?? 'none';
+    const indicator: CachedGitHubApiStatus['indicator'] =
+      rawIndicator === 'minor' ||
+      rawIndicator === 'major' ||
+      rawIndicator === 'critical' ||
+      rawIndicator === 'maintenance'
+        ? rawIndicator
+        : 'none';
+
+    const apiComponent = Array.isArray(json.components)
+      ? json.components.find(
+          (c) => typeof c.name === 'string' && c.name.toLowerCase().includes('api requests')
+        )
+      : undefined;
+
+    const payload: CachedGitHubApiStatus = {
+      indicator,
+      description:
+        typeof json.status?.description === 'string' && json.status.description.trim()
+          ? json.status.description.trim()
+          : 'All Systems Operational',
+      apiComponentStatus:
+        typeof apiComponent?.status === 'string' ? apiComponent.status : 'operational',
+      updatedAt: typeof json.page?.updated_at === 'string' ? json.page.updated_at : null,
+      statusPageUrl:
+        typeof json.page?.url === 'string' && json.page.url.startsWith('https://')
+          ? json.page.url
+          : 'https://www.githubstatus.com',
+      fetchedAt: new Date().toISOString(),
+    };
+
+    cachedGitHubStatus = {
+      data: payload,
+      expiresAt: now + 45_000,
+    };
+    res.setHeader('Cache-Control', 'public, max-age=45');
+    res.json(payload);
+  } catch (err) {
+    if (cachedGitHubStatus) {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(cachedGitHubStatus.data);
+      return;
+    }
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Unable to reach GitHub Status feed.',
+    });
+  } finally {
+    clearTimeout(timeout);
+  }
+});
+
 apiRouter.get('/github/search', async (req: Request, res: Response) => {
   const rawQ = typeof req.query.q === 'string' ? req.query.q.trim() : '';
   const rawLang = typeof req.query.language === 'string' ? req.query.language.trim() : '';
