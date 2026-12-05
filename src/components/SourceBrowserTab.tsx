@@ -1,4 +1,5 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { motion, useReducedMotion } from 'motion/react';
 import {
   AlertTriangle,
   Check,
@@ -43,6 +44,8 @@ interface SourceBrowserTabProps {
   owner: string;
   repo: string;
   branch: string;
+  filterTerm?: string;
+  onFilterTermChange?: (nextTerm: string) => void;
 }
 
 const MAX_RENDERED_LINES = 2500;
@@ -247,14 +250,29 @@ export default function SourceBrowserTab({
   owner,
   repo,
   branch,
+  filterTerm,
+  onFilterTermChange,
 }: SourceBrowserTabProps) {
+  const prefersReducedMotion = useReducedMotion();
   const [dirMap, setDirMap] = useState<Record<string, GitHubContentEntry[]>>({});
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
   const [loadingDirs, setLoadingDirs] = useState<Record<string, boolean>>({});
   const [rootLoading, setRootLoading] = useState(true);
   const [rootError, setRootError] = useState<string | null>(null);
-  const [treeFilter, setTreeFilter] = useState('');
+  const [uncontrolledTreeFilter, setUncontrolledTreeFilter] = useState('');
+  const isFilterControlled = filterTerm !== undefined;
+  const treeFilter = isFilterControlled ? filterTerm : uncontrolledTreeFilter;
+  const setTreeFilter = useCallback(
+    (nextValue: string) => {
+      if (!isFilterControlled) {
+        setUncontrolledTreeFilter(nextValue);
+      }
+      onFilterTermChange?.(nextValue);
+    },
+    [isFilterControlled, onFilterTermChange]
+  );
   const deferredTreeFilter = useDeferredValue(treeFilter);
+  const [filterKind, setFilterKind] = useState<'all' | 'file' | 'dir'>('all');
   const [filterFocused, setFilterFocused] = useState(false);
   const [activeMatchIndex, setActiveMatchIndex] = useState(0);
 
@@ -439,7 +457,10 @@ export default function SourceBrowserTab({
     setExpandedDirs({});
     setLoadingDirs({});
     setRootError(null);
-    setTreeFilter('');
+    if (!isFilterControlled) {
+      setUncontrolledTreeFilter('');
+    }
+    setFilterKind('all');
     setActiveMatchIndex(0);
     setFullTreeEntries(null);
     setFullTreeTotalCount(0);
@@ -454,7 +475,7 @@ export default function SourceBrowserTab({
 
     void loadDirectory('', false);
     void ensureFullTreeIndex(false);
-  }, [owner, repo, loadDirectory, ensureFullTreeIndex]);
+  }, [owner, repo, isFilterControlled, loadDirectory, ensureFullTreeIndex]);
 
   // Press "/" to quickly focus the file tree filter when not typing in an input
   useEffect(() => {
@@ -571,6 +592,8 @@ export default function SourceBrowserTab({
 
     const scored: FilteredTreeMatch[] = [];
     for (const entry of sourceEntries) {
+      if (filterKind === 'file' && entry.type !== 'file') continue;
+      if (filterKind === 'dir' && entry.type !== 'dir') continue;
       const score = scoreTreeEntry(entry, query);
       if (score >= 0) {
         const lastSlash = entry.path.lastIndexOf('/');
@@ -587,13 +610,18 @@ export default function SourceBrowserTab({
       filteredMatches: scored.slice(0, MAX_FILTERED_RESULTS),
       totalFilteredCount: scored.length,
     };
-  }, [deferredTreeFilter, fullTreeEntries, dirMap]);
+  }, [deferredTreeFilter, filterKind, fullTreeEntries, dirMap]);
+
+  const hasExpandedDirs = useMemo(
+    () => Object.values(expandedDirs).some(Boolean),
+    [expandedDirs]
+  );
 
   const isFiltering = treeFilter.trim().length > 0;
 
   useEffect(() => {
     setActiveMatchIndex(0);
-  }, [deferredTreeFilter]);
+  }, [deferredTreeFilter, filterKind]);
 
   useEffect(() => {
     if (!isFiltering) return;
@@ -828,6 +856,8 @@ export default function SourceBrowserTab({
               <input
                 ref={filterInputRef}
                 type="text"
+                autoComplete="off"
+                spellCheck={false}
                 value={treeFilter}
                 onFocus={() => {
                   setFilterFocused(true);
@@ -845,6 +875,7 @@ export default function SourceBrowserTab({
                     if (treeFilter) {
                       e.preventDefault();
                       setTreeFilter('');
+                      setFilterKind('all');
                     } else {
                       e.currentTarget.blur();
                     }
@@ -876,6 +907,7 @@ export default function SourceBrowserTab({
                   type="button"
                   onClick={() => {
                     setTreeFilter('');
+                    setFilterKind('all');
                     filterInputRef.current?.focus();
                   }}
                   aria-label="Clear file filter"
@@ -893,7 +925,40 @@ export default function SourceBrowserTab({
               ) : null}
             </div>
 
-            {(isFiltering || fullTreeLoading || (fullTreeEntries && fullTreeEntries.length > 0)) && (
+            {isFiltering && (
+              <div
+                role="group"
+                aria-label="Filter entry type"
+                className="flex items-center gap-1 pt-0.5"
+              >
+                {(
+                  [
+                    { id: 'all', label: 'All' },
+                    { id: 'file', label: 'Files' },
+                    { id: 'dir', label: 'Folders' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setFilterKind(opt.id)}
+                    aria-pressed={filterKind === opt.id}
+                    className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors cursor-pointer ${
+                      filterKind === opt.id
+                        ? 'bg-[#EFF4FF] dark:bg-[#192338] text-[#1D4ED8] dark:text-[#60A5FA]'
+                        : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/70'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {(isFiltering ||
+              fullTreeLoading ||
+              hasExpandedDirs ||
+              (fullTreeEntries && fullTreeEntries.length > 0)) && (
               <div className="flex items-center justify-between gap-2 px-0.5 text-[11px] text-slate-500 dark:text-slate-400">
                 <span className="inline-flex items-center gap-1.5 min-w-0 truncate tabular-nums">
                   {fullTreeLoading && (
@@ -904,7 +969,7 @@ export default function SourceBrowserTab({
                       {totalFilteredCount === 0
                         ? fullTreeLoading
                           ? 'Searching full tree…'
-                          : 'No matching files'
+                          : 'No matching entries'
                         : totalFilteredCount > MAX_FILTERED_RESULTS
                           ? `Top ${MAX_FILTERED_RESULTS} of ${totalFilteredCount.toLocaleString('en-US')} matches`
                           : `${totalFilteredCount.toLocaleString('en-US')} match${totalFilteredCount === 1 ? '' : 'es'}`}
@@ -920,15 +985,26 @@ export default function SourceBrowserTab({
                     </span>
                   )}
                 </span>
-                {isFiltering && (
+                {isFiltering ? (
                   <button
                     type="button"
-                    onClick={() => setTreeFilter('')}
+                    onClick={() => {
+                      setTreeFilter('');
+                      setFilterKind('all');
+                    }}
                     className="text-[#1D4ED8] dark:text-[#60A5FA] hover:underline font-medium shrink-0 cursor-pointer"
                   >
                     Clear
                   </button>
-                )}
+                ) : hasExpandedDirs ? (
+                  <button
+                    type="button"
+                    onClick={() => setExpandedDirs({})}
+                    className="text-slate-500 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-200 hover:underline font-medium shrink-0 cursor-pointer"
+                  >
+                    Collapse all
+                  </button>
+                ) : null}
               </div>
             )}
           </div>
@@ -981,7 +1057,11 @@ export default function SourceBrowserTab({
                   )}
                 </div>
               ) : (
-                <ul role="listbox" aria-label="Filtered repository files">
+                <ul
+                  key={`filtered:${filterKind}:${deferredTreeFilter.trim().toLowerCase()}`}
+                  role="listbox"
+                  aria-label="Filtered repository files"
+                >
                   {filteredMatches.map(({ entry, parentDir }, idx) => {
                     const isDir = entry.type === 'dir';
                     const isSelectedFile = !isDir && selectedFilePath === entry.path;
@@ -989,7 +1069,22 @@ export default function SourceBrowserTab({
                     const entryLang = !isDir ? detectFileLanguage(entry.name) : null;
 
                     return (
-                      <li key={entry.path} role="option" aria-selected={isSelectedFile || isKeyboardActive}>
+                      <motion.li
+                        key={entry.path}
+                        role="option"
+                        aria-selected={isSelectedFile || isKeyboardActive}
+                        initial={prefersReducedMotion ? false : { opacity: 0, y: 4 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={
+                          prefersReducedMotion
+                            ? { duration: 0 }
+                            : {
+                                duration: 0.16,
+                                delay: Math.min(idx, 16) * 0.016,
+                                ease: [0.22, 1, 0.36, 1],
+                              }
+                        }
+                      >
                         <button
                           ref={isKeyboardActive ? activeMatchButtonRef : undefined}
                           type="button"
@@ -1032,7 +1127,7 @@ export default function SourceBrowserTab({
                             </span>
                           )}
                         </button>
-                      </li>
+                      </motion.li>
                     );
                   })}
                 </ul>
@@ -1043,7 +1138,7 @@ export default function SourceBrowserTab({
               </div>
             ) : (
               <ul role="tree" aria-label="Repository files">
-                {visibleTreeRows.map(({ entry, depth }) => {
+                {visibleTreeRows.map(({ entry, depth }, idx) => {
                   const isDir = entry.type === 'dir';
                   const isExpanded = Boolean(expandedDirs[entry.path]);
                   const isDirLoading = Boolean(loadingDirs[entry.path]);
@@ -1051,7 +1146,22 @@ export default function SourceBrowserTab({
                   const entryLang = !isDir ? detectFileLanguage(entry.name) : null;
 
                   return (
-                    <li key={entry.path} role="treeitem" aria-expanded={isDir ? isExpanded : undefined}>
+                    <motion.li
+                      key={entry.path}
+                      role="treeitem"
+                      aria-expanded={isDir ? isExpanded : undefined}
+                      initial={prefersReducedMotion ? false : { opacity: 0, y: 4 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={
+                        prefersReducedMotion
+                          ? { duration: 0 }
+                          : {
+                              duration: 0.16,
+                              delay: Math.min(idx, 18) * 0.016,
+                              ease: [0.22, 1, 0.36, 1],
+                            }
+                      }
+                    >
                       <button
                         type="button"
                         onClick={() => {
@@ -1109,7 +1219,7 @@ export default function SourceBrowserTab({
                           </span>
                         )}
                       </button>
-                    </li>
+                    </motion.li>
                   );
                 })}
               </ul>

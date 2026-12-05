@@ -152,10 +152,18 @@ export interface GitHubLicenseDetails {
   truncated: boolean;
 }
 
+export interface GitHubTopContributor {
+  login: string;
+  avatarUrl: string;
+  htmlUrl: string;
+  contributions: number;
+}
+
 export interface GitHubContributorsSummary {
   count: number | null;
   isApproximate?: boolean;
   htmlUrl: string;
+  topContributors?: GitHubTopContributor[];
 }
 
 export interface StarGrowthPoint {

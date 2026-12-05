@@ -1,6 +1,9 @@
 import type { StoreApp, StoreCategory } from '../types/store';
 import { buildExtendedCuratedApps } from './curatedCatalogExtended';
 import { buildExpansionCuratedApps } from './curatedCatalogExpansion';
+import { buildPremium101CuratedApps } from './curatedCatalogPremium101';
+import { buildBatch63CuratedApps } from './curatedCatalogBatch63';
+import { buildBatch101CuratedApps } from './curatedCatalogBatch101';
 
 export const HERO_SHOWCASE_IMAGE =
   '/src/assets/images/hero_storefront_showcase_1795208095338.jpg';
@@ -373,6 +376,9 @@ export const CURATED_APPS: StoreApp[] = deduplicateApps([
   ...CORE_CURATED_APPS,
   ...buildExtendedCuratedApps(CATEGORY_COVERS),
   ...buildExpansionCuratedApps(CATEGORY_COVERS),
+  ...buildPremium101CuratedApps(CATEGORY_COVERS),
+  ...buildBatch63CuratedApps(CATEGORY_COVERS),
+  ...buildBatch101CuratedApps(CATEGORY_COVERS),
 ]);
 
 export const QUICK_LOOKUP_EXAMPLES = [

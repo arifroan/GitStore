@@ -24,7 +24,15 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import {
+  AnimatePresence,
+  motion,
+  useMotionValueEvent,
+  useReducedMotion,
+  useScroll,
+  useSpring,
+  useTransform,
+} from 'motion/react';
 import type { User } from 'firebase/auth';
 import type {
   GitHubContributorsSummary,
@@ -166,6 +174,35 @@ const PLATFORM_ORDER: AssetPlatform[] = [
   'Source & Other',
 ];
 
+const FILES_FILTER_STORAGE_PREFIX = 'gitihub:repo-files-filter:';
+
+function getFilesFilterStorageKey(owner: string, repo: string): string {
+  return `${FILES_FILTER_STORAGE_PREFIX}${owner.toLowerCase()}/${repo.toLowerCase()}`;
+}
+
+function readPersistedFilesFilter(owner: string, repo: string): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return window.sessionStorage.getItem(getFilesFilterStorageKey(owner, repo)) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function writePersistedFilesFilter(owner: string, repo: string, value: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const key = getFilesFilterStorageKey(owner, repo);
+    if (value) {
+      window.sessionStorage.setItem(key, value);
+    } else {
+      window.sessionStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore storage quota or private browsing restrictions
+  }
+}
+
 const LANGUAGE_COLORS: Record<string, string> = {
   TypeScript: '#3178C6',
   JavaScript: '#D97706',
@@ -227,8 +264,40 @@ export default function RepoDetailView({
   onReleaseSnapshot,
 }: RepoDetailViewProps) {
   const prefersReducedMotion = useReducedMotion();
+  const { scrollY } = useScroll();
+  const smoothScrollY = useSpring(scrollY, {
+    stiffness: 320,
+    damping: 36,
+    mass: 0.45,
+  });
+  const [isHeaderPinned, setIsHeaderPinned] = useState(false);
+
+  useMotionValueEvent(scrollY, 'change', (latest) => {
+    const pinned = latest > 96;
+    setIsHeaderPinned((prev) => (prev === pinned ? prev : pinned));
+  });
+
+  const heroTitleScale = useTransform(smoothScrollY, [0, 145], [1, 0.86]);
+  const heroTitleY = useTransform(smoothScrollY, [0, 145], [0, -8]);
+  const heroTitleOpacity = useTransform(smoothScrollY, [0, 145], [1, 0.3]);
+
+  const stickyTitleOpacity = useTransform(smoothScrollY, [48, 132], [0, 1]);
+  const stickyTitleY = useTransform(smoothScrollY, [48, 132], [8, 0]);
+  const stickyTitleScale = useTransform(smoothScrollY, [48, 132], [1.08, 1]);
+
   const [activeTab, setActiveTab] = useState<DetailTab>(sharedFinding?.activeTab ?? 'overview');
   const [tabDirection, setTabDirection] = useState<1 | -1>(1);
+  const [filesFilterTerm, setFilesFilterTerm] = useState<string>(() =>
+    readPersistedFilesFilter(owner, repo)
+  );
+
+  const handleFilesFilterTermChange = useCallback(
+    (nextTerm: string) => {
+      setFilesFilterTerm(nextTerm);
+      writePersistedFilesFilter(owner, repo, nextTerm);
+    },
+    [owner, repo]
+  );
 
   const handleSelectTab = useCallback(
     (nextTab: DetailTab) => {
@@ -256,6 +325,9 @@ export default function RepoDetailView({
   const [licenseDetails, setLicenseDetails] = useState<GitHubLicenseDetails | null>(null);
   const [contributors, setContributors] = useState<GitHubContributorsSummary | null>(null);
   const [contributorsLoading, setContributorsLoading] = useState(true);
+  const [failedHeaderContributorAvatars, setFailedHeaderContributorAvatars] = useState<
+    Record<string, boolean>
+  >({});
   const [starGrowth, setStarGrowth] = useState<GitHubStarGrowthResponse | null>(null);
   const [starGrowthLoading, setStarGrowthLoading] = useState(true);
   const [starGrowthError, setStarGrowthError] = useState<string | null>(null);
@@ -360,6 +432,9 @@ export default function RepoDetailView({
       copyLinkTimerRef.current = null;
     }
     setInstallMethod(initialApp?.installHint ? 'hint' : 'git');
+    setFailedHeaderContributorAvatars({});
+    setFilesFilterTerm(readPersistedFilesFilter(owner, repo));
+    setIsHeaderPinned(typeof window !== 'undefined' ? window.scrollY > 96 : false);
 
     async function loadAll() {
       try {
@@ -1202,8 +1277,14 @@ export default function RepoDetailView({
       key={`${owner}/${repo}`}
       className="repo-detail-container max-w-[1280px] mx-auto px-4 sm:px-6 py-6 sm:py-8"
     >
-      {/* Sticky Repository Header (keeps name, stars, and quick actions visible on scroll) */}
-      <header className="repo-detail-header sticky top-16 z-30 -mx-4 sm:-mx-6 -mt-6 sm:-mt-8 px-4 sm:px-6 py-3 bg-[#F8F9FB]/92 dark:bg-[#0B0E14]/92 backdrop-blur-md border-b border-slate-200/90 dark:border-slate-800/90 transition-colors">
+      {/* Sticky Repository Header (scroll-triggered title shrink & pin at top of viewport) */}
+      <header
+        className={`repo-detail-header sticky top-16 z-30 -mx-4 sm:-mx-6 -mt-6 sm:-mt-8 px-4 sm:px-6 py-3 bg-[#F8F9FB]/92 dark:bg-[#0B0E14]/92 backdrop-blur-md border-b transition-[border-color,box-shadow,background-color] duration-200 ${
+          isHeaderPinned
+            ? 'border-slate-200 dark:border-slate-800 shadow-[0_1px_10px_rgba(15,23,42,0.06)] dark:shadow-[0_1px_12px_rgba(0,0,0,0.35)]'
+            : 'border-slate-200/80 dark:border-slate-800/80'
+        }`}
+      >
         <div className="flex items-center justify-between gap-3 min-w-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
@@ -1217,23 +1298,64 @@ export default function RepoDetailView({
               <span className="hidden sm:inline max-w-[170px] truncate">{resolvedBackLabel}</span>
             </button>
 
-            <span
+            <motion.span
+              style={
+                prefersReducedMotion || (error && !repoData && !initialApp)
+                  ? undefined
+                  : { opacity: stickyTitleOpacity }
+              }
               className="h-4 w-px bg-slate-200 dark:bg-slate-800 shrink-0"
               aria-hidden="true"
             />
 
-            <div className="flex items-center gap-2 min-w-0">
-              {repoData?.owner?.avatar_url && (
-                <img
-                  src={repoData.owner.avatar_url}
-                  alt=""
-                  referrerPolicy="no-referrer"
-                  className="w-5 h-5 rounded-md border border-slate-200 dark:border-slate-700 object-cover bg-white dark:bg-[#121620] shrink-0"
-                />
-              )}
-              <span className="font-display text-sm font-semibold text-[#111318] dark:text-slate-100 truncate">
-                {displayName}
-              </span>
+            <motion.div
+              style={
+                prefersReducedMotion || (error && !repoData && !initialApp)
+                  ? undefined
+                  : {
+                      opacity: stickyTitleOpacity,
+                      y: stickyTitleY,
+                      scale: stickyTitleScale,
+                      transformOrigin: 'left center',
+                    }
+              }
+              aria-hidden={
+                !prefersReducedMotion && !(error && !repoData && !initialApp) && !isHeaderPinned
+              }
+              className={`flex items-center gap-2 min-w-0 will-change-transform ${
+                !prefersReducedMotion && !(error && !repoData && !initialApp) && !isHeaderPinned
+                  ? 'pointer-events-none select-none'
+                  : ''
+              }`}
+            >
+              <button
+                type="button"
+                tabIndex={
+                  !prefersReducedMotion && !(error && !repoData && !initialApp) && !isHeaderPinned
+                    ? -1
+                    : 0
+                }
+                onClick={() =>
+                  window.scrollTo({
+                    top: 0,
+                    behavior: prefersReducedMotion ? 'auto' : 'smooth',
+                  })
+                }
+                title={`Scroll to top of ${displayName}`}
+                className="flex items-center gap-2 min-w-0 text-left group cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8] dark:focus-visible:ring-[#60A5FA] rounded-md"
+              >
+                {repoData?.owner?.avatar_url && (
+                  <img
+                    src={repoData.owner.avatar_url}
+                    alt=""
+                    referrerPolicy="no-referrer"
+                    className="w-5 h-5 rounded-md border border-slate-200 dark:border-slate-700 object-cover bg-white dark:bg-[#121620] shrink-0"
+                  />
+                )}
+                <span className="font-display text-sm font-semibold text-[#111318] dark:text-slate-100 group-hover:text-[#1D4ED8] dark:group-hover:text-[#60A5FA] transition-colors truncate">
+                  {displayName}
+                </span>
+              </button>
               <span className="hidden xl:inline font-mono text-xs text-slate-500 dark:text-slate-400 truncate">
                 {owner}/{repo}
               </span>
@@ -1256,7 +1378,7 @@ export default function RepoDetailView({
               <span className="hidden md:inline font-mono text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
                 {primaryLanguage}
               </span>
-            </div>
+            </motion.div>
           </div>
 
           <div className="flex items-center gap-2 sm:gap-2.5 text-xs font-medium text-slate-600 dark:text-slate-400 shrink-0">
@@ -1467,8 +1589,16 @@ export default function RepoDetailView({
         </div>
       ) : (
         <>
-        <nav
+        <motion.nav
+          key={`breadcrumb-${owner}/${repo}`}
           aria-label="Breadcrumb"
+          initial={prefersReducedMotion ? { opacity: 1, y: 0 } : { opacity: 0, y: -3 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={
+            prefersReducedMotion
+              ? { duration: 0 }
+              : { duration: 0.18, ease: [0.16, 1, 0.3, 1] }
+          }
           className="mt-5 flex items-center justify-between gap-4 pb-3.5 border-b border-slate-200/75 dark:border-slate-800/75"
         >
           <ol className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 min-w-0 overflow-x-auto whitespace-nowrap refined-scrollbar py-0.5">
@@ -1539,7 +1669,7 @@ export default function RepoDetailView({
             <ArrowLeft className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             <span className="max-w-[220px] truncate">Back to {resolvedBackLabel}</span>
           </button>
-        </nav>
+        </motion.nav>
 
         <div className="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
           {/* Left Content Column (8 cols) */}
@@ -1612,14 +1742,115 @@ export default function RepoDetailView({
                     </>
                   )}
                 </div>
-                <h1 className="mt-1 font-display text-3xl sm:text-4xl font-bold tracking-tight text-[#111318] dark:text-slate-100 text-balance">
+                <motion.h1
+                  style={
+                    prefersReducedMotion
+                      ? undefined
+                      : {
+                          scale: heroTitleScale,
+                          y: heroTitleY,
+                          opacity: heroTitleOpacity,
+                          transformOrigin: 'left center',
+                        }
+                  }
+                  className="mt-1 font-display text-3xl sm:text-4xl font-bold tracking-tight text-[#111318] dark:text-slate-100 text-balance will-change-transform"
+                >
                   {displayName}
-                </h1>
+                </motion.h1>
                 <p className="mt-2 text-[15px] text-slate-600 dark:text-slate-400 leading-relaxed max-w-2xl">
                   {displayDesc}
                 </p>
               </div>
             </div>
+
+            {/* Top Contributors Horizontal Avatar Strip */}
+            {((contributorsLoading && !contributors?.topContributors?.length) ||
+              (contributors?.topContributors && contributors.topContributors.length > 0)) && (
+              <div
+                aria-label="Top contributors"
+                className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2"
+              >
+                <span className="text-xs font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                  Top contributors
+                </span>
+
+                {contributorsLoading && !contributors?.topContributors?.length ? (
+                  <div className="flex items-center -space-x-2" aria-hidden="true">
+                    {Array.from({ length: 5 }).map((_, idx) => (
+                      <span
+                        key={idx}
+                        className="w-7 h-7 rounded-full bg-slate-200/80 dark:bg-slate-800 ring-2 ring-white dark:ring-[#0B0E14] animate-pulse"
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 min-w-0">
+                    <ul className="flex items-center -space-x-2">
+                      {(contributors?.topContributors ?? []).map((contributor) => {
+                        const safeProfileUrl =
+                          toSafeExternalUrl(contributor.htmlUrl) ||
+                          `https://github.com/${encodeURIComponent(contributor.login)}`;
+                        const safeAvatarUrl = toSafeExternalUrl(contributor.avatarUrl);
+                        const showImage = Boolean(
+                          safeAvatarUrl && !failedHeaderContributorAvatars[contributor.login]
+                        );
+                        const tooltipText =
+                          contributor.contributions > 0
+                            ? `@${contributor.login} · ${contributor.contributions.toLocaleString('en-US')} contributions`
+                            : `@${contributor.login}`;
+
+                        return (
+                          <li key={contributor.login} className="relative">
+                            <a
+                              href={safeProfileUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title={tooltipText}
+                              aria-label={tooltipText}
+                              className="block w-7 h-7 rounded-full ring-2 ring-white dark:ring-[#0B0E14] bg-slate-100 dark:bg-slate-800 overflow-hidden transition-transform duration-150 ease-out hover:z-10 hover:scale-110 focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8] dark:focus-visible:ring-[#60A5FA] motion-reduce:transform-none"
+                            >
+                              {showImage ? (
+                                <img
+                                  src={safeAvatarUrl!}
+                                  alt={`${contributor.login} avatar`}
+                                  referrerPolicy="no-referrer"
+                                  loading="lazy"
+                                  onError={() =>
+                                    setFailedHeaderContributorAvatars((prev) => ({
+                                      ...prev,
+                                      [contributor.login]: true,
+                                    }))
+                                  }
+                                  className="w-full h-full object-cover"
+                                />
+                              ) : (
+                                <span className="w-full h-full flex items-center justify-center text-[11px] font-mono font-semibold uppercase text-slate-600 dark:text-slate-300">
+                                  {contributor.login.slice(0, 1)}
+                                </span>
+                              )}
+                            </a>
+                          </li>
+                        );
+                      })}
+                    </ul>
+
+                    {contributors?.topContributors &&
+                      typeof contributors.count === 'number' &&
+                      contributors.count > contributors.topContributors.length && (
+                        <a
+                          href={safeContributorsUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] hover:underline underline-offset-2 transition-colors whitespace-nowrap"
+                        >
+                          +{(contributors.count - contributors.topContributors.length).toLocaleString('en-US')}
+                          {contributors.isApproximate ? '+' : ''} more
+                        </a>
+                      )}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Key stats row (clean unboxed metrics with hairline divider) */}
             <div className="mt-6 py-4 border-y border-slate-200 dark:border-slate-800 grid grid-cols-2 sm:grid-cols-4 gap-4">
@@ -2061,6 +2292,8 @@ export default function RepoDetailView({
                   owner={owner}
                   repo={repo}
                   branch={defaultBranch}
+                  filterTerm={filesFilterTerm}
+                  onFilterTermChange={handleFilesFilterTermChange}
                 />
               )}
 

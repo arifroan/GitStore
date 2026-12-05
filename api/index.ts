@@ -1903,7 +1903,7 @@ apiRouter.get('/github/repo/:owner/:repo/contributors', async (req: Request, res
     return;
   }
 
-  const cacheKey = `contributors:${owner.toLowerCase()}/${repo.toLowerCase()}`;
+  const cacheKey = `contributors-v2:${owner.toLowerCase()}/${repo.toLowerCase()}`;
   const cached = getCached(cacheKey);
   if (cached) {
     res.status(cached.status).json(cached.data);
@@ -1912,20 +1912,73 @@ apiRouter.get('/github/repo/:owner/:repo/contributors', async (req: Request, res
 
   const htmlUrl = `${GITHUB_WEB_ORIGIN}/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/graphs/contributors`;
   const result = await fetchGitHubResponse(
-    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contributors?per_page=1&anon=false`
+    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contributors?per_page=12&anon=false`
   );
 
   if (result.status === 204) {
-    const payload = { count: 0, isApproximate: false, htmlUrl };
+    const payload = { count: 0, isApproximate: false, htmlUrl, topContributors: [] };
     setCached(cacheKey, 200, payload, null, CONTRIBUTORS_CACHE_TTL_MS);
     res.json(payload);
     return;
   }
 
   if (result.status === 200 && Array.isArray(result.data)) {
-    const lastPage = parseLastPageFromLink(result.linkHeader);
-    const count = lastPage ?? result.data.length;
-    const payload = { count, isApproximate: false, htmlUrl };
+    const rawItems = result.data as Array<{
+      login?: unknown;
+      avatar_url?: unknown;
+      html_url?: unknown;
+      contributions?: unknown;
+      type?: unknown;
+    }>;
+
+    const mapped = rawItems
+      .filter(
+        (item): item is { login: string; avatar_url: string; html_url: string; contributions?: number; type?: string } =>
+          typeof item?.login === 'string' &&
+          item.login.length > 0 &&
+          typeof item?.avatar_url === 'string' &&
+          typeof item?.html_url === 'string'
+      )
+      .map((item) => ({
+        login: item.login,
+        avatarUrl: item.avatar_url,
+        htmlUrl: item.html_url,
+        contributions: typeof item.contributions === 'number' && Number.isFinite(item.contributions) ? item.contributions : 0,
+        isBot: item.type === 'Bot' || item.login.toLowerCase().endsWith('[bot]'),
+      }));
+
+    const humanOnly = mapped.filter((c) => !c.isBot);
+    const chosen = (humanOnly.length > 0 ? humanOnly : mapped).slice(0, 8).map(({ isBot: _isBot, ...rest }) => rest);
+
+    const lastPageOf12 = parseLastPageFromLink(result.linkHeader);
+    let count: number = rawItems.length;
+    let isApproximate = false;
+
+    if (lastPageOf12 && lastPageOf12 > 1) {
+      const exactCountRes = await fetchGitHubResponse(
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contributors?per_page=1&anon=false`
+      );
+      if (exactCountRes.status === 200) {
+        const exactLastPage = parseLastPageFromLink(exactCountRes.linkHeader);
+        if (exactLastPage) {
+          count = exactLastPage;
+        } else {
+          count = lastPageOf12 * 12;
+          isApproximate = true;
+        }
+      } else {
+        const htmlFallback = await fetchContributorsCountFromHtml(owner, repo);
+        if (htmlFallback) {
+          count = htmlFallback.count;
+          isApproximate = htmlFallback.isApproximate;
+        } else {
+          count = lastPageOf12 * 12;
+          isApproximate = true;
+        }
+      }
+    }
+
+    const payload = { count, isApproximate, htmlUrl, topContributors: chosen };
     setCached(cacheKey, 200, payload, null, CONTRIBUTORS_CACHE_TTL_MS);
     res.json(payload);
     return;
@@ -1938,6 +1991,7 @@ apiRouter.get('/github/repo/:owner/:repo/contributors', async (req: Request, res
       count: htmlFallback.count,
       isApproximate: htmlFallback.isApproximate,
       htmlUrl,
+      topContributors: [],
     };
     setCached(cacheKey, 200, payload, null, CONTRIBUTORS_CACHE_TTL_MS);
     res.json(payload);
@@ -1949,7 +2003,7 @@ apiRouter.get('/github/repo/:owner/:repo/contributors', async (req: Request, res
     return;
   }
 
-  res.json({ count: null, isApproximate: false, htmlUrl });
+  res.json({ count: null, isApproximate: false, htmlUrl, topContributors: [] });
 });
 
 const TOPIC_SLUG_REGEX = /^[a-z0-9][a-z0-9-]{0,49}$/;
