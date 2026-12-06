@@ -41,7 +41,6 @@ import {
 import { buildPublicProfileAbsoluteUrl } from '../lib/profileRoutes';
 import { formatCompactNumber, formatRelativeDate } from '../lib/githubApi';
 import {
-  CoverBanner,
   getLevelAccentClass,
   MemberAvatar,
 } from './ProfileCard';
@@ -425,10 +424,14 @@ export default function PublicCuratorProfileView({
     return (
       <section className="max-w-[1080px] mx-auto px-4 sm:px-6 py-10">
         <div className="bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden animate-pulse">
-          <div className="h-36 bg-slate-200 dark:bg-slate-800" />
           <div className="p-6 space-y-4">
-            <div className="h-6 w-48 bg-slate-200 dark:bg-slate-800 rounded" />
-            <div className="h-4 w-2/3 bg-slate-100 dark:bg-slate-800/70 rounded" />
+            <div className="flex items-center gap-4">
+              <div className="w-20 h-20 rounded-lg bg-slate-200 dark:bg-slate-800 shrink-0" />
+              <div className="space-y-2.5 flex-1">
+                <div className="h-6 w-48 bg-slate-200 dark:bg-slate-800 rounded" />
+                <div className="h-4 w-2/3 bg-slate-100 dark:bg-slate-800/70 rounded" />
+              </div>
+            </div>
           </div>
         </div>
       </section>
@@ -509,15 +512,13 @@ export default function PublicCuratorProfileView({
 
       {/* Hero Identity Card */}
       <div className="bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
-        <CoverBanner coverUrl={profile.coverUrl} heightClass="h-36 sm:h-44" />
-
-        <div className="px-5 sm:px-7 pb-6">
-          <div className="flex flex-wrap items-end justify-between gap-4 -mt-12 mb-4">
-            <div className="flex items-end gap-4 min-w-0">
-              <div className="rounded-xl ring-4 ring-white dark:ring-[#121620]">
+        <div className="p-5 sm:p-7">
+          <div className="flex flex-wrap items-center justify-between gap-4 mb-4">
+            <div className="flex items-center gap-4 min-w-0">
+              <div className="shrink-0">
                 <MemberAvatar src={profile.avatarUrl} name={profile.displayName} size="xl" />
               </div>
-              <div className="pt-10 min-w-0">
+              <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <h1 className="font-display text-2xl font-bold tracking-tight text-[#111318] dark:text-slate-100 truncate">
                     {profile.displayName}

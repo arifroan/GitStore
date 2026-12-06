@@ -9,7 +9,6 @@ import {
   Eye,
   FolderOpen,
   Globe,
-  Image as ImageIcon,
   Loader2,
   Lock,
   Plus,
@@ -37,16 +36,13 @@ import {
 } from '../lib/firebase';
 import {
   AVATAR_MAX_BYTES,
-  COVER_MAX_BYTES,
-  COVER_PRESETS,
   getProfileMediaBudgetInfo,
   getUsernameCooldownStatus,
   validateUsername,
 } from '../lib/profileRoutes';
-import ProfileCard, { CoverBanner, MemberAvatar } from './ProfileCard';
+import ProfileCard, { MemberAvatar } from './ProfileCard';
 import AvatarCropModal, {
-  processCoverImageFile,
-  recompressImageDataUrl,
+  recompressAvatarDataUrl,
   validateMediaWithServer,
 } from './AvatarCropModal';
 
@@ -61,7 +57,6 @@ interface ProfileEditorViewProps {
     username: string | null;
     accountPrivacy: AccountPrivacyMode;
     photoUrl: string | null;
-    coverUrl: string | null;
     headline: string;
     bio: string;
     location: string;
@@ -107,9 +102,6 @@ export default function ProfileEditorView({
   const [displayName, setDisplayName] = useState(profile.displayName || '');
   const [username, setUsername] = useState(profile.publicProfileSlug || '');
   const [photoUrl, setPhotoUrl] = useState<string | null>(profile.photoUrl || null);
-  const [coverUrl, setCoverUrl] = useState<string | null>(
-    profile.coverUrl || 'preset:graphite-grid'
-  );
   const [headline, setHeadline] = useState(profile.headline || '');
   const [bio, setBio] = useState(profile.bio || '');
   const [location, setLocation] = useState(profile.location || '');
@@ -152,9 +144,7 @@ export default function ProfileEditorView({
 
   // Media upload state
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
-  const coverInputRef = useRef<HTMLInputElement | null>(null);
   const [pendingAvatarFile, setPendingAvatarFile] = useState<File | null>(null);
-  const [uploadingCover, setUploadingCover] = useState(false);
 
   // Preview, validation & save state
   const [previewVariant, setPreviewVariant] = useState<'compact' | 'detailed' | 'featured'>('detailed');
@@ -170,7 +160,6 @@ export default function ProfileEditorView({
         displayName: profile.displayName || '',
         username: profile.publicProfileSlug || '',
         photoUrl: profile.photoUrl || null,
-        coverUrl: profile.coverUrl || 'preset:graphite-grid',
         headline: profile.headline || '',
         bio: profile.bio || '',
         location: profile.location || '',
@@ -198,7 +187,6 @@ export default function ProfileEditorView({
         displayName,
         username,
         photoUrl,
-        coverUrl,
         headline,
         bio,
         location,
@@ -215,7 +203,6 @@ export default function ProfileEditorView({
       displayName,
       username,
       photoUrl,
-      coverUrl,
       headline,
       bio,
       location,
@@ -345,7 +332,6 @@ export default function ProfileEditorView({
     setDisplayName(profile.displayName || '');
     setUsername(profile.publicProfileSlug || '');
     setPhotoUrl(profile.photoUrl || null);
-    setCoverUrl(profile.coverUrl || 'preset:graphite-grid');
     setHeadline(profile.headline || '');
     setBio(profile.bio || '');
     setLocation(profile.location || '');
@@ -402,29 +388,6 @@ export default function ProfileEditorView({
       if (prev.length >= 4) return prev;
       return [...prev, colId];
     });
-  };
-
-  const handleCoverFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    setUploadingCover(true);
-    setSaveBanner(null);
-    try {
-      const optimized = await processCoverImageFile(file);
-      const serverCheck = await validateMediaWithServer('cover', optimized);
-      if (!serverCheck.valid) {
-        throw new Error(serverCheck.error || 'Cover image failed server validation.');
-      }
-      setCoverUrl(optimized);
-    } catch (err) {
-      setSaveBanner({
-        kind: 'error',
-        text: err instanceof Error ? err.message : 'Unable to process cover image.',
-      });
-    } finally {
-      setUploadingCover(false);
-    }
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -491,22 +454,12 @@ export default function ProfileEditorView({
 
       let finalPhotoUrl = photoUrl;
       if (finalPhotoUrl && finalPhotoUrl.startsWith('data:image/') && finalPhotoUrl.length > AVATAR_MAX_BYTES) {
-        finalPhotoUrl = await recompressImageDataUrl(finalPhotoUrl, 'avatar');
-        const avatarCheck = await validateMediaWithServer('avatar', finalPhotoUrl);
+        finalPhotoUrl = await recompressAvatarDataUrl(finalPhotoUrl);
+        const avatarCheck = await validateMediaWithServer(finalPhotoUrl);
         if (!avatarCheck.valid) {
           throw new Error(avatarCheck.error || 'Avatar failed media size validation.');
         }
         setPhotoUrl(finalPhotoUrl);
-      }
-
-      let finalCoverUrl = coverUrl;
-      if (finalCoverUrl && finalCoverUrl.startsWith('data:image/') && finalCoverUrl.length > COVER_MAX_BYTES) {
-        finalCoverUrl = await recompressImageDataUrl(finalCoverUrl, 'cover');
-        const coverCheck = await validateMediaWithServer('cover', finalCoverUrl);
-        if (!coverCheck.valid) {
-          throw new Error(coverCheck.error || 'Cover image failed media size validation.');
-        }
-        setCoverUrl(finalCoverUrl);
       }
 
       await onSaveProfile({
@@ -514,7 +467,6 @@ export default function ProfileEditorView({
         username: usernameRenameLocked ? profile.publicProfileSlug || null : cleanUsername || null,
         accountPrivacy,
         photoUrl: finalPhotoUrl,
-        coverUrl: finalCoverUrl,
         headline: headline.trim(),
         bio: bio.trim(),
         location: location.trim(),
@@ -543,12 +495,8 @@ export default function ProfileEditorView({
   };
 
   const avatarBudget = useMemo(
-    () => getProfileMediaBudgetInfo(photoUrl, 'avatar'),
+    () => getProfileMediaBudgetInfo(photoUrl),
     [photoUrl]
-  );
-  const coverBudget = useMemo(
-    () => getProfileMediaBudgetInfo(coverUrl, 'cover'),
-    [coverUrl]
   );
 
   const previewCardData: MemberCardProfile = useMemo(() => {
@@ -567,7 +515,6 @@ export default function ProfileEditorView({
       username: username.trim().toLowerCase() || 'your-handle',
       displayName: displayName.trim() || 'Developer',
       avatarUrl: photoUrl || undefined,
-      coverUrl: coverUrl || undefined,
       headline: headline.trim() || undefined,
       bio: bio.trim() || undefined,
       role: role.trim() || undefined,
@@ -600,7 +547,6 @@ export default function ProfileEditorView({
     displayName,
     username,
     photoUrl,
-    coverUrl,
     headline,
     bio,
     role,
@@ -660,7 +606,7 @@ export default function ProfileEditorView({
             Profile Editor
           </h1>
           <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-            Configure your GitiHub developer identity, avatar, cover banner, links, and featured software.
+            Configure your GitiHub developer identity, avatar, links, and featured software.
           </p>
         </div>
 
@@ -724,125 +670,73 @@ export default function ProfileEditorView({
       <div className="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Main Form Column */}
         <form onSubmit={(e) => void handleSave(e)} className="lg:col-span-7 space-y-6">
-          {/* Media: Avatar & Cover */}
-          <div className="bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
-            <div className="relative">
-              <CoverBanner coverUrl={coverUrl} heightClass="h-32" />
-              <div className="absolute top-3 right-3 flex items-center gap-2">
+          {/* Profile Avatar */}
+          <div className="bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="flex items-center gap-4 min-w-0">
+                <MemberAvatar src={photoUrl} name={displayName || 'Developer'} size="xl" />
+                <div className="min-w-0">
+                  <h2 className="font-display text-sm font-semibold text-[#111318] dark:text-slate-100">
+                    Profile Avatar
+                  </h2>
+                  <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                    Square WebP, JPEG, or PNG · max {avatarBudget.maxKb} KB
+                  </p>
+                  <p
+                    className={`mt-1 text-[11px] font-mono tabular-nums ${
+                      avatarBudget.overLimit
+                        ? 'text-amber-600 dark:text-amber-400'
+                        : 'text-slate-400 dark:text-slate-500'
+                    }`}
+                  >
+                    {avatarBudget.mode === 'none'
+                      ? 'Using initials fallback'
+                      : `Current: ${avatarBudget.kbLabel}`}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
                 <input
-                  ref={coverInputRef}
+                  ref={avatarInputRef}
                   type="file"
                   accept="image/jpeg,image/png,image/webp"
-                  onChange={(e) => void handleCoverFileSelect(e)}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = '';
+                    if (f) setPendingAvatarFile(f);
+                  }}
                   className="hidden"
                 />
                 <button
                   type="button"
-                  disabled={uploadingCover}
-                  onClick={() => coverInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-black/70 hover:bg-black/85 text-white text-xs font-medium backdrop-blur-xs cursor-pointer"
+                  onClick={() => avatarInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] text-xs font-medium text-[#111318] dark:text-slate-100 hover:border-slate-300 dark:hover:border-slate-600 cursor-pointer"
                 >
-                  {uploadingCover ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <ImageIcon className="w-3.5 h-3.5" />
-                  )}
-                  <span>Upload Cover</span>
+                  <Camera className="w-3.5 h-3.5" />
+                  <span>Upload & Crop Avatar</span>
                 </button>
+                {photoUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setPhotoUrl(null)}
+                    className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-rose-600 cursor-pointer"
+                    title="Remove avatar"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
             </div>
 
-            <div className="p-5">
-              <div className="flex flex-wrap items-end justify-between gap-4 -mt-12 mb-3">
-                <div className="flex items-end gap-3.5">
-                  <div className="rounded-lg ring-4 ring-white dark:ring-[#121620]">
-                    <MemberAvatar src={photoUrl} name={displayName || 'Developer'} size="xl" />
-                  </div>
-                  <div className="flex items-center gap-2 pb-1">
-                    <input
-                      ref={avatarInputRef}
-                      type="file"
-                      accept="image/jpeg,image/png,image/webp"
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        e.target.value = '';
-                        if (f) setPendingAvatarFile(f);
-                      }}
-                      className="hidden"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => avatarInputRef.current?.click()}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] text-xs font-medium text-[#111318] dark:text-slate-100 hover:border-slate-300 dark:hover:border-slate-600 cursor-pointer"
-                    >
-                      <Camera className="w-3.5 h-3.5" />
-                      <span>Upload & Crop Avatar</span>
-                    </button>
-                    {photoUrl && (
-                      <button
-                        type="button"
-                        onClick={() => setPhotoUrl(null)}
-                        className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-rose-600 cursor-pointer"
-                        title="Remove avatar"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              <div className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                <span className={avatarBudget.overLimit ? 'text-amber-600 dark:text-amber-400' : ''}>
-                  Avatar: {avatarBudget.mode === 'none' ? `max ${avatarBudget.maxKb} KB` : avatarBudget.kbLabel}
+            {avatarBudget.overLimit && (
+              <div className="mt-4 px-3 py-2 rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/30 text-[11px] text-amber-800 dark:text-amber-200 flex items-center gap-2">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  Your current avatar exceeds {avatarBudget.maxKb} KB and will be automatically re-optimized when you save.
                 </span>
-                <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
-                <span className={coverBudget.overLimit ? 'text-amber-600 dark:text-amber-400' : ''}>
-                  Cover: {coverBudget.kbLabel} (max {coverBudget.maxKb} KB)
-                </span>
-                <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
-                <span>Auto-compressed for Firebase free tier</span>
               </div>
-
-              {(avatarBudget.overLimit || coverBudget.overLimit) && (
-                <div className="mb-4 px-3 py-2 rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/30 text-[11px] text-amber-800 dark:text-amber-200 flex items-center gap-2">
-                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                  <span>
-                    Existing uploaded media exceeds the new {avatarBudget.maxKb} KB / {coverBudget.maxKb} KB free-tier limits and will be automatically re-optimized when you save.
-                  </span>
-                </div>
-              )}
-
-              <div>
-                <div className="flex items-center justify-between gap-2 mb-2">
-                  <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                    Cover Presets
-                  </div>
-                  <span className="text-[11px] font-mono text-slate-400 dark:text-slate-500">
-                    0 KB storage
-                  </span>
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-                  {COVER_PRESETS.map((preset) => (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      onClick={() => setCoverUrl(preset.id)}
-                      className={`rounded-lg overflow-hidden border text-left transition-all cursor-pointer ${
-                        coverUrl === preset.id
-                          ? 'border-[#1D4ED8] dark:border-[#60A5FA] ring-2 ring-[#1D4ED8]/20'
-                          : 'border-slate-200 dark:border-slate-800 hover:border-slate-300'
-                      }`}
-                    >
-                      <div className={`h-8 w-full ${preset.className}`} />
-                      <div className="px-2 py-1 text-[10px] font-mono text-slate-600 dark:text-slate-400 truncate bg-white dark:bg-[#0E121B]">
-                        {preset.label}
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
+            )}
           </div>
 
           {/* Core Identity */}

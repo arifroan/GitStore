@@ -12,7 +12,7 @@ import {
 import type { User } from 'firebase/auth';
 import type { ReputationSummary, UserDeveloperProfile } from '../../types/store';
 import { buildPublicProfileAbsoluteUrl, isPlainLeftClick } from '../../lib/profileRoutes';
-import { CoverBanner, getLevelAccentClass, MemberAvatar } from '../ProfileCard';
+import { getLevelAccentClass, MemberAvatar } from '../ProfileCard';
 
 interface AccountSummaryProps {
   user: User;
@@ -75,14 +75,11 @@ export default function AccountSummary({
       aria-label="Account identity summary"
       className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] overflow-hidden"
     >
-      {/* Compact refined cover strip */}
-      <CoverBanner coverUrl={userProfile.coverUrl} heightClass="h-14 sm:h-16" />
-
-      <div className="px-4 sm:px-5 pb-4 sm:pb-5">
-        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 -mt-7 sm:-mt-8">
+      <div className="p-4 sm:p-5">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           {/* Identity */}
-          <div className="flex items-end gap-3.5 min-w-0">
-            <div className="rounded-xl ring-4 ring-white dark:ring-[#121620] shrink-0">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div className="shrink-0">
               <MemberAvatar
                 name={displayName}
                 src={userProfile.photoUrl}
@@ -90,7 +87,7 @@ export default function AccountSummary({
               />
             </div>
 
-            <div className="min-w-0 pt-7 sm:pt-8">
+            <div className="min-w-0">
               <div className="flex items-center flex-wrap gap-x-2 gap-y-1">
                 <h2 className="text-base sm:text-lg font-display font-bold text-slate-900 dark:text-white truncate">
                   {displayName}

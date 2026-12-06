@@ -15,47 +15,8 @@ import type {
   MembershipLevel,
   PublicCuratorProfileData,
 } from '../types/store';
-import { COVER_PRESETS } from '../lib/profileRoutes';
 import { formatCompactNumber } from '../lib/githubApi';
 import { FollowActionButton } from './FollowActionButton';
-
-export function CoverBanner({
-  coverUrl,
-  heightClass = 'h-24',
-  className = '',
-}: {
-  coverUrl?: string | null;
-  heightClass?: string;
-  className?: string;
-}) {
-  const preset = coverUrl?.startsWith('preset:')
-    ? COVER_PRESETS.find((p) => p.id === coverUrl) ?? COVER_PRESETS[0]
-    : null;
-
-  if (coverUrl && !coverUrl.startsWith('preset:')) {
-    return (
-      <div
-        className={`relative w-full overflow-hidden bg-slate-900 ${heightClass} ${className}`}
-      >
-        <img
-          src={coverUrl}
-          alt=""
-          className="w-full h-full object-cover"
-          loading="lazy"
-        />
-      </div>
-    );
-  }
-
-  return (
-    <div
-      className={`relative w-full overflow-hidden ${heightClass} ${
-        preset ? preset.className : COVER_PRESETS[0].className
-      } ${className}`}
-      aria-hidden="true"
-    />
-  );
-}
 
 export function MemberAvatar({
   src,
@@ -128,7 +89,6 @@ export function toMemberCardProfile(profile: PublicCuratorProfileData): MemberCa
     ownerUid: profile.ownerUid,
     displayName: profile.displayName,
     avatarUrl: profile.avatarUrl,
-    coverUrl: profile.coverUrl,
     headline: profile.headline,
     bio: profile.bio,
     role: profile.role,
@@ -248,18 +208,17 @@ export default function ProfileCard({
   if (variant === 'detailed') {
     return (
       <article className="bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col transition-colors hover:border-slate-300 dark:hover:border-slate-700">
-        <CoverBanner coverUrl={profile.coverUrl} heightClass="h-20" />
-        <div className="px-5 pb-5 flex-1 flex flex-col">
-          <div className="flex items-end justify-between gap-3 -mt-6 mb-3">
+        <div className="p-5 flex-1 flex flex-col">
+          <div className="flex items-start justify-between gap-3 mb-3.5">
             <button
               type="button"
               onClick={handleNavigate}
-              className="rounded-lg ring-2 ring-white dark:ring-[#121620] cursor-pointer"
+              className="rounded-lg cursor-pointer"
             >
               <MemberAvatar src={profile.avatarUrl} name={profile.displayName} size="lg" />
             </button>
 
-            <div className="flex items-center gap-2 pt-7">
+            <div className="flex items-center gap-2">
               {canFollow && onToggleFollow && (
                 <FollowActionButton
                   size="xs"
@@ -384,18 +343,17 @@ export default function ProfileCard({
   // Variant C: Featured Member Card
   return (
     <article className="bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden transition-colors hover:border-slate-300 dark:hover:border-slate-700">
-      <CoverBanner coverUrl={profile.coverUrl} heightClass="h-24" />
       <div className="p-5 sm:p-6">
-        <div className="flex flex-wrap items-start justify-between gap-4 -mt-12 mb-4">
-          <div className="flex items-end gap-3.5">
+        <div className="flex flex-wrap items-start justify-between gap-4 mb-4">
+          <div className="flex items-center gap-3.5 min-w-0">
             <button
               type="button"
               onClick={handleNavigate}
-              className="rounded-lg ring-4 ring-white dark:ring-[#121620] cursor-pointer"
+              className="rounded-lg cursor-pointer shrink-0"
             >
               <MemberAvatar src={profile.avatarUrl} name={profile.displayName} size="lg" />
             </button>
-            <div className="pt-7 min-w-0">
+            <div className="min-w-0">
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
@@ -435,7 +393,7 @@ export default function ProfileCard({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 pt-6 sm:pt-7">
+          <div className="flex items-center gap-2">
             {canFollow && onToggleFollow && (
               <FollowActionButton
                 size="sm"

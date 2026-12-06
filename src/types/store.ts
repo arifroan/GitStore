@@ -340,7 +340,6 @@ export interface UserDeveloperProfile {
   displayName: string;
   githubUsername: string | null;
   photoUrl: string | null;
-  coverUrl?: string | null;
   headline?: string;
   bio: string;
   role: string;
@@ -441,7 +440,6 @@ export interface MemberCardProfile {
   ownerUid?: string;
   displayName: string;
   avatarUrl?: string;
-  coverUrl?: string;
   headline?: string;
   bio?: string;
   role?: string;
@@ -473,7 +471,6 @@ export interface PublicCuratorProfileData {
   displayName: string;
   githubUsername?: string;
   avatarUrl?: string;
-  coverUrl?: string;
   headline?: string;
   bio?: string;
   role?: string;

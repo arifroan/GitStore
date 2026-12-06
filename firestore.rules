@@ -109,11 +109,7 @@ service cloud.firestore {
     }
 
     function isValidAvatarValue(val) {
-      return val is string && val.size() <= 16384;
-    }
-
-    function isValidCoverValue(val) {
-      return val is string && val.size() <= 49152;
+      return val is string && val.size() <= 101376;
     }
 
     // Pillar 5: Total Array Guarding for bounded tags list (max 5 items)
@@ -173,7 +169,6 @@ service cloud.firestore {
           'displayName',
           'githubUsername',
           'photoUrl',
-          'coverUrl',
           'provider',
           'starsAutoImport',
           'starsUsername',
@@ -212,7 +207,6 @@ service cloud.firestore {
           && data.githubUsername.matches('^[A-Za-z0-9-]+$')
         ))
         && (!('photoUrl' in data) || isValidAvatarValue(data.photoUrl))
-        && (!('coverUrl' in data) || isValidCoverValue(data.coverUrl))
         && data.provider is string
         && data.provider in ['github.com', 'google.com', 'other']
         && (!('starsAutoImport' in data) || data.starsAutoImport is bool)
@@ -758,7 +752,6 @@ service cloud.firestore {
           'isDiscoverable',
           'githubUsername',
           'avatarUrl',
-          'coverUrl',
           'headline',
           'bio',
           'role',
@@ -806,7 +799,6 @@ service cloud.firestore {
           && data.githubUsername.matches('^[A-Za-z0-9-]+$')
         ))
         && (!('avatarUrl' in data) || isValidAvatarValue(data.avatarUrl))
-        && (!('coverUrl' in data) || isValidCoverValue(data.coverUrl))
         && (!('headline' in data) || (data.headline is string && data.headline.size() <= 120))
         && (!('bio' in data) || (data.bio is string && data.bio.size() <= 280))
         && (!('role' in data) || (data.role is string && data.role.size() <= 80))
@@ -1641,11 +1633,12 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Action 1: Refresh sign-in profile fields
+          // Action 1: Refresh sign-in profile fields (and clear legacy coverUrl if present)
           incoming().diff(existing()).affectedKeys().hasOnly([
             'displayName',
             'githubUsername',
             'photoUrl',
+            'coverUrl',
             'provider',
             'updatedAt'
           ])

@@ -244,7 +244,6 @@ const DEFAULT_DEVELOPER_PROFILE: UserDeveloperProfile = {
   displayName: '',
   githubUsername: null,
   photoUrl: null,
-  coverUrl: null,
   headline: '',
   bio: '',
   role: '',
@@ -1019,6 +1018,27 @@ export default function App() {
     setSyncStatus('syncing');
     setSyncError(null);
 
+    const formatFriendlySyncError = (err: unknown): string => {
+      const raw = err instanceof Error ? err.message : String(err ?? '');
+      if (raw.startsWith('{') && raw.includes('"error"')) {
+        try {
+          const parsed = JSON.parse(raw) as { error?: string; operationType?: string; path?: string };
+          if (parsed.error) {
+            if (/permission[-_ ]denied|missing or insufficient permissions/i.test(parsed.error)) {
+              return 'Cloud sync permission check failed. Please sign out and sign back in, or refresh the page.';
+            }
+            return parsed.error;
+          }
+        } catch {
+          // Fall through to raw message
+        }
+      }
+      if (/permission[-_ ]denied|missing or insufficient permissions/i.test(raw)) {
+        return 'Cloud sync permission check failed. Please sign out and sign back in, or refresh the page.';
+      }
+      return raw || 'Unable to sync library with cloud.';
+    };
+
     async function initCloudSync() {
       if (!user) return;
       try {
@@ -1030,7 +1050,7 @@ export default function App() {
           setSyncedGitHubUsername(profile.githubUsername);
         }
 
-        // Hydrate or migrate optional GitHub Stars auto-import settings
+        // Hydrate or migrate optional GitHub Stars auto-import settings (non-blocking)
         const localStarsSync = loadStarsSyncConfig();
         if (profile.starsSync) {
           setStarsSyncConfig(profile.starsSync);
@@ -1041,24 +1061,24 @@ export default function App() {
           }
         } else if (localStarsSync.enabled || localStarsSync.username) {
           setStarsSyncConfig(localStarsSync);
-          await updateUserStarsSyncConfig(user, {
-            enabled: localStarsSync.enabled,
-            username: localStarsSync.username,
-            collectionId: localStarsSync.collectionId,
-          });
           try {
+            await updateUserStarsSyncConfig(user, {
+              enabled: localStarsSync.enabled,
+              username: localStarsSync.username,
+              collectionId: localStarsSync.collectionId,
+            });
             localStorage.removeItem(STARS_SYNC_STORAGE_KEY);
           } catch {
-            // Ignore storage clear errors
+            // Non-blocking: continue attaching live cloud subscriptions
           }
         } else {
           setStarsSyncConfig(DEFAULT_STARS_SYNC_CONFIG);
         }
 
-        // Merge any locally created collections into Firestore once on sign-in
+        // Merge any locally created collections into Firestore once on sign-in (isolated per item)
         const localCols = loadCollections();
         if (localCols.length > 0) {
-          await Promise.all(
+          const colResults = await Promise.allSettled(
             localCols.map((col) =>
               upsertLibraryCollection(user, {
                 id: col.id,
@@ -1068,18 +1088,20 @@ export default function App() {
               })
             )
           );
-          try {
-            localStorage.removeItem(COLLECTIONS_STORAGE_KEY);
-          } catch {
-            // Ignore storage clear errors
+          if (colResults.some((r) => r.status === 'fulfilled')) {
+            try {
+              localStorage.removeItem(COLLECTIONS_STORAGE_KEY);
+            } catch {
+              // Ignore storage clear errors
+            }
           }
         }
         if (cancelled) return;
 
-        // Merge any locally connected GitHub organizations into Firestore once on sign-in
+        // Merge any locally connected GitHub organizations into Firestore once on sign-in (isolated per item)
         const localOrgs = loadConnectedOrgs();
         if (localOrgs.length > 0) {
-          await Promise.all(
+          const orgResults = await Promise.allSettled(
             localOrgs.map((org) =>
               upsertConnectedOrganization(user, {
                 login: org.login,
@@ -1094,22 +1116,28 @@ export default function App() {
               })
             )
           );
-          try {
-            localStorage.removeItem(CONNECTED_ORGS_STORAGE_KEY);
-          } catch {
-            // Ignore storage clear errors
+          if (orgResults.some((r) => r.status === 'fulfilled')) {
+            try {
+              localStorage.removeItem(CONNECTED_ORGS_STORAGE_KEY);
+            } catch {
+              // Ignore storage clear errors
+            }
           }
         }
         if (cancelled) return;
 
-        // Merge any locally saved repositories (including collections, notes & tags) into Firestore
+        // Merge any locally saved repositories (including collections, notes & tags) into Firestore (isolated per item)
         const localItems = loadLibrary();
         if (localItems.length > 0) {
-          await upsertSavedRepositoriesBatch(user, localItems);
-          try {
-            localStorage.removeItem(LIBRARY_STORAGE_KEY);
-          } catch {
-            // Ignore storage clear errors
+          const itemResults = await Promise.allSettled(
+            localItems.map((item) => upsertSavedRepository(user, item))
+          );
+          if (itemResults.some((r) => r.status === 'fulfilled')) {
+            try {
+              localStorage.removeItem(LIBRARY_STORAGE_KEY);
+            } catch {
+              // Ignore storage clear errors
+            }
           }
         }
         if (cancelled) return;
@@ -1124,7 +1152,7 @@ export default function App() {
           (err) => {
             if (!cancelled) {
               setSyncStatus('error');
-              setSyncError(err.message);
+              setSyncError(formatFriendlySyncError(err));
             }
           }
         );
@@ -1139,7 +1167,7 @@ export default function App() {
           (err) => {
             if (!cancelled) {
               setSyncStatus('error');
-              setSyncError(err.message);
+              setSyncError(formatFriendlySyncError(err));
             }
           }
         );
@@ -1156,7 +1184,7 @@ export default function App() {
           (err) => {
             if (!cancelled) {
               setSyncStatus('error');
-              setSyncError(err.message);
+              setSyncError(formatFriendlySyncError(err));
             }
           }
         );
@@ -1202,9 +1230,7 @@ export default function App() {
       } catch (err) {
         if (!cancelled) {
           setSyncStatus('error');
-          setSyncError(
-            err instanceof Error ? err.message : 'Unable to sync library with cloud.'
-          );
+          setSyncError(formatFriendlySyncError(err));
         }
       }
     }
@@ -1706,7 +1732,6 @@ export default function App() {
     username: string | null;
     accountPrivacy: AccountPrivacyMode;
     photoUrl: string | null;
-    coverUrl: string | null;
     headline: string;
     bio: string;
     location: string;
@@ -1736,7 +1761,6 @@ export default function App() {
       displayName: patch.displayName,
       githubUsername: patch.githubUsername,
       photoUrl: patch.photoUrl,
-      coverUrl: patch.coverUrl,
       headline: patch.headline,
       bio: patch.bio,
       location: patch.location,
@@ -1768,7 +1792,6 @@ export default function App() {
       displayName: patch.displayName,
       githubUsername: patch.githubUsername,
       photoUrl: patch.photoUrl,
-      coverUrl: patch.coverUrl,
       headline: patch.headline,
       bio: patch.bio,
       location: patch.location,

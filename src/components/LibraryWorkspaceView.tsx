@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   BarChart3,
   Check,
@@ -8,6 +9,7 @@ import {
   ExternalLink,
   FileJson,
   FileText,
+  FolderInput,
   FolderPlus,
   Globe,
   Heart,
@@ -96,6 +98,11 @@ interface LibraryWorkspaceViewProps {
 
 type SortKey = 'pinned-recent' | 'stars' | 'name' | 'language';
 
+type PendingBulkAction =
+  | { type: 'delete'; slugs: string[] }
+  | { type: 'move'; slugs: string[]; collectionId: string | null; collectionName: string }
+  | { type: 'tag'; slugs: string[]; tag: string };
+
 const COLLECTION_COLORS: { id: CollectionColor; label: string; dotClass: string }[] = [
   { id: 'blue', label: 'Blue', dotClass: 'bg-blue-600 dark:bg-blue-400' },
   { id: 'emerald', label: 'Emerald', dotClass: 'bg-emerald-600 dark:bg-emerald-400' },
@@ -170,7 +177,8 @@ export default function LibraryWorkspaceView({
   const [bulkMoveTarget, setBulkMoveTarget] = useState<string>('');
   const [bulkTagOpen, setBulkTagOpen] = useState(false);
   const [bulkTagDraft, setBulkTagDraft] = useState('');
-  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+  const [pendingBulkAction, setPendingBulkAction] = useState<PendingBulkAction | null>(null);
+  const bulkCancelBtnRef = useRef<HTMLButtonElement | null>(null);
 
   // Create / edit collection forms
   const [creatingCol, setCreatingCol] = useState(false);
@@ -377,7 +385,7 @@ export default function LibraryWorkspaceView({
       else next.add(fullName);
       return next;
     });
-    setConfirmBulkDelete(false);
+    setPendingBulkAction(null);
   };
 
   const toggleSelectAllVisible = () => {
@@ -386,37 +394,153 @@ export default function LibraryWorkspaceView({
     } else {
       setSelectedSlugs(new Set(visibleSlugs));
     }
-    setConfirmBulkDelete(false);
+    setPendingBulkAction(null);
   };
 
   const clearSelection = () => {
     setSelectedSlugs(new Set());
     setBulkTagOpen(false);
     setBulkTagDraft('');
-    setConfirmBulkDelete(false);
+    setPendingBulkAction(null);
   };
 
   const handleBulkMove = (targetId: string) => {
     if (selectedInView.length === 0) return;
     const colId = targetId === '__uncategorized__' ? null : targetId;
-    onBulkMoveToCollection(selectedInView, colId);
     const colName =
       colId === null
         ? 'Uncategorized'
         : collections.find((c) => c.id === colId)?.name ?? 'collection';
-    flashToast(`Moved ${selectedInView.length} repositories to ${colName}`);
     setBulkMoveTarget('');
-    clearSelection();
+    setPendingBulkAction({
+      type: 'move',
+      slugs: [...selectedInView],
+      collectionId: colId,
+      collectionName: colName,
+    });
   };
 
   const handleBulkTagSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const clean = bulkTagDraft.trim().replace(/\s+/g, ' ').slice(0, 24);
     if (!clean || selectedInView.length === 0) return;
-    onBulkAddTag(selectedInView, clean);
-    flashToast(`Tagged ${selectedInView.length} repositories with "${clean}"`);
+    setPendingBulkAction({
+      type: 'tag',
+      slugs: [...selectedInView],
+      tag: clean,
+    });
+  };
+
+  const handleRequestBulkDelete = () => {
+    if (selectedInView.length === 0) return;
+    setPendingBulkAction({
+      type: 'delete',
+      slugs: [...selectedInView],
+    });
+  };
+
+  const handleConfirmPendingBulkAction = () => {
+    if (!pendingBulkAction) return;
+    const count = pendingBulkAction.slugs.length;
+    const noun = count === 1 ? 'repository' : 'repositories';
+
+    if (pendingBulkAction.type === 'delete') {
+      onBulkRemove(pendingBulkAction.slugs);
+      flashToast(`Removed ${count} ${noun}`);
+    } else if (pendingBulkAction.type === 'move') {
+      onBulkMoveToCollection(pendingBulkAction.slugs, pendingBulkAction.collectionId);
+      flashToast(`Moved ${count} ${noun} to ${pendingBulkAction.collectionName}`);
+    } else if (pendingBulkAction.type === 'tag') {
+      onBulkAddTag(pendingBulkAction.slugs, pendingBulkAction.tag);
+      flashToast(`Tagged ${count} ${noun} with "${pendingBulkAction.tag}"`);
+    }
+
+    setPendingBulkAction(null);
     clearSelection();
   };
+
+  // Close bulk confirmation dialog on Escape and focus Cancel button on open for safety
+  useEffect(() => {
+    if (!pendingBulkAction) return;
+    bulkCancelBtnRef.current?.focus();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setPendingBulkAction(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pendingBulkAction]);
+
+  // Derived context summary for the active bulk confirmation dialog
+  const pendingBulkSummary = useMemo(() => {
+    if (!pendingBulkAction) return null;
+    const slugSet = new Set(pendingBulkAction.slugs);
+    const affectedItems = items.filter((item) => slugSet.has(item.fullName));
+    const count = pendingBulkAction.slugs.length;
+    const noun = count === 1 ? 'repository' : 'repositories';
+
+    if (pendingBulkAction.type === 'delete') {
+      const notesCount = affectedItems.filter((i) => Boolean(i.note?.trim())).length;
+      const taggedCount = affectedItems.filter((i) => (i.tags?.length ?? 0) > 0).length;
+      return {
+        isDestructive: true,
+        title: `Remove ${count} ${noun} from Library?`,
+        description:
+          'This removes the selected repositories along with their saved notes, tags, pin state, and collection assignments from your library.',
+        detailNote:
+          notesCount > 0 || taggedCount > 0
+            ? `Includes ${notesCount} ${notesCount === 1 ? 'entry' : 'entries'} with notes and ${taggedCount} with tags.`
+            : null,
+        confirmLabel: `Remove ${count} ${noun}`,
+      };
+    }
+
+    if (pendingBulkAction.type === 'move') {
+      const reassignedCount = affectedItems.filter(
+        (i) => (i.collectionId ?? null) !== pendingBulkAction.collectionId
+      ).length;
+      const targetLabel =
+        pendingBulkAction.collectionId === null
+          ? 'Uncategorized'
+          : `"${pendingBulkAction.collectionName}"`;
+      return {
+        isDestructive: false,
+        title: `Move ${count} ${noun} to ${targetLabel}?`,
+        description:
+          pendingBulkAction.collectionId === null
+            ? 'Selected repositories will be unassigned from their current collections and moved to Uncategorized.'
+            : `Selected repositories will be reassigned to the ${targetLabel} collection, replacing their current collection assignment.`,
+        detailNote:
+          reassignedCount < count
+            ? `${count - reassignedCount} of ${count} already in ${targetLabel}.`
+            : null,
+        confirmLabel: `Move ${count} ${noun}`,
+      };
+    }
+
+    const lowerTag = pendingBulkAction.tag.toLowerCase();
+    const alreadyTaggedCount = affectedItems.filter((i) =>
+      (i.tags ?? []).some((t) => t.toLowerCase() === lowerTag)
+    ).length;
+    const atLimitCount = affectedItems.filter(
+      (i) =>
+        (i.tags?.length ?? 0) >= 5 &&
+        !(i.tags ?? []).some((t) => t.toLowerCase() === lowerTag)
+    ).length;
+    const notes: string[] = [];
+    if (alreadyTaggedCount > 0) notes.push(`${alreadyTaggedCount} already have this tag`);
+    if (atLimitCount > 0) notes.push(`${atLimitCount} already at the 5-tag limit`);
+
+    return {
+      isDestructive: false,
+      title: `Add tag "${pendingBulkAction.tag}" to ${count} ${noun}?`,
+      description: `This will append the tag "${pendingBulkAction.tag}" to every selected repository with available tag slots.`,
+      detailNote: notes.length > 0 ? `${notes.join(' · ')}.` : null,
+      confirmLabel: `Add Tag to ${count} ${noun}`,
+    };
+  }, [pendingBulkAction, items]);
 
   const handleBulkCopyClone = async () => {
     const selectedItems = filteredItems.filter((i) => selectedSlugs.has(i.fullName));
@@ -1342,37 +1466,14 @@ export default function LibraryWorkspaceView({
                         <span>Clone Script</span>
                       </button>
 
-                      {confirmBulkDelete ? (
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onBulkRemove(selectedInView);
-                              flashToast(`Removed ${selectedInView.length} repositories`);
-                              clearSelection();
-                            }}
-                            className="px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-medium whitespace-nowrap cursor-pointer"
-                          >
-                            Remove ({selectedInView.length})
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmBulkDelete(false)}
-                            className="text-xs text-slate-500 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
-                          >
-                            Cancel
-                          </button>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmBulkDelete(true)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-red-200 dark:border-red-900/60 bg-white dark:bg-[#121620] text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 whitespace-nowrap cursor-pointer"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                          <span>Remove</span>
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={handleRequestBulkDelete}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-red-200 dark:border-red-900/60 bg-white dark:bg-[#121620] text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 whitespace-nowrap cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>Remove</span>
+                      </button>
 
                       <button
                         type="button"
@@ -1776,6 +1877,126 @@ export default function LibraryWorkspaceView({
           onPreviewSharedRoute(route, url);
         }}
       />
+
+      {/* Bulk Operation Confirmation Dialog */}
+      {pendingBulkAction && pendingBulkSummary && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-xs p-4"
+          role={pendingBulkSummary.isDestructive ? 'alertdialog' : 'dialog'}
+          aria-modal="true"
+          aria-labelledby="bulk-confirm-title"
+          aria-describedby="bulk-confirm-desc"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPendingBulkAction(null);
+          }}
+        >
+          <div className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] shadow-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3 min-w-0">
+                <div
+                  className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border ${
+                    pendingBulkSummary.isDestructive
+                      ? 'border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400'
+                      : 'border-slate-200 dark:border-slate-700 bg-[#F8F9FB] dark:bg-[#161C29] text-[#1D4ED8] dark:text-[#60A5FA]'
+                  }`}
+                >
+                  {pendingBulkAction.type === 'delete' ? (
+                    <AlertTriangle className="w-4 h-4" />
+                  ) : pendingBulkAction.type === 'move' ? (
+                    <FolderInput className="w-4 h-4" />
+                  ) : (
+                    <Tag className="w-4 h-4" />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <h2
+                    id="bulk-confirm-title"
+                    className="font-display text-base font-semibold text-[#111318] dark:text-slate-100 leading-snug"
+                  >
+                    {pendingBulkSummary.title}
+                  </h2>
+                  <p
+                    id="bulk-confirm-desc"
+                    className="mt-1 text-xs text-slate-600 dark:text-slate-400 leading-relaxed"
+                  >
+                    {pendingBulkSummary.description}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingBulkAction(null)}
+                aria-label="Close confirmation dialog"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-[#111318] dark:hover:text-slate-100 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="px-5 py-4 space-y-3">
+              <div>
+                <div className="flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1.5">
+                  <span>Affected repositories</span>
+                  <span className="font-mono tabular-nums">
+                    {pendingBulkAction.slugs.length} selected
+                  </span>
+                </div>
+                <ul className="max-h-40 overflow-y-auto rounded-lg border border-slate-200/90 dark:border-slate-800 bg-[#F8F9FB] dark:bg-[#0E121B] divide-y divide-slate-200/70 dark:divide-slate-800/70">
+                  {pendingBulkAction.slugs.slice(0, 6).map((slug) => (
+                    <li
+                      key={slug}
+                      className="px-3 py-1.5 font-mono text-xs text-[#111318] dark:text-slate-200 truncate"
+                    >
+                      {slug}
+                    </li>
+                  ))}
+                  {pendingBulkAction.slugs.length > 6 && (
+                    <li className="px-3 py-1.5 font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                      + {pendingBulkAction.slugs.length - 6} more{' '}
+                      {pendingBulkAction.slugs.length - 6 === 1 ? 'repository' : 'repositories'}
+                    </li>
+                  )}
+                </ul>
+              </div>
+
+              {pendingBulkSummary.detailNote && (
+                <p className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                  {pendingBulkSummary.detailNote}
+                </p>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-[#F8F9FB] dark:bg-[#0E121B] flex items-center justify-end gap-2">
+              <button
+                ref={bulkCancelBtnRef}
+                type="button"
+                onClick={() => setPendingBulkAction(null)}
+                className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-600 transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmPendingBulkAction}
+                className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  pendingBulkSummary.isDestructive
+                    ? 'bg-red-600 hover:bg-red-700 text-white'
+                    : 'bg-[#111318] hover:bg-[#1D4ED8] dark:bg-slate-100 dark:text-[#0B0E14] dark:hover:bg-[#3B82F6] dark:hover:text-white text-white'
+                }`}
+              >
+                {pendingBulkAction.type === 'delete' ? (
+                  <Trash2 className="w-3.5 h-3.5" />
+                ) : pendingBulkAction.type === 'move' ? (
+                  <FolderInput className="w-3.5 h-3.5" />
+                ) : (
+                  <Tag className="w-3.5 h-3.5" />
+                )}
+                <span>{pendingBulkSummary.confirmLabel}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

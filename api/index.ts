@@ -4718,17 +4718,11 @@ apiRouter.post('/profile/validate-media', (req: Request, res: Response) => {
     return;
   }
 
-  const body = (req.body ?? {}) as { kind?: unknown; dataUrl?: unknown };
-  const kind = body.kind === 'cover' ? 'cover' : 'avatar';
+  const body = (req.body ?? {}) as { dataUrl?: unknown };
   const dataUrl = typeof body.dataUrl === 'string' ? body.dataUrl.trim() : '';
 
   if (!dataUrl) {
     res.status(400).json({ valid: false, error: 'Missing image data.' });
-    return;
-  }
-
-  if (kind === 'cover' && /^preset:[a-z0-9-]{2,32}$/.test(dataUrl)) {
-    res.json({ valid: true, kind, format: 'preset', byteSize: dataUrl.length });
     return;
   }
 
@@ -4743,11 +4737,11 @@ apiRouter.post('/profile/validate-media', (req: Request, res: Response) => {
 
   const format = match[1];
   const base64Body = match[2];
-  const maxDataUrlLen = kind === 'avatar' ? 16 * 1024 : 48 * 1024;
+  const maxDataUrlLen = 99 * 1024;
   if (dataUrl.length > maxDataUrlLen) {
     res.status(413).json({
       valid: false,
-      error: `Optimized ${kind} exceeds Firebase free-tier limit (${Math.round(maxDataUrlLen / 1024)} KB).`,
+      error: `Optimized avatar exceeds the ${Math.round(maxDataUrlLen / 1024)} KB size limit.`,
       maxBytes: maxDataUrlLen,
     });
     return;
@@ -4782,7 +4776,7 @@ apiRouter.post('/profile/validate-media', (req: Request, res: Response) => {
 
   res.json({
     valid: true,
-    kind,
+    kind: 'avatar',
     format,
     byteSize: buffer.length,
     encodedSize: dataUrl.length,

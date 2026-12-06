@@ -871,14 +871,13 @@ export function isPlainLeftClick(event: {
   );
 }
 
-export const AVATAR_MAX_BYTES = 16 * 1024; // 16 KB (16,384 chars) Firestore free-tier budget
-export const COVER_MAX_BYTES = 48 * 1024; // 48 KB (49,152 chars) Firestore free-tier budget
-export const SOCIAL_AVATAR_THUMB_MAX_BYTES = 4 * 1024; // 4 KB (4,096 chars) denormalized follow/review thumb
+export const AVATAR_MAX_BYTES = 99 * 1024; // 99 KB (101,376 chars) encoded avatar cap
+export const SOCIAL_AVATAR_THUMB_MAX_BYTES = 4 * 1024; // 4 KB (4,096 chars) denormalized social thumbnail
 export const MAX_RAW_IMAGE_FILE_BYTES = 10 * 1024 * 1024; // 10 MB browser-safety decode cap
 const SAFE_DATA_IMAGE_REGEX = /^data:image\/(webp|jpeg|png);base64,[A-Za-z0-9+/=]+$/;
 
 export interface ProfileMediaBudgetInfo {
-  mode: 'none' | 'preset' | 'https' | 'data';
+  mode: 'none' | 'https' | 'data';
   bytes: number;
   maxBytes: number;
   maxKb: number;
@@ -887,21 +886,24 @@ export interface ProfileMediaBudgetInfo {
 }
 
 export function getProfileMediaBudgetInfo(
-  value: string | null | undefined,
-  kind: 'avatar' | 'cover'
+  value: string | null | undefined
 ): ProfileMediaBudgetInfo {
-  const maxBytes = kind === 'avatar' ? AVATAR_MAX_BYTES : COVER_MAX_BYTES;
+  const maxBytes = AVATAR_MAX_BYTES;
   const maxKb = Math.round(maxBytes / 1024);
   const trimmed = (value ?? '').trim();
 
   if (!trimmed) {
     return { mode: 'none', bytes: 0, maxBytes, maxKb, kbLabel: '0 KB', overLimit: false };
   }
-  if (kind === 'cover' && trimmed.startsWith('preset:')) {
-    return { mode: 'preset', bytes: 0, maxBytes, maxKb, kbLabel: 'Preset · 0 KB', overLimit: false };
-  }
   if (trimmed.startsWith('https://')) {
-    return { mode: 'https', bytes: trimmed.length, maxBytes, maxKb, kbLabel: 'External HTTPS', overLimit: false };
+    return {
+      mode: 'https',
+      bytes: trimmed.length,
+      maxBytes,
+      maxKb,
+      kbLabel: 'External HTTPS',
+      overLimit: false,
+    };
   }
   const bytes = trimmed.length;
   const kb = (bytes / 1024).toFixed(1);
@@ -916,17 +918,11 @@ export function getProfileMediaBudgetInfo(
 }
 
 export function validateProfileImageValue(
-  value: string | null | undefined,
-  kind: 'avatar' | 'cover'
+  value: string | null | undefined
 ): { valid: boolean; error: string | null } {
   if (!value) return { valid: true, error: null };
   const trimmed = value.trim();
   if (!trimmed) return { valid: true, error: null };
-
-  if (kind === 'cover' && trimmed.startsWith('preset:')) {
-    const ok = /^preset:[a-z0-9-]{2,32}$/.test(trimmed);
-    return ok ? { valid: true, error: null } : { valid: false, error: 'Invalid cover preset.' };
-  }
 
   if (trimmed.startsWith('https://')) {
     if (trimmed.length > 500 || /\s/.test(trimmed)) {
@@ -950,12 +946,11 @@ export function validateProfileImageValue(
         error: 'Only WebP, JPEG, and PNG images are supported.',
       };
     }
-    const maxBytes = kind === 'avatar' ? AVATAR_MAX_BYTES : COVER_MAX_BYTES;
-    const maxKb = Math.round(maxBytes / 1024);
-    if (trimmed.length > maxBytes) {
+    const maxKb = Math.round(AVATAR_MAX_BYTES / 1024);
+    if (trimmed.length > AVATAR_MAX_BYTES) {
       return {
         valid: false,
-        error: `${kind === 'avatar' ? 'Avatar' : 'Cover'} image exceeds the ${maxKb} KB Firebase free-tier limit. Please re-optimize or choose another image.`,
+        error: `Avatar image exceeds the ${maxKb} KB size limit. Please re-optimize or choose another image.`,
       };
     }
     return { valid: true, error: null };
@@ -967,38 +962,3 @@ export function validateProfileImageValue(
   };
 }
 
-export interface CoverPreset {
-  id: string;
-  label: string;
-  className: string;
-}
-
-export const COVER_PRESETS: CoverPreset[] = [
-  {
-    id: 'preset:graphite-grid',
-    label: 'Graphite Grid',
-    className:
-      'bg-[#111318] dark:bg-[#0D1117] bg-[radial-gradient(#273043_1px,transparent_1px)] [background-size:16px_16px]',
-  },
-  {
-    id: 'preset:slate-minimal',
-    label: 'Slate Minimal',
-    className: 'bg-slate-900 dark:bg-[#111622]',
-  },
-  {
-    id: 'preset:cobalt-ink',
-    label: 'Cobalt Ink',
-    className: 'bg-[#0F1B33] dark:bg-[#0D172B]',
-  },
-  {
-    id: 'preset:zinc-paper',
-    label: 'Zinc Architectural',
-    className:
-      'bg-slate-100 dark:bg-[#161B26] bg-[linear-gradient(to_right,rgba(148,163,184,0.16)_1px,transparent_1px),linear-gradient(to_bottom,rgba(148,163,184,0.16)_1px,transparent_1px)] [background-size:24px_24px]',
-  },
-  {
-    id: 'preset:emerald-terminal',
-    label: 'Terminal Slate',
-    className: 'bg-[#0E1918] dark:bg-[#0B1413]',
-  },
-];

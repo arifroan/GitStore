@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import { Check, Loader2, RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react';
 import {
   AVATAR_MAX_BYTES,
-  COVER_MAX_BYTES,
   MAX_RAW_IMAGE_FILE_BYTES,
   SOCIAL_AVATAR_THUMB_MAX_BYTES,
 } from '../lib/profileRoutes';
@@ -14,21 +13,13 @@ interface AvatarCropModalProps {
 }
 
 const PREVIEW_SIZE = 240;
-const MASTER_AVATAR_SIZE = 160;
+const MASTER_AVATAR_SIZE = 256;
 
 const AVATAR_DIMENSION_STEPS: ReadonlyArray<readonly [number, number]> = [
-  [160, 160],
-  [128, 128],
-  [96, 96],
-  [72, 72],
-];
-
-const COVER_DIMENSION_STEPS: ReadonlyArray<readonly [number, number]> = [
-  [960, 256],
-  [800, 213],
-  [640, 170],
-  [512, 136],
-  [420, 112],
+  [256, 256],
+  [220, 220],
+  [180, 180],
+  [144, 144],
 ];
 
 const SOCIAL_THUMB_DIMENSION_STEPS: ReadonlyArray<readonly [number, number]> = [
@@ -37,17 +28,16 @@ const SOCIAL_THUMB_DIMENSION_STEPS: ReadonlyArray<readonly [number, number]> = [
   [36, 36],
 ];
 
-const QUALITY_STEPS = [0.82, 0.72, 0.62, 0.52, 0.42, 0.34] as const;
+const QUALITY_STEPS = [0.88, 0.8, 0.72, 0.62, 0.52, 0.42] as const;
 
 export async function validateMediaWithServer(
-  kind: 'avatar' | 'cover',
   dataUrl: string
 ): Promise<{ valid: boolean; error?: string; byteSize?: number; encodedSize?: number; maxBytes?: number }> {
   try {
     const res = await fetch('/api/profile/validate-media', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ kind, dataUrl }),
+      body: JSON.stringify({ dataUrl }),
     });
     const data = (await res.json()) as {
       valid?: boolean;
@@ -124,66 +114,28 @@ function encodeSourceWithinBudget(
 }
 
 /**
- * Adaptively resizes and compresses an uploaded cover banner into a crisp wide WebP/JPEG
- * guaranteed to fit within Firebase's free-tier 48 KB cover budget.
+ * Automatically re-compresses any pre-existing oversized avatar data:image/ URL
+ * down into the 99 KB avatar limit.
  */
-export async function processCoverImageFile(file: File): Promise<string> {
-  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-    throw new Error('Only JPEG, PNG, and WebP images are supported.');
-  }
-  if (file.size > MAX_RAW_IMAGE_FILE_BYTES) {
-    throw new Error('Cover image file must be under 10 MB before optimization.');
-  }
-
-  const objectUrl = URL.createObjectURL(file);
-  try {
-    const img = await loadImageElement(objectUrl);
-    const encoded = encodeSourceWithinBudget(
-      img,
-      img.naturalWidth || img.width,
-      img.naturalHeight || img.height,
-      COVER_DIMENSION_STEPS,
-      COVER_MAX_BYTES
-    );
-
-    if (!encoded) {
-      const maxKb = Math.round(COVER_MAX_BYTES / 1024);
-      throw new Error(`Cover image could not be compressed below ${maxKb} KB. Try a simpler image.`);
-    }
-    return encoded;
-  } finally {
-    URL.revokeObjectURL(objectUrl);
-  }
-}
-
-/**
- * Automatically re-compresses any pre-existing oversized legacy data:image/ URL
- * down into the current 16 KB (avatar) or 48 KB (cover) budget.
- */
-export async function recompressImageDataUrl(
-  dataUrl: string,
-  kind: 'avatar' | 'cover'
-): Promise<string> {
+export async function recompressAvatarDataUrl(dataUrl: string): Promise<string> {
   const trimmed = dataUrl.trim();
-  const maxBytes = kind === 'avatar' ? AVATAR_MAX_BYTES : COVER_MAX_BYTES;
-  if (!trimmed.startsWith('data:image/') || trimmed.length <= maxBytes) {
+  if (!trimmed.startsWith('data:image/') || trimmed.length <= AVATAR_MAX_BYTES) {
     return trimmed;
   }
 
   const img = await loadImageElement(trimmed);
-  const steps = kind === 'avatar' ? AVATAR_DIMENSION_STEPS : COVER_DIMENSION_STEPS;
   const encoded = encodeSourceWithinBudget(
     img,
     img.naturalWidth || img.width,
     img.naturalHeight || img.height,
-    steps,
-    maxBytes
+    AVATAR_DIMENSION_STEPS,
+    AVATAR_MAX_BYTES
   );
 
   if (!encoded) {
-    const maxKb = Math.round(maxBytes / 1024);
+    const maxKb = Math.round(AVATAR_MAX_BYTES / 1024);
     throw new Error(
-      `Existing ${kind} could not be auto-optimized below ${maxKb} KB. Please upload a new image.`
+      `Existing avatar could not be auto-optimized below ${maxKb} KB. Please upload a new image.`
     );
   }
   return encoded;
@@ -350,7 +302,7 @@ export default function AvatarCropModal({
         );
       }
 
-      const serverCheck = await validateMediaWithServer('avatar', chosen);
+      const serverCheck = await validateMediaWithServer(chosen);
       if (!serverCheck.valid) {
         throw new Error(serverCheck.error || 'Avatar failed server media validation.');
       }
@@ -435,7 +387,7 @@ export default function AvatarCropModal({
           </div>
 
           <p className="mt-2.5 text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-            Firebase free-tier cap · max {avatarMaxKb} KB encoded
+            Max {avatarMaxKb} KB · WebP / JPEG
           </p>
 
           {error && (

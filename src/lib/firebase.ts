@@ -82,9 +82,8 @@ import {
 } from './profileRoutes';
 
 /**
- * Keeps denormalized social avatars (reviews, follows, follow requests) ultra-light for
- * Firebase free-tier 4 KiB read / 1 KiB write units by downscaling custom base64 images to
- * <= 4 KB (64x64 WebP) while preserving external HTTPS URLs as-is.
+ * Keeps denormalized social avatars (reviews, follows, follow requests) compact by
+ * downscaling custom base64 images to <= 4 KB (64x64 WebP) while preserving external HTTPS URLs.
  */
 async function compactSocialAvatarUrl(
   avatarUrl: string | null | undefined
@@ -92,16 +91,16 @@ async function compactSocialAvatarUrl(
   const trimmed = (avatarUrl ?? '').trim();
   if (!trimmed) return undefined;
   if (trimmed.startsWith('https://')) {
-    return validateProfileImageValue(trimmed, 'avatar').valid ? trimmed : undefined;
+    return validateProfileImageValue(trimmed).valid ? trimmed : undefined;
   }
   if (!trimmed.startsWith('data:image/')) {
     return undefined;
   }
   if (trimmed.length <= SOCIAL_AVATAR_THUMB_MAX_BYTES) {
-    return validateProfileImageValue(trimmed, 'avatar').valid ? trimmed : undefined;
+    return validateProfileImageValue(trimmed).valid ? trimmed : undefined;
   }
   if (typeof document === 'undefined' || typeof Image === 'undefined') {
-    return validateProfileImageValue(trimmed, 'avatar').valid ? trimmed : undefined;
+    return validateProfileImageValue(trimmed).valid ? trimmed : undefined;
   }
 
   try {
@@ -142,7 +141,7 @@ async function compactSocialAvatarUrl(
     // Fall through to standard validation
   }
 
-  return validateProfileImageValue(trimmed, 'avatar').valid ? trimmed : undefined;
+  return validateProfileImageValue(trimmed).valid ? trimmed : undefined;
 }
 
 const app: FirebaseApp =
@@ -424,7 +423,6 @@ export async function ensureUserProfile(
           displayName: fallbackDisplayName,
           githubUsername: safeGithubUsername,
           photoUrl: photoUrl || null,
-          coverUrl: 'preset:graphite-grid',
           headline: '',
           bio: '',
           role: '',
@@ -481,25 +479,79 @@ export async function ensureUserProfile(
             }
           : null;
 
-      // Preserve any custom uploaded avatar instead of clobbering it with OAuth photoUrl
-      const existingPhoto =
+      // Preserve any valid custom uploaded avatar instead of clobbering it with OAuth photoUrl;
+      // heal invalid/oversized legacy photoUrl or legacy coverUrl so sync never fails rules validation.
+      const rawExistingPhoto =
         typeof existingData.photoUrl === 'string' && existingData.photoUrl.trim()
           ? existingData.photoUrl.trim()
           : '';
+      const existingPhotoValid =
+        !rawExistingPhoto || validateProfileImageValue(rawExistingPhoto).valid;
+      const existingPhoto = existingPhotoValid ? rawExistingPhoto : '';
       const resolvedPhoto = existingPhoto || photoUrl;
+      const hasLegacyCover = 'coverUrl' in existingData;
 
-      const updatePayload: Record<string, unknown> = {
-        displayName: persistedDisplayName,
-        provider,
-        updatedAt: serverTimestamp(),
-      };
-      if (safeGithubUsername) {
-        updatePayload.githubUsername = safeGithubUsername;
+      const needsDisplayNameUpdate = existingData.displayName !== persistedDisplayName;
+      const needsProviderUpdate = existingData.provider !== provider;
+      const needsGithubUpdate = Boolean(
+        safeGithubUsername && existingData.githubUsername !== safeGithubUsername
+      );
+      const needsPhotoUpdate =
+        !existingPhotoValid || (!existingPhoto && Boolean(photoUrl));
+
+      if (
+        needsDisplayNameUpdate ||
+        needsProviderUpdate ||
+        needsGithubUpdate ||
+        needsPhotoUpdate ||
+        hasLegacyCover
+      ) {
+        const updatePayload: Record<string, unknown> = {
+          updatedAt: serverTimestamp(),
+        };
+        if (needsDisplayNameUpdate) {
+          updatePayload.displayName = persistedDisplayName;
+        }
+        if (needsProviderUpdate) {
+          updatePayload.provider = provider;
+        }
+        if (needsGithubUpdate && safeGithubUsername) {
+          updatePayload.githubUsername = safeGithubUsername;
+        }
+        if (needsPhotoUpdate) {
+          updatePayload.photoUrl = resolvedPhoto ? resolvedPhoto : deleteField();
+        }
+        if (hasLegacyCover) {
+          updatePayload.coverUrl = deleteField();
+        }
+        await updateDoc(userRef, updatePayload);
       }
-      if (!existingPhoto && photoUrl) {
-        updatePayload.photoUrl = photoUrl;
+
+      // Best-effort cleanup of legacy coverUrl on the user's published public profile if present
+      if (
+        hasLegacyCover &&
+        typeof existingData.publicProfileSlug === 'string' &&
+        isValidCuratorSlug(existingData.publicProfileSlug)
+      ) {
+        const pubRef = doc(db, 'publicProfiles', existingData.publicProfileSlug);
+        void getDoc(pubRef)
+          .then((pubSnap) => {
+            if (
+              pubSnap.exists() &&
+              String(pubSnap.data().ownerUid ?? '') === user.uid &&
+              'coverUrl' in pubSnap.data()
+            ) {
+              return updateDoc(pubRef, {
+                coverUrl: deleteField(),
+                updatedAt: serverTimestamp(),
+              });
+            }
+            return undefined;
+          })
+          .catch(() => {
+            // Non-blocking legacy cleanup
+          });
       }
-      await updateDoc(userRef, updatePayload);
 
       let parsedSocialLinks: ProfileSocialLinks = {};
       if (typeof existingData.socialLinksJson === 'string' && existingData.socialLinksJson) {
@@ -541,10 +593,6 @@ export async function ensureUserProfile(
         displayName: persistedDisplayName,
         githubUsername: persistedUsername,
         photoUrl: resolvedPhoto || null,
-        coverUrl:
-          typeof existingData.coverUrl === 'string' && existingData.coverUrl
-            ? existingData.coverUrl
-            : 'preset:graphite-grid',
         headline:
           typeof existingData.headline === 'string' ? existingData.headline.slice(0, 120) : '',
         bio: sanitizeProfileBio(typeof existingData.bio === 'string' ? existingData.bio : ''),
@@ -608,7 +656,6 @@ export async function updateUserDeveloperProfile(
     displayName?: string;
     githubUsername?: string | null;
     photoUrl?: string | null;
-    coverUrl?: string | null;
     headline?: string;
     bio?: string;
     role?: string;
@@ -647,19 +694,9 @@ export async function updateUserDeveloperProfile(
     if (!raw) {
       updatePayload.photoUrl = deleteField();
     } else {
-      const check = validateProfileImageValue(raw, 'avatar');
+      const check = validateProfileImageValue(raw);
       if (!check.valid) throw new Error(check.error || 'Invalid avatar image.');
       updatePayload.photoUrl = raw;
-    }
-  }
-  if ('coverUrl' in patch) {
-    const raw = (patch.coverUrl ?? '').trim();
-    if (!raw) {
-      updatePayload.coverUrl = deleteField();
-    } else {
-      const check = validateProfileImageValue(raw, 'cover');
-      if (!check.valid) throw new Error(check.error || 'Invalid cover image.');
-      updatePayload.coverUrl = raw;
     }
   }
   if ('headline' in patch) {
@@ -2505,19 +2542,14 @@ export async function publishPublicCuratorProfile(
     setOrClear(
       mutableFields,
       'avatarUrl',
-      projected.avatarUrl && validateProfileImageValue(projected.avatarUrl, 'avatar').valid
+      projected.avatarUrl && validateProfileImageValue(projected.avatarUrl).valid
         ? projected.avatarUrl
         : undefined,
       isUpdate
     );
-    setOrClear(
-      mutableFields,
-      'coverUrl',
-      projected.coverUrl && validateProfileImageValue(projected.coverUrl, 'cover').valid
-        ? projected.coverUrl
-        : undefined,
-      isUpdate
-    );
+    if (isUpdate && 'coverUrl' in existingSnap.data()) {
+      mutableFields.coverUrl = deleteField();
+    }
     setOrClear(mutableFields, 'headline', projected.headline?.slice(0, 120), isUpdate);
     setOrClear(
       mutableFields,
@@ -2882,7 +2914,6 @@ function decodePublicProfileDoc(
     githubUsername:
       typeof d.githubUsername === 'string' && d.githubUsername ? d.githubUsername : undefined,
     avatarUrl: typeof d.avatarUrl === 'string' && d.avatarUrl ? d.avatarUrl : undefined,
-    coverUrl: typeof d.coverUrl === 'string' && d.coverUrl ? d.coverUrl : undefined,
     headline: typeof d.headline === 'string' && d.headline ? d.headline : undefined,
     bio: typeof d.bio === 'string' && d.bio ? d.bio : undefined,
     role: typeof d.role === 'string' && d.role ? d.role : undefined,

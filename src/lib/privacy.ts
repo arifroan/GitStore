@@ -260,7 +260,6 @@ export function projectPublicProfile(params: {
     githubUsername:
       privacy.showExternalLinks && profile.githubUsername ? profile.githubUsername : undefined,
     avatarUrl: privacy.showAvatar && profile.photoUrl ? profile.photoUrl : undefined,
-    coverUrl: privacy.showAvatar && profile.coverUrl ? profile.coverUrl : undefined,
     headline: privacy.showBio && profile.headline ? profile.headline.trim().slice(0, 120) : undefined,
     bio: privacy.showBio && profile.bio ? profile.bio.trim().slice(0, 280) : undefined,
     role: privacy.showBio && profile.role ? profile.role.trim().slice(0, 60) : undefined,
