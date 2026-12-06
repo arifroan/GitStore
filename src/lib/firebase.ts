@@ -73,12 +73,77 @@ import {
 } from './privacy';
 import { evaluateReputation } from './reputation';
 import {
+  SOCIAL_AVATAR_THUMB_MAX_BYTES,
   buildMemberSearchPrefixes,
   generateUsernameCandidates,
   getUsernameCooldownStatus,
   validateProfileImageValue,
   validateUsername,
 } from './profileRoutes';
+
+/**
+ * Keeps denormalized social avatars (reviews, follows, follow requests) ultra-light for
+ * Firebase free-tier 4 KiB read / 1 KiB write units by downscaling custom base64 images to
+ * <= 4 KB (64x64 WebP) while preserving external HTTPS URLs as-is.
+ */
+async function compactSocialAvatarUrl(
+  avatarUrl: string | null | undefined
+): Promise<string | undefined> {
+  const trimmed = (avatarUrl ?? '').trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith('https://')) {
+    return validateProfileImageValue(trimmed, 'avatar').valid ? trimmed : undefined;
+  }
+  if (!trimmed.startsWith('data:image/')) {
+    return undefined;
+  }
+  if (trimmed.length <= SOCIAL_AVATAR_THUMB_MAX_BYTES) {
+    return validateProfileImageValue(trimmed, 'avatar').valid ? trimmed : undefined;
+  }
+  if (typeof document === 'undefined' || typeof Image === 'undefined') {
+    return validateProfileImageValue(trimmed, 'avatar').valid ? trimmed : undefined;
+  }
+
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('decode failed'));
+      el.src = trimmed;
+    });
+    const canvas = document.createElement('canvas');
+    for (const size of [64, 48, 36]) {
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) break;
+      ctx.clearRect(0, 0, size, size);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      const sw = img.naturalWidth || img.width;
+      const sh = img.naturalHeight || img.height;
+      const scale = Math.max(size / sw, size / sh);
+      const dw = sw * scale;
+      const dh = sh * scale;
+      ctx.drawImage(img, (size - dw) / 2, (size - dh) / 2, dw, dh);
+
+      for (const quality of [0.76, 0.62, 0.48, 0.36]) {
+        const webp = canvas.toDataURL('image/webp', quality);
+        if (webp.startsWith('data:image/webp') && webp.length <= SOCIAL_AVATAR_THUMB_MAX_BYTES) {
+          return webp;
+        }
+        const jpeg = canvas.toDataURL('image/jpeg', quality);
+        if (jpeg.startsWith('data:image/jpeg') && jpeg.length <= SOCIAL_AVATAR_THUMB_MAX_BYTES) {
+          return jpeg;
+        }
+      }
+    }
+  } catch {
+    // Fall through to standard validation
+  }
+
+  return validateProfileImageValue(trimmed, 'avatar').valid ? trimmed : undefined;
+}
 
 const app: FirebaseApp =
   getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
@@ -1872,10 +1937,7 @@ export async function upsertRepoReview(
     options.authorUsername && isValidCuratorSlug(options.authorUsername.trim().toLowerCase())
       ? options.authorUsername.trim().toLowerCase()
       : undefined;
-  const safeAuthorAvatar =
-    options.authorAvatarUrl && validateProfileImageValue(options.authorAvatarUrl, 'avatar').valid
-      ? options.authorAvatarUrl.trim()
-      : undefined;
+  const safeAuthorAvatar = await compactSocialAvatarUrl(options.authorAvatarUrl);
   const safeAuthorLevel: MembershipLevel | undefined =
     options.authorLevel &&
     ['Explorer', 'Contributor', 'Curator', 'Expert', 'Legend'].includes(options.authorLevel)
@@ -3370,17 +3432,15 @@ export async function toggleMemberFollow(
     if (safeFollowerSlug && isValidCuratorSlug(safeFollowerSlug)) {
       payload.followerUsername = safeFollowerSlug;
     }
-    if (
-      target.followerAvatarUrl &&
-      validateProfileImageValue(target.followerAvatarUrl, 'avatar').valid
-    ) {
-      payload.followerAvatarUrl = target.followerAvatarUrl.trim();
+    const [compactFollowerAvatar, compactTargetAvatar] = await Promise.all([
+      compactSocialAvatarUrl(target.followerAvatarUrl),
+      compactSocialAvatarUrl(target.targetAvatarUrl),
+    ]);
+    if (compactFollowerAvatar) {
+      payload.followerAvatarUrl = compactFollowerAvatar;
     }
-    if (
-      target.targetAvatarUrl &&
-      validateProfileImageValue(target.targetAvatarUrl, 'avatar').valid
-    ) {
-      payload.targetAvatarUrl = target.targetAvatarUrl.trim();
+    if (compactTargetAvatar) {
+      payload.targetAvatarUrl = compactTargetAvatar;
     }
 
     const batch = writeBatch(db);
@@ -3474,14 +3534,15 @@ export async function sendFollowRequest(
   if (safeReqSlug && isValidCuratorSlug(safeReqSlug)) {
     payload.requesterUsername = safeReqSlug;
   }
-  if (
-    target.requesterAvatarUrl &&
-    validateProfileImageValue(target.requesterAvatarUrl, 'avatar').valid
-  ) {
-    payload.requesterAvatarUrl = target.requesterAvatarUrl.trim();
+  const [compactReqAvatar, compactTargetAvatar] = await Promise.all([
+    compactSocialAvatarUrl(target.requesterAvatarUrl),
+    compactSocialAvatarUrl(target.targetAvatarUrl),
+  ]);
+  if (compactReqAvatar) {
+    payload.requesterAvatarUrl = compactReqAvatar;
   }
-  if (target.targetAvatarUrl && validateProfileImageValue(target.targetAvatarUrl, 'avatar').valid) {
-    payload.targetAvatarUrl = target.targetAvatarUrl.trim();
+  if (compactTargetAvatar) {
+    payload.targetAvatarUrl = compactTargetAvatar;
   }
 
   try {
@@ -3570,14 +3631,15 @@ export async function approveFollowRequest(
     if (reqSlug && isValidCuratorSlug(reqSlug)) {
       followPayload.followerUsername = reqSlug;
     }
-    if (
-      request.requesterAvatarUrl &&
-      validateProfileImageValue(request.requesterAvatarUrl, 'avatar').valid
-    ) {
-      followPayload.followerAvatarUrl = request.requesterAvatarUrl.trim();
+    const [compactReqAvatar, compactMyAvatar] = await Promise.all([
+      compactSocialAvatarUrl(request.requesterAvatarUrl),
+      compactSocialAvatarUrl(myProfile.avatarUrl),
+    ]);
+    if (compactReqAvatar) {
+      followPayload.followerAvatarUrl = compactReqAvatar;
     }
-    if (myProfile.avatarUrl && validateProfileImageValue(myProfile.avatarUrl, 'avatar').valid) {
-      followPayload.targetAvatarUrl = myProfile.avatarUrl.trim();
+    if (compactMyAvatar) {
+      followPayload.targetAvatarUrl = compactMyAvatar;
     }
 
     const batch = writeBatch(db);

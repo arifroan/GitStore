@@ -4743,11 +4743,12 @@ apiRouter.post('/profile/validate-media', (req: Request, res: Response) => {
 
   const format = match[1];
   const base64Body = match[2];
-  const maxDataUrlLen = kind === 'avatar' ? 72 * 1024 : 180 * 1024;
+  const maxDataUrlLen = kind === 'avatar' ? 16 * 1024 : 48 * 1024;
   if (dataUrl.length > maxDataUrlLen) {
     res.status(413).json({
       valid: false,
-      error: `Optimized ${kind} exceeds maximum allowed size (${Math.round(maxDataUrlLen / 1024)}KB).`,
+      error: `Optimized ${kind} exceeds Firebase free-tier limit (${Math.round(maxDataUrlLen / 1024)} KB).`,
+      maxBytes: maxDataUrlLen,
     });
     return;
   }
@@ -4784,6 +4785,8 @@ apiRouter.post('/profile/validate-media', (req: Request, res: Response) => {
     kind,
     format,
     byteSize: buffer.length,
+    encodedSize: dataUrl.length,
+    maxBytes: maxDataUrlLen,
   });
 });
 

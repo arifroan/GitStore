@@ -27,8 +27,13 @@
         },
         "photoUrl": {
           "type": "string",
-          "maxLength": 500,
-          "description": "Optional profile avatar URL from the authentication provider."
+          "maxLength": 16384,
+          "description": "Optional profile avatar HTTPS URL or Firebase free-tier optimized WebP/JPEG data URI (max 16 KB)."
+        },
+        "coverUrl": {
+          "type": "string",
+          "maxLength": 49152,
+          "description": "Optional cover preset token, HTTPS URL, or Firebase free-tier optimized WebP/JPEG data URI (max 48 KB)."
         },
         "provider": {
           "type": "string",
@@ -709,6 +714,11 @@
           "minLength": 1,
           "description": "Public display name or GitHub handle (emails stripped for PII isolation)."
         },
+        "authorAvatarUrl": {
+          "type": "string",
+          "maxLength": 16384,
+          "description": "Optional author avatar HTTPS URL or compact WebP/JPEG thumbnail (max 16 KB)."
+        },
         "rating": {
           "type": "number",
           "description": "Integer star rating from 1 to 5."
@@ -870,8 +880,13 @@
         },
         "avatarUrl": {
           "type": "string",
-          "maxLength": 75000,
-          "description": "Optional public avatar image URL or optimized WebP/JPEG/PNG data URI."
+          "maxLength": 16384,
+          "description": "Optional public avatar image URL or Firebase free-tier optimized WebP/JPEG/PNG data URI (max 16 KB)."
+        },
+        "coverUrl": {
+          "type": "string",
+          "maxLength": 49152,
+          "description": "Optional cover preset token, HTTPS URL, or Firebase free-tier optimized WebP/JPEG/PNG data URI (max 48 KB)."
         },
         "bio": {
           "type": "string",
@@ -1112,11 +1127,11 @@
         "followerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "followerUsername": { "type": "string", "minLength": 3, "maxLength": 32 },
         "followerDisplayName": { "type": "string", "maxLength": 80 },
-        "followerAvatarUrl": { "type": "string", "maxLength": 75000 },
+        "followerAvatarUrl": { "type": "string", "maxLength": 16384 },
         "targetUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "targetUsername": { "type": "string", "minLength": 3, "maxLength": 32 },
         "targetDisplayName": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "targetAvatarUrl": { "type": "string", "maxLength": 75000 },
+        "targetAvatarUrl": { "type": "string", "maxLength": 16384 },
         "targetAccountPrivacy": { "type": "string", "enum": ["public", "private"] },
         "createdAt": { "type": "string", "format": "date-time" }
       },
@@ -1131,11 +1146,11 @@
         "requesterUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "requesterUsername": { "type": "string", "minLength": 3, "maxLength": 32 },
         "requesterDisplayName": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "requesterAvatarUrl": { "type": "string", "maxLength": 75000 },
+        "requesterAvatarUrl": { "type": "string", "maxLength": 16384 },
         "targetUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "targetUsername": { "type": "string", "minLength": 3, "maxLength": 32 },
         "targetDisplayName": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "targetAvatarUrl": { "type": "string", "maxLength": 75000 },
+        "targetAvatarUrl": { "type": "string", "maxLength": 16384 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "requesterUid", "requesterDisplayName", "targetUid", "targetUsername", "targetDisplayName", "createdAt"]

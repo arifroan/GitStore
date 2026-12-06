@@ -2046,6 +2046,7 @@ export default function RepoDetailView({
                     recentGrowth={starGrowth}
                     recentLoading={starGrowthLoading}
                     recentError={starGrowthError}
+                    releases={releases}
                     defaultRange="all"
                   />
 
@@ -2356,6 +2357,7 @@ export default function RepoDetailView({
                     recentGrowth={starGrowth}
                     recentLoading={starGrowthLoading}
                     recentError={starGrowthError}
+                    releases={releases}
                     defaultRange="30d"
                     embedded
                   />

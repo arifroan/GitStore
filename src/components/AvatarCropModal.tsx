@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, Loader2, RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react';
-import { AVATAR_MAX_BYTES, COVER_MAX_BYTES } from '../lib/profileRoutes';
+import {
+  AVATAR_MAX_BYTES,
+  COVER_MAX_BYTES,
+  MAX_RAW_IMAGE_FILE_BYTES,
+  SOCIAL_AVATAR_THUMB_MAX_BYTES,
+} from '../lib/profileRoutes';
 
 interface AvatarCropModalProps {
   file: File;
@@ -9,78 +14,216 @@ interface AvatarCropModalProps {
 }
 
 const PREVIEW_SIZE = 240;
-const OUTPUT_SIZE = 220;
+const MASTER_AVATAR_SIZE = 160;
+
+const AVATAR_DIMENSION_STEPS: ReadonlyArray<readonly [number, number]> = [
+  [160, 160],
+  [128, 128],
+  [96, 96],
+  [72, 72],
+];
+
+const COVER_DIMENSION_STEPS: ReadonlyArray<readonly [number, number]> = [
+  [960, 256],
+  [800, 213],
+  [640, 170],
+  [512, 136],
+  [420, 112],
+];
+
+const SOCIAL_THUMB_DIMENSION_STEPS: ReadonlyArray<readonly [number, number]> = [
+  [64, 64],
+  [48, 48],
+  [36, 36],
+];
+
+const QUALITY_STEPS = [0.82, 0.72, 0.62, 0.52, 0.42, 0.34] as const;
 
 export async function validateMediaWithServer(
   kind: 'avatar' | 'cover',
   dataUrl: string
-): Promise<{ valid: boolean; error?: string }> {
+): Promise<{ valid: boolean; error?: string; byteSize?: number; encodedSize?: number; maxBytes?: number }> {
   try {
     const res = await fetch('/api/profile/validate-media', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ kind, dataUrl }),
     });
-    const data = (await res.json()) as { valid?: boolean; error?: string };
+    const data = (await res.json()) as {
+      valid?: boolean;
+      error?: string;
+      byteSize?: number;
+      encodedSize?: number;
+      maxBytes?: number;
+    };
     if (!res.ok || !data.valid) {
       return { valid: false, error: data.error || 'Media validation failed.' };
     }
-    return { valid: true };
+    return {
+      valid: true,
+      byteSize: data.byteSize,
+      encodedSize: data.encodedSize,
+      maxBytes: data.maxBytes,
+    };
   } catch {
     // Allow local client-validated fallback if offline/transient
     return { valid: true };
   }
 }
 
+function loadImageElement(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('Could not decode selected image.'));
+    el.src = src;
+  });
+}
+
 /**
- * Compresses an uploaded cover banner file onto a 1200x320 canvas into WebP/JPEG within size limits.
+ * Draws an image source centered with object-cover behavior onto a target canvas
+ * and steps progressively through resolution and quality tiers until within maxBytes.
+ */
+function encodeSourceWithinBudget(
+  source: HTMLImageElement | HTMLCanvasElement,
+  sourceWidth: number,
+  sourceHeight: number,
+  dimensionSteps: ReadonlyArray<readonly [number, number]>,
+  maxBytes: number
+): string | null {
+  const canvas = document.createElement('canvas');
+  for (const [targetW, targetH] of dimensionSteps) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+
+    ctx.clearRect(0, 0, targetW, targetH);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+
+    const scale = Math.max(targetW / sourceWidth, targetH / sourceHeight);
+    const drawW = sourceWidth * scale;
+    const drawH = sourceHeight * scale;
+    const dx = (targetW - drawW) / 2;
+    const dy = (targetH - drawH) / 2;
+    ctx.drawImage(source, dx, dy, drawW, drawH);
+
+    for (const quality of QUALITY_STEPS) {
+      const webp = canvas.toDataURL('image/webp', quality);
+      if (webp.startsWith('data:image/webp') && webp.length <= maxBytes) {
+        return webp;
+      }
+      const jpeg = canvas.toDataURL('image/jpeg', quality);
+      if (jpeg.startsWith('data:image/jpeg') && jpeg.length <= maxBytes) {
+        return jpeg;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Adaptively resizes and compresses an uploaded cover banner into a crisp wide WebP/JPEG
+ * guaranteed to fit within Firebase's free-tier 48 KB cover budget.
  */
 export async function processCoverImageFile(file: File): Promise<string> {
   if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
     throw new Error('Only JPEG, PNG, and WebP images are supported.');
   }
-  if (file.size > 6 * 1024 * 1024) {
-    throw new Error('Cover image must be under 6 MB before optimization.');
+  if (file.size > MAX_RAW_IMAGE_FILE_BYTES) {
+    throw new Error('Cover image file must be under 10 MB before optimization.');
   }
 
   const objectUrl = URL.createObjectURL(file);
   try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('Could not decode selected image.'));
-      el.src = objectUrl;
-    });
+    const img = await loadImageElement(objectUrl);
+    const encoded = encodeSourceWithinBudget(
+      img,
+      img.naturalWidth || img.width,
+      img.naturalHeight || img.height,
+      COVER_DIMENSION_STEPS,
+      COVER_MAX_BYTES
+    );
 
-    const targetW = 1200;
-    const targetH = 320;
-    const canvas = document.createElement('canvas');
-    canvas.width = targetW;
-    canvas.height = targetH;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('Canvas is unavailable in this browser.');
-
-    const scale = Math.max(targetW / img.width, targetH / img.height);
-    const drawW = img.width * scale;
-    const drawH = img.height * scale;
-    const dx = (targetW - drawW) / 2;
-    const dy = (targetH - drawH) / 2;
-    ctx.drawImage(img, dx, dy, drawW, drawH);
-
-    for (const quality of [0.82, 0.72, 0.6, 0.48]) {
-      const webp = canvas.toDataURL('image/webp', quality);
-      if (webp.startsWith('data:image/webp') && webp.length <= COVER_MAX_BYTES) {
-        return webp;
-      }
-      const jpeg = canvas.toDataURL('image/jpeg', quality);
-      if (jpeg.length <= COVER_MAX_BYTES) {
-        return jpeg;
-      }
+    if (!encoded) {
+      const maxKb = Math.round(COVER_MAX_BYTES / 1024);
+      throw new Error(`Cover image could not be compressed below ${maxKb} KB. Try a simpler image.`);
     }
-
-    throw new Error('Cover image could not be compressed below 180 KB. Try a simpler image.');
+    return encoded;
   } finally {
     URL.revokeObjectURL(objectUrl);
+  }
+}
+
+/**
+ * Automatically re-compresses any pre-existing oversized legacy data:image/ URL
+ * down into the current 16 KB (avatar) or 48 KB (cover) budget.
+ */
+export async function recompressImageDataUrl(
+  dataUrl: string,
+  kind: 'avatar' | 'cover'
+): Promise<string> {
+  const trimmed = dataUrl.trim();
+  const maxBytes = kind === 'avatar' ? AVATAR_MAX_BYTES : COVER_MAX_BYTES;
+  if (!trimmed.startsWith('data:image/') || trimmed.length <= maxBytes) {
+    return trimmed;
+  }
+
+  const img = await loadImageElement(trimmed);
+  const steps = kind === 'avatar' ? AVATAR_DIMENSION_STEPS : COVER_DIMENSION_STEPS;
+  const encoded = encodeSourceWithinBudget(
+    img,
+    img.naturalWidth || img.width,
+    img.naturalHeight || img.height,
+    steps,
+    maxBytes
+  );
+
+  if (!encoded) {
+    const maxKb = Math.round(maxBytes / 1024);
+    throw new Error(
+      `Existing ${kind} could not be auto-optimized below ${maxKb} KB. Please upload a new image.`
+    );
+  }
+  return encoded;
+}
+
+/**
+ * Produces an ultra-lean ≤ 4 KB (64×64 WebP) micro-thumbnail for denormalized social records
+ * (follows, follow requests, reviews) while leaving HTTPS URLs untouched.
+ */
+export async function createSocialAvatarThumbnail(
+  avatarUrl: string | null | undefined
+): Promise<string | undefined> {
+  const trimmed = (avatarUrl ?? '').trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith('https://')) {
+    return trimmed.length <= 500 && !/\s/.test(trimmed) ? trimmed : undefined;
+  }
+  if (!trimmed.startsWith('data:image/')) {
+    return undefined;
+  }
+  if (trimmed.length <= SOCIAL_AVATAR_THUMB_MAX_BYTES) {
+    return trimmed;
+  }
+  if (typeof document === 'undefined' || typeof Image === 'undefined') {
+    return trimmed.length <= AVATAR_MAX_BYTES ? trimmed : undefined;
+  }
+
+  try {
+    const img = await loadImageElement(trimmed);
+    const thumb = encodeSourceWithinBudget(
+      img,
+      img.naturalWidth || img.width,
+      img.naturalHeight || img.height,
+      SOCIAL_THUMB_DIMENSION_STEPS,
+      SOCIAL_AVATAR_THUMB_MAX_BYTES
+    );
+    if (thumb) return thumb;
+    return trimmed.length <= AVATAR_MAX_BYTES ? trimmed : undefined;
+  } catch {
+    return trimmed.length <= AVATAR_MAX_BYTES ? trimmed : undefined;
   }
 }
 
@@ -99,7 +242,21 @@ export default function AvatarCropModal({
   const [processing, setProcessing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const avatarMaxKb = Math.round(AVATAR_MAX_BYTES / 1024);
+
   useEffect(() => {
+    setError(null);
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      setError('Only JPEG, PNG, and WebP images are supported.');
+      setImgEl(null);
+      return;
+    }
+    if (file.size > MAX_RAW_IMAGE_FILE_BYTES) {
+      setError('Selected file must be under 10 MB before optimization.');
+      setImgEl(null);
+      return;
+    }
+
     const objectUrl = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
@@ -157,13 +314,16 @@ export default function AvatarCropModal({
     setError(null);
     setProcessing(true);
     try {
-      const outCanvas = document.createElement('canvas');
-      outCanvas.width = OUTPUT_SIZE;
-      outCanvas.height = OUTPUT_SIZE;
-      const ctx = outCanvas.getContext('2d');
+      const masterCanvas = document.createElement('canvas');
+      masterCanvas.width = MASTER_AVATAR_SIZE;
+      masterCanvas.height = MASTER_AVATAR_SIZE;
+      const ctx = masterCanvas.getContext('2d');
       if (!ctx) throw new Error('Canvas unavailable.');
 
-      const ratio = OUTPUT_SIZE / PREVIEW_SIZE;
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+
+      const ratio = MASTER_AVATAR_SIZE / PREVIEW_SIZE;
       const baseScale = Math.max(PREVIEW_SIZE / imgEl.width, PREVIEW_SIZE / imgEl.height);
       const drawW = imgEl.width * baseScale * zoom;
       const drawH = imgEl.height * baseScale * zoom;
@@ -176,22 +336,18 @@ export default function AvatarCropModal({
 
       ctx.drawImage(imgEl, dx * ratio, dy * ratio, drawW * ratio, drawH * ratio);
 
-      let chosen: string | null = null;
-      for (const quality of [0.85, 0.74, 0.62, 0.5]) {
-        const webp = outCanvas.toDataURL('image/webp', quality);
-        if (webp.startsWith('data:image/webp') && webp.length <= AVATAR_MAX_BYTES) {
-          chosen = webp;
-          break;
-        }
-        const jpeg = outCanvas.toDataURL('image/jpeg', quality);
-        if (jpeg.length <= AVATAR_MAX_BYTES) {
-          chosen = jpeg;
-          break;
-        }
-      }
+      const chosen = encodeSourceWithinBudget(
+        masterCanvas,
+        MASTER_AVATAR_SIZE,
+        MASTER_AVATAR_SIZE,
+        AVATAR_DIMENSION_STEPS,
+        AVATAR_MAX_BYTES
+      );
 
       if (!chosen) {
-        throw new Error('Could not optimize avatar under 72 KB. Try zooming or using another image.');
+        throw new Error(
+          `Could not optimize avatar under ${avatarMaxKb} KB. Try zooming or using a simpler image.`
+        );
       }
 
       const serverCheck = await validateMediaWithServer('avatar', chosen);
@@ -224,7 +380,7 @@ export default function AvatarCropModal({
               Crop Avatar
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Drag to reposition and adjust zoom. Saved as optimized square WebP/JPEG.
+              Drag to reposition and adjust zoom. Auto-optimized to ≤ {avatarMaxKb} KB WebP.
             </p>
           </div>
           <button
@@ -278,8 +434,12 @@ export default function AvatarCropModal({
             </button>
           </div>
 
+          <p className="mt-2.5 text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+            Firebase free-tier cap · max {avatarMaxKb} KB encoded
+          </p>
+
           {error && (
-            <p className="mt-3 text-xs text-rose-600 dark:text-rose-400 text-center">{error}</p>
+            <p className="mt-2.5 text-xs text-rose-600 dark:text-rose-400 text-center">{error}</p>
           )}
         </div>
 

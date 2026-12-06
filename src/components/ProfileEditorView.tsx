@@ -36,13 +36,17 @@ import {
   findAvailableUsernameSuggestions,
 } from '../lib/firebase';
 import {
+  AVATAR_MAX_BYTES,
+  COVER_MAX_BYTES,
   COVER_PRESETS,
+  getProfileMediaBudgetInfo,
   getUsernameCooldownStatus,
   validateUsername,
 } from '../lib/profileRoutes';
 import ProfileCard, { CoverBanner, MemberAvatar } from './ProfileCard';
 import AvatarCropModal, {
   processCoverImageFile,
+  recompressImageDataUrl,
   validateMediaWithServer,
 } from './AvatarCropModal';
 
@@ -485,12 +489,32 @@ export default function ProfileEditorView({
         }
       }
 
+      let finalPhotoUrl = photoUrl;
+      if (finalPhotoUrl && finalPhotoUrl.startsWith('data:image/') && finalPhotoUrl.length > AVATAR_MAX_BYTES) {
+        finalPhotoUrl = await recompressImageDataUrl(finalPhotoUrl, 'avatar');
+        const avatarCheck = await validateMediaWithServer('avatar', finalPhotoUrl);
+        if (!avatarCheck.valid) {
+          throw new Error(avatarCheck.error || 'Avatar failed media size validation.');
+        }
+        setPhotoUrl(finalPhotoUrl);
+      }
+
+      let finalCoverUrl = coverUrl;
+      if (finalCoverUrl && finalCoverUrl.startsWith('data:image/') && finalCoverUrl.length > COVER_MAX_BYTES) {
+        finalCoverUrl = await recompressImageDataUrl(finalCoverUrl, 'cover');
+        const coverCheck = await validateMediaWithServer('cover', finalCoverUrl);
+        if (!coverCheck.valid) {
+          throw new Error(coverCheck.error || 'Cover image failed media size validation.');
+        }
+        setCoverUrl(finalCoverUrl);
+      }
+
       await onSaveProfile({
         displayName: displayName.trim(),
         username: usernameRenameLocked ? profile.publicProfileSlug || null : cleanUsername || null,
         accountPrivacy,
-        photoUrl,
-        coverUrl,
+        photoUrl: finalPhotoUrl,
+        coverUrl: finalCoverUrl,
         headline: headline.trim(),
         bio: bio.trim(),
         location: location.trim(),
@@ -517,6 +541,15 @@ export default function ProfileEditorView({
       setSaving(false);
     }
   };
+
+  const avatarBudget = useMemo(
+    () => getProfileMediaBudgetInfo(photoUrl, 'avatar'),
+    [photoUrl]
+  );
+  const coverBudget = useMemo(
+    () => getProfileMediaBudgetInfo(coverUrl, 'cover'),
+    [coverUrl]
+  );
 
   const previewCardData: MemberCardProfile = useMemo(() => {
     const featuredRepos = library
@@ -720,7 +753,7 @@ export default function ProfileEditorView({
             </div>
 
             <div className="p-5">
-              <div className="flex flex-wrap items-end justify-between gap-4 -mt-12 mb-4">
+              <div className="flex flex-wrap items-end justify-between gap-4 -mt-12 mb-3">
                 <div className="flex items-end gap-3.5">
                   <div className="rounded-lg ring-4 ring-white dark:ring-[#121620]">
                     <MemberAvatar src={photoUrl} name={displayName || 'Developer'} size="xl" />
@@ -759,9 +792,35 @@ export default function ProfileEditorView({
                 </div>
               </div>
 
+              <div className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                <span className={avatarBudget.overLimit ? 'text-amber-600 dark:text-amber-400' : ''}>
+                  Avatar: {avatarBudget.mode === 'none' ? `max ${avatarBudget.maxKb} KB` : avatarBudget.kbLabel}
+                </span>
+                <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                <span className={coverBudget.overLimit ? 'text-amber-600 dark:text-amber-400' : ''}>
+                  Cover: {coverBudget.kbLabel} (max {coverBudget.maxKb} KB)
+                </span>
+                <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                <span>Auto-compressed for Firebase free tier</span>
+              </div>
+
+              {(avatarBudget.overLimit || coverBudget.overLimit) && (
+                <div className="mb-4 px-3 py-2 rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/30 text-[11px] text-amber-800 dark:text-amber-200 flex items-center gap-2">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    Existing uploaded media exceeds the new {avatarBudget.maxKb} KB / {coverBudget.maxKb} KB free-tier limits and will be automatically re-optimized when you save.
+                  </span>
+                </div>
+              )}
+
               <div>
-                <div className="text-xs font-medium text-slate-700 dark:text-slate-300 mb-2">
-                  Cover Presets
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Cover Presets
+                  </div>
+                  <span className="text-[11px] font-mono text-slate-400 dark:text-slate-500">
+                    0 KB storage
+                  </span>
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                   {COVER_PRESETS.map((preset) => (

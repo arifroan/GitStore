@@ -109,11 +109,11 @@ service cloud.firestore {
     }
 
     function isValidAvatarValue(val) {
-      return val is string && val.size() <= 75000;
+      return val is string && val.size() <= 16384;
     }
 
     function isValidCoverValue(val) {
-      return val is string && val.size() <= 185000;
+      return val is string && val.size() <= 49152;
     }
 
     // Pillar 5: Total Array Guarding for bounded tags list (max 5 items)

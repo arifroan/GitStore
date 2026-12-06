@@ -871,9 +871,49 @@ export function isPlainLeftClick(event: {
   );
 }
 
-export const AVATAR_MAX_BYTES = 72 * 1024; // 72 KB compressed data URL
-export const COVER_MAX_BYTES = 180 * 1024; // 180 KB compressed data URL
+export const AVATAR_MAX_BYTES = 16 * 1024; // 16 KB (16,384 chars) Firestore free-tier budget
+export const COVER_MAX_BYTES = 48 * 1024; // 48 KB (49,152 chars) Firestore free-tier budget
+export const SOCIAL_AVATAR_THUMB_MAX_BYTES = 4 * 1024; // 4 KB (4,096 chars) denormalized follow/review thumb
+export const MAX_RAW_IMAGE_FILE_BYTES = 10 * 1024 * 1024; // 10 MB browser-safety decode cap
 const SAFE_DATA_IMAGE_REGEX = /^data:image\/(webp|jpeg|png);base64,[A-Za-z0-9+/=]+$/;
+
+export interface ProfileMediaBudgetInfo {
+  mode: 'none' | 'preset' | 'https' | 'data';
+  bytes: number;
+  maxBytes: number;
+  maxKb: number;
+  kbLabel: string;
+  overLimit: boolean;
+}
+
+export function getProfileMediaBudgetInfo(
+  value: string | null | undefined,
+  kind: 'avatar' | 'cover'
+): ProfileMediaBudgetInfo {
+  const maxBytes = kind === 'avatar' ? AVATAR_MAX_BYTES : COVER_MAX_BYTES;
+  const maxKb = Math.round(maxBytes / 1024);
+  const trimmed = (value ?? '').trim();
+
+  if (!trimmed) {
+    return { mode: 'none', bytes: 0, maxBytes, maxKb, kbLabel: '0 KB', overLimit: false };
+  }
+  if (kind === 'cover' && trimmed.startsWith('preset:')) {
+    return { mode: 'preset', bytes: 0, maxBytes, maxKb, kbLabel: 'Preset · 0 KB', overLimit: false };
+  }
+  if (trimmed.startsWith('https://')) {
+    return { mode: 'https', bytes: trimmed.length, maxBytes, maxKb, kbLabel: 'External HTTPS', overLimit: false };
+  }
+  const bytes = trimmed.length;
+  const kb = (bytes / 1024).toFixed(1);
+  return {
+    mode: 'data',
+    bytes,
+    maxBytes,
+    maxKb,
+    kbLabel: `${kb} / ${maxKb} KB`,
+    overLimit: bytes > maxBytes,
+  };
+}
 
 export function validateProfileImageValue(
   value: string | null | undefined,
@@ -911,10 +951,11 @@ export function validateProfileImageValue(
       };
     }
     const maxBytes = kind === 'avatar' ? AVATAR_MAX_BYTES : COVER_MAX_BYTES;
+    const maxKb = Math.round(maxBytes / 1024);
     if (trimmed.length > maxBytes) {
       return {
         valid: false,
-        error: `${kind === 'avatar' ? 'Avatar' : 'Cover'} image exceeds the optimized size limit. Please crop or choose a smaller image.`,
+        error: `${kind === 'avatar' ? 'Avatar' : 'Cover'} image exceeds the ${maxKb} KB Firebase free-tier limit. Please re-optimize or choose another image.`,
       };
     }
     return { valid: true, error: null };
