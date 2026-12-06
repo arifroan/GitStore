@@ -33,6 +33,7 @@ import type {
 import {
   checkPublicProfileSlugAvailable,
   findAvailableUsernameSuggestions,
+  formatUserFacingFirestoreError,
 } from '../lib/firebase';
 import {
   AVATAR_MAX_BYTES,
@@ -487,7 +488,7 @@ export default function ProfileEditorView({
     } catch (err) {
       setSaveBanner({
         kind: 'error',
-        text: err instanceof Error ? err.message : 'Unable to save profile changes.',
+        text: formatUserFacingFirestoreError(err, 'Unable to save profile changes.'),
       });
     } finally {
       setSaving(false);
@@ -650,17 +651,26 @@ export default function ProfileEditorView({
 
       {saveBanner && (
         <div
-          className={`mt-5 px-4 py-3 rounded-xl border text-xs flex items-center justify-between gap-3 ${
+          role="alert"
+          className={`mt-5 px-4 py-3 rounded-xl border text-xs flex items-start justify-between gap-3 overflow-hidden ${
             saveBanner.kind === 'success'
               ? 'border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300'
               : 'border-rose-200 dark:border-rose-800 bg-rose-50/70 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300'
           }`}
         >
-          <span>{saveBanner.text}</span>
+          <div className="flex items-start gap-2.5 min-w-0 flex-1">
+            {saveBanner.kind === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            )}
+            <span className="min-w-0 flex-1 break-words leading-relaxed">{saveBanner.text}</span>
+          </div>
           <button
             type="button"
             onClick={() => setSaveBanner(null)}
-            className="text-current opacity-70 hover:opacity-100 cursor-pointer"
+            aria-label="Dismiss notification"
+            className="shrink-0 p-0.5 text-current opacity-70 hover:opacity-100 cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
           </button>

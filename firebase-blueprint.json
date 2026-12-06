@@ -58,6 +58,11 @@
           "format": "date-time",
           "description": "Optional server timestamp when GitHub starred repositories were last synced."
         },
+        "headline": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Optional short professional headline displayed under the display name."
+        },
         "bio": {
           "type": "string",
           "maxLength": 280,
@@ -79,9 +84,27 @@
           "pattern": "^https://[^\\s]+$",
           "description": "Optional personal website or portfolio URL (HTTPS only)."
         },
+        "socialLinksJson": {
+          "type": "string",
+          "maxLength": 1500,
+          "description": "Optional JSON-serialized map of validated HTTPS social profile URLs."
+        },
         "preferredStack": {
           "type": "array",
           "description": "Optional bounded list of up to 8 preferred technologies or languages (each 1-24 characters)."
+        },
+        "featuredRepoIds": {
+          "type": "array",
+          "description": "Optional bounded list of up to 6 featured GitHub repository owner/repo slugs."
+        },
+        "featuredCollectionIds": {
+          "type": "array",
+          "description": "Optional bounded list of up to 4 featured collection IDs."
+        },
+        "privacyJson": {
+          "type": "string",
+          "maxLength": 4000,
+          "description": "Optional JSON-serialized field-level privacy preferences."
         },
         "publicProfileEnabled": {
           "type": "boolean",

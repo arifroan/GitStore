@@ -191,6 +191,7 @@ import {
   ensureUserProfile,
   fetchDirectoryMembers,
   fetchSharedRepoLink,
+  formatUserFacingFirestoreError,
   generateCollectionId,
   markNotificationRead,
   publishPublicCuratorProfile,
@@ -505,7 +506,10 @@ export default function App() {
   const [syncStatus, setSyncStatus] = useState<
     'local' | 'syncing' | 'synced' | 'unverified' | 'error'
   >('local');
-  const [syncError, setSyncError] = useState<string | null>(null);
+  const [syncError, setRawSyncError] = useState<string | null>(null);
+  const setSyncError = useCallback((next: string | null) => {
+    setRawSyncError(next ? formatUserFacingFirestoreError(next) : null);
+  }, []);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [openRepoModalOpen, setOpenRepoModalOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -1018,26 +1022,8 @@ export default function App() {
     setSyncStatus('syncing');
     setSyncError(null);
 
-    const formatFriendlySyncError = (err: unknown): string => {
-      const raw = err instanceof Error ? err.message : String(err ?? '');
-      if (raw.startsWith('{') && raw.includes('"error"')) {
-        try {
-          const parsed = JSON.parse(raw) as { error?: string; operationType?: string; path?: string };
-          if (parsed.error) {
-            if (/permission[-_ ]denied|missing or insufficient permissions/i.test(parsed.error)) {
-              return 'Cloud sync permission check failed. Please sign out and sign back in, or refresh the page.';
-            }
-            return parsed.error;
-          }
-        } catch {
-          // Fall through to raw message
-        }
-      }
-      if (/permission[-_ ]denied|missing or insufficient permissions/i.test(raw)) {
-        return 'Cloud sync permission check failed. Please sign out and sign back in, or refresh the page.';
-      }
-      return raw || 'Unable to sync library with cloud.';
-    };
+    const formatFriendlySyncError = (err: unknown): string =>
+      formatUserFacingFirestoreError(err, 'Unable to sync library with cloud.');
 
     async function initCloudSync() {
       if (!user) return;
@@ -1801,7 +1787,7 @@ export default function App() {
       socialLinks: patch.socialLinks,
       featuredRepoIds: patch.featuredRepoIds,
       featuredCollectionIds: patch.featuredCollectionIds,
-      publicProfileSlug: resolvedSlug,
+      ...(publishResult ? {} : { publicProfileSlug: resolvedSlug }),
       publicProfileEnabled: nextProfileDraft.publicProfileEnabled,
       privacy: nextPrivacy,
       accountPrivacy: patch.accountPrivacy,

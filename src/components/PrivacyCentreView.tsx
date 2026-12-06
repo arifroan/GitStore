@@ -22,6 +22,7 @@ import type {
   UserDeveloperProfile,
 } from '../types/store';
 import { isCollectionEffectivelyPublic, normalizePrivacySettings } from '../lib/privacy';
+import { formatUserFacingFirestoreError } from '../lib/firebase';
 
 interface PrivacyCentreViewProps {
   user: User | null;
@@ -147,7 +148,7 @@ export default function PrivacyCentreView({
     } catch (err) {
       setStatusMsg({
         kind: 'error',
-        text: err instanceof Error ? err.message : 'Unable to save privacy preferences.',
+        text: formatUserFacingFirestoreError(err, 'Unable to save privacy preferences.'),
       });
     } finally {
       setSaving(false);
@@ -163,7 +164,7 @@ export default function PrivacyCentreView({
     } catch (err) {
       setStatusMsg({
         kind: 'error',
-        text: err instanceof Error ? err.message : 'Account deletion failed.',
+        text: formatUserFacingFirestoreError(err, 'Account deletion failed.'),
       });
       setDeleting(false);
     }
@@ -254,13 +255,19 @@ export default function PrivacyCentreView({
 
       {statusMsg && (
         <div
-          className={`mt-5 px-4 py-3 rounded-xl border text-xs ${
+          role="alert"
+          className={`mt-5 px-4 py-3 rounded-xl border text-xs flex items-start gap-2.5 overflow-hidden ${
             statusMsg.kind === 'success'
               ? 'border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300'
               : 'border-rose-200 dark:border-rose-800 bg-rose-50/70 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300'
           }`}
         >
-          {statusMsg.text}
+          {statusMsg.kind === 'success' ? (
+            <Check className="w-4 h-4 shrink-0 mt-0.5" />
+          ) : (
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+          )}
+          <span className="min-w-0 flex-1 break-words leading-relaxed">{statusMsg.text}</span>
         </div>
       )}
 
@@ -337,8 +344,8 @@ export default function PrivacyCentreView({
                 onChange={(v) => updateField('showDisplayName', v)}
               />
               <ToggleRow
-                label="Avatar & Cover Banner"
-                description="Display your uploaded avatar and profile cover image on your public page and profile cards."
+                label="Profile Avatar"
+                description="Display your uploaded avatar on your public page and profile cards."
                 checked={draft.showAvatar}
                 disabled={!draft.publicProfile}
                 onChange={(v) => updateField('showAvatar', v)}

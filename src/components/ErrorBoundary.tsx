@@ -1,4 +1,5 @@
 import React from 'react';
+import { formatUserFacingFirestoreError } from '../lib/firebase';
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -15,16 +16,10 @@ export default class ErrorBoundary extends React.Component<
   }
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
-    let readable = error.message || 'An unexpected error occurred.';
-    try {
-      const parsed = JSON.parse(error.message) as { error?: string; operationType?: string };
-      if (parsed && parsed.error) {
-        readable = `Sync error (${parsed.operationType || 'firestore'}): ${parsed.error}`;
-      }
-    } catch {
-      // Non-JSON error message
-    }
-    return { hasError: true, message: readable };
+    return {
+      hasError: true,
+      message: formatUserFacingFirestoreError(error, 'An unexpected error occurred.'),
+    };
   }
 
   componentDidCatch(error: Error) {

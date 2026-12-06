@@ -227,6 +227,106 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+function isFirestorePermissionError(error: unknown): boolean {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code ?? '')
+      : '';
+  const msg = error instanceof Error ? error.message : String(error ?? '');
+  return (
+    /permission[-_ ]denied/i.test(code) ||
+    /permission[-_ ]denied|missing or insufficient permissions/i.test(msg)
+  );
+}
+
+/**
+ * Retries a Firestore write once after forcing a Firebase Auth ID token refresh
+ * if the first attempt fails with permission-denied (e.g. stale mobile tab token).
+ */
+async function withFreshTokenRetry<T>(user: User, operation: () => Promise<T>): Promise<T> {
+  try {
+    return await operation();
+  } catch (firstError) {
+    if (!isFirestorePermissionError(firstError)) {
+      throw firstError;
+    }
+    try {
+      await user.getIdToken(true);
+    } catch {
+      throw firstError;
+    }
+    return await operation();
+  }
+}
+
+/**
+ * Converts raw Firestore errors (including serialized FirestoreErrorInfo JSON)
+ * into clean, actionable user-facing messages without exposing UIDs, emails,
+ * provider metadata, or raw JSON in UI banners.
+ */
+export function formatUserFacingFirestoreError(
+  error: unknown,
+  fallback = 'Unable to sync changes right now. Please try again.'
+): string {
+  const raw = error instanceof Error ? error.message : String(error ?? '');
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+
+  let underlyingError = trimmed;
+  let path: string | null = null;
+  let emailVerified: boolean | null | undefined;
+
+  if (trimmed.startsWith('{') && trimmed.includes('"error"')) {
+    try {
+      const parsed = JSON.parse(trimmed) as Partial<FirestoreErrorInfo>;
+      if (typeof parsed.error === 'string' && parsed.error.trim()) {
+        underlyingError = parsed.error.trim();
+      }
+      if (typeof parsed.path === 'string') {
+        path = parsed.path;
+      }
+      if (parsed.authInfo && typeof parsed.authInfo.emailVerified === 'boolean') {
+        emailVerified = parsed.authInfo.emailVerified;
+      }
+    } catch {
+      // Fall back to string inspection below
+    }
+  }
+
+  if (emailVerified === false) {
+    return 'Please verify your email address before saving changes to your account.';
+  }
+
+  if (/permission[-_ ]denied|missing or insufficient permissions/i.test(underlyingError)) {
+    if (path && (path.startsWith('publicProfiles/') || path.startsWith('usernames/'))) {
+      return 'Permission denied while publishing your profile. Please refresh the page or sign in again and try saving once more.';
+    }
+    if (path && path.startsWith('users/')) {
+      return 'Permission denied while saving your profile. Please refresh the page or sign in again and try saving once more.';
+    }
+    return 'Cloud sync permission check failed. Please refresh the page or sign out and sign back in.';
+  }
+
+  if (/client is offline|unavailable|network|failed to fetch/i.test(underlyingError)) {
+    return 'Network connection interrupted. Please check your connection and try again.';
+  }
+
+  if (/resource[-_ ]exhausted|quota/i.test(underlyingError)) {
+    return 'Cloud sync is temporarily busy. Please wait a moment and try again.';
+  }
+
+  if (/exceeds the maximum|invalid[-_ ]argument/i.test(underlyingError)) {
+    return 'Some profile fields exceed the allowed size or format. Please review your inputs and try again.';
+  }
+
+  // Never render raw JSON objects directly into UI banners
+  if (underlyingError.startsWith('{') && underlyingError.endsWith('}')) {
+    return fallback;
+  }
+
+  return underlyingError;
+}
+
 // --- Blueprint-Synchronized Sanitization Helpers ---
 const VALID_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
 const VALID_COLLECTION_ID_REGEX = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -490,6 +590,26 @@ export async function ensureUserProfile(
       const existingPhoto = existingPhotoValid ? rawExistingPhoto : '';
       const resolvedPhoto = existingPhoto || photoUrl;
       const hasLegacyCover = 'coverUrl' in existingData;
+      const hasInvalidGithub =
+        'githubUsername' in existingData &&
+        !sanitizeGitHubUsername(
+          typeof existingData.githubUsername === 'string' ? existingData.githubUsername : null
+        );
+      const hasInvalidWebsite =
+        'websiteUrl' in existingData &&
+        !sanitizeHttpsWebsiteUrl(
+          typeof existingData.websiteUrl === 'string' ? existingData.websiteUrl : null
+        );
+      const hasInvalidStarsUser =
+        'starsUsername' in existingData &&
+        !sanitizeGitHubUsername(
+          typeof existingData.starsUsername === 'string' ? existingData.starsUsername : null
+        );
+      const hasInvalidStarsCol =
+        'starsCollectionId' in existingData &&
+        !sanitizeCollectionId(
+          typeof existingData.starsCollectionId === 'string' ? existingData.starsCollectionId : null
+        );
 
       const needsDisplayNameUpdate = existingData.displayName !== persistedDisplayName;
       const needsProviderUpdate = existingData.provider !== provider;
@@ -504,7 +624,11 @@ export async function ensureUserProfile(
         needsProviderUpdate ||
         needsGithubUpdate ||
         needsPhotoUpdate ||
-        hasLegacyCover
+        hasLegacyCover ||
+        hasInvalidGithub ||
+        hasInvalidWebsite ||
+        hasInvalidStarsUser ||
+        hasInvalidStarsCol
       ) {
         const updatePayload: Record<string, unknown> = {
           updatedAt: serverTimestamp(),
@@ -517,6 +641,8 @@ export async function ensureUserProfile(
         }
         if (needsGithubUpdate && safeGithubUsername) {
           updatePayload.githubUsername = safeGithubUsername;
+        } else if (hasInvalidGithub) {
+          updatePayload.githubUsername = deleteField();
         }
         if (needsPhotoUpdate) {
           updatePayload.photoUrl = resolvedPhoto ? resolvedPhoto : deleteField();
@@ -524,7 +650,16 @@ export async function ensureUserProfile(
         if (hasLegacyCover) {
           updatePayload.coverUrl = deleteField();
         }
-        await updateDoc(userRef, updatePayload);
+        if (hasInvalidWebsite) {
+          updatePayload.websiteUrl = deleteField();
+        }
+        if (hasInvalidStarsUser) {
+          updatePayload.starsUsername = deleteField();
+        }
+        if (hasInvalidStarsCol) {
+          updatePayload.starsCollectionId = deleteField();
+        }
+        await withFreshTokenRetry(user, () => updateDoc(userRef, updatePayload));
       }
 
       // Best-effort cleanup of legacy coverUrl on the user's published public profile if present
@@ -740,7 +875,7 @@ export async function updateUserDeveloperProfile(
   if ('featuredRepoIds' in patch) {
     const cleanRepos = (patch.featuredRepoIds ?? [])
       .map((r) => r.trim())
-      .filter((r) => /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(r))
+      .filter((r) => r.length >= 3 && r.length <= 205 && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(r))
       .slice(0, 6);
     updatePayload.featuredRepoIds = cleanRepos;
   }
@@ -766,40 +901,58 @@ export async function updateUserDeveloperProfile(
   if (typeof patch.publicProfileEnabled === 'boolean') {
     updatePayload.publicProfileEnabled = patch.publicProfileEnabled;
   }
-  if ('publicProfileSlug' in patch) {
-    const rawSlug = (patch.publicProfileSlug ?? '').trim().toLowerCase().replace(/^@+/, '');
-    if (rawSlug) {
-      const existingSnap = await getDoc(userRef);
-      const existingSlug =
-        existingSnap.exists() && typeof existingSnap.data().publicProfileSlug === 'string'
-          ? String(existingSnap.data().publicProfileSlug).trim().toLowerCase()
-          : null;
-      if (existingSlug !== rawSlug) {
-        const check = validateUsername(rawSlug);
-        if (!check.valid) {
-          throw new Error(check.error || 'Invalid username.');
-        }
-        if (existingSlug) {
-          const changedTs =
-            existingSnap.exists() && existingSnap.data().usernameChangedAt instanceof Timestamp
-              ? (existingSnap.data().usernameChangedAt as Timestamp).toDate().toISOString()
-              : null;
-          const cooldown = getUsernameCooldownStatus(changedTs);
-          if (cooldown.locked) {
-            throw new Error(
-              `You can change your @username again on ${cooldown.nextChangeLabel} (${cooldown.daysRemaining}d remaining).`
-            );
-          }
-          updatePayload.usernameChangedAt = serverTimestamp();
-        }
-        updatePayload.publicProfileSlug = check.normalized;
-      }
-    }
-  }
 
   try {
-    await updateDoc(userRef, updatePayload);
+    const existingSnap = await getDoc(userRef);
+    const existingData = existingSnap.exists() ? existingSnap.data() : null;
+
+    // Strip any legacy coverUrl field if it still lingers on /users/{uid}
+    if (existingData && 'coverUrl' in existingData) {
+      updatePayload.coverUrl = deleteField();
+    }
+
+    if ('publicProfileSlug' in patch) {
+      const rawSlug = (patch.publicProfileSlug ?? '').trim().toLowerCase().replace(/^@+/, '');
+      if (rawSlug) {
+        const rawExistingSlug =
+          existingData && typeof existingData.publicProfileSlug === 'string'
+            ? existingData.publicProfileSlug
+            : null;
+        const normalizedExistingSlug = rawExistingSlug ? rawExistingSlug.trim().toLowerCase() : null;
+        if (rawExistingSlug !== rawSlug) {
+          const check = validateUsername(rawSlug, {
+            allowLegacyHyphen: normalizedExistingSlug === rawSlug,
+          });
+          if (!check.valid) {
+            throw new Error(check.error || 'Invalid username.');
+          }
+          if (rawExistingSlug && rawExistingSlug.trim().length > 0) {
+            const changedTs =
+              existingData && existingData.usernameChangedAt instanceof Timestamp
+                ? (existingData.usernameChangedAt as Timestamp).toDate().toISOString()
+                : null;
+            const cooldown = getUsernameCooldownStatus(changedTs);
+            if (cooldown.locked) {
+              throw new Error(
+                `You can change your @username again on ${cooldown.nextChangeLabel} (${cooldown.daysRemaining}d remaining).`
+              );
+            }
+            updatePayload.usernameChangedAt = serverTimestamp();
+          }
+          updatePayload.publicProfileSlug = check.normalized;
+        }
+      }
+    }
+
+    await withFreshTokenRetry(user, () => updateDoc(userRef, updatePayload));
   } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('Invalid username') ||
+        error.message.includes('change your @username again'))
+    ) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.UPDATE, userPath);
   }
 }
@@ -2411,11 +2564,14 @@ export async function publishPublicCuratorProfile(
     }
 
     // Verify against server-persisted slug/cooldown on /users/{uid} as well
-    const serverExistingSlug =
+    const rawServerSlug =
       existingUserSnap.exists() && typeof existingUserSnap.data().publicProfileSlug === 'string'
-        ? String(existingUserSnap.data().publicProfileSlug).trim().toLowerCase()
+        ? existingUserSnap.data().publicProfileSlug
         : null;
-    const serverRenaming = Boolean(serverExistingSlug && serverExistingSlug !== cleanSlug);
+    const serverExistingSlug = rawServerSlug ? rawServerSlug.trim().toLowerCase() : null;
+    const serverRenaming = Boolean(
+      rawServerSlug && rawServerSlug.trim().length > 0 && rawServerSlug !== cleanSlug
+    );
     if (serverRenaming) {
       const serverChangedTs =
         existingUserSnap.exists() && existingUserSnap.data().usernameChangedAt instanceof Timestamp
@@ -2620,17 +2776,16 @@ export async function publishPublicCuratorProfile(
       projected.publicActivity.length > 0 ? JSON.stringify(projected.publicActivity) : undefined;
     const safeActJson = actJson && actJson.length <= 12000 ? actJson : undefined;
 
-    // Pick up to 12 valid showcase items
+    // Pick up to 12 valid showcase items deduplicated by Firestore document ID
     const validShowcase: PublicCuratorShowcaseRepo[] = [];
-    const seen = new Set<string>();
+    const seenDocIds = new Set<string>();
     for (const item of projected.showcase) {
       const safeOwner = clampString(item.owner, 100);
       const safeRepo = clampString(item.repo, 100);
-      const fullName = `${safeOwner}/${safeRepo}`;
       if (!SLUG_SEGMENT_REGEX.test(safeOwner) || !SLUG_SEGMENT_REGEX.test(safeRepo)) continue;
-      const key = fullName.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
+      const docKey = toLibraryDocId(safeOwner, safeRepo);
+      if (seenDocIds.has(docKey)) continue;
+      seenDocIds.add(docKey);
       validShowcase.push(item);
       if (validShowcase.length >= 12) break;
     }
@@ -2756,12 +2911,15 @@ export async function publishPublicCuratorProfile(
       privacyJson: JSON.stringify(effectivePrivacy).slice(0, 4000),
       updatedAt: serverTimestamp(),
     };
+    if (existingUserSnap.exists() && 'coverUrl' in existingUserSnap.data()) {
+      userDocUpdate.coverUrl = deleteField();
+    }
     if (serverRenaming) {
       userDocUpdate.usernameChangedAt = serverTimestamp();
     }
     batch.update(doc(db, 'users', user.uid), userDocUpdate);
 
-    await batch.commit();
+    await withFreshTokenRetry(user, () => batch.commit());
 
     // Best-effort cleanup of stale private bundle when switching back to public
     if (!isPrivateAccount) {

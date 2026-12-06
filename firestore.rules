@@ -1310,7 +1310,31 @@ service cloud.firestore {
           && existsAfter(/databases/$(database)/documents/publicProfiles/$(slug))
           && getAfter(/databases/$(database)/documents/publicProfiles/$(slug)).data.ownerUid == request.auth.uid;
 
-        allow update: if false;
+        allow update: if isVerifiedUser()
+          && isValidSlug(slug)
+          && isValidId(itemId)
+          && isValidPublicCuratorShowcaseItem(incoming(), slug)
+          && existing().ownerUid == request.auth.uid
+          && incoming().slug == existing().slug
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'fullName',
+            'owner',
+            'repo',
+            'name',
+            'description',
+            'category',
+            'language',
+            'stars',
+            'defaultBranch',
+            'pinned',
+            'note',
+            'tags',
+            'createdAt'
+          ])
+          && existsAfter(/databases/$(database)/documents/publicProfiles/$(slug))
+          && getAfter(/databases/$(database)/documents/publicProfiles/$(slug)).data.ownerUid == request.auth.uid;
 
         allow delete: if isVerifiedUser()
           && isValidSlug(slug)
@@ -1633,12 +1657,15 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Action 1: Refresh sign-in profile fields (and clear legacy coverUrl if present)
+          // Action 1: Refresh sign-in profile fields and self-heal invalid/legacy fields
           incoming().diff(existing()).affectedKeys().hasOnly([
             'displayName',
             'githubUsername',
             'photoUrl',
             'coverUrl',
+            'websiteUrl',
+            'starsUsername',
+            'starsCollectionId',
             'provider',
             'updatedAt'
           ])
@@ -1663,6 +1690,7 @@ service cloud.firestore {
               'githubUsername',
               'photoUrl',
               'coverUrl',
+              'provider',
               'headline',
               'bio',
               'role',
@@ -1683,10 +1711,12 @@ service cloud.firestore {
             && (
               !('publicProfileSlug' in incoming().diff(existing()).affectedKeys())
               || !('publicProfileSlug' in existing())
+              || existing().publicProfileSlug == null
+              || existing().publicProfileSlug == ''
               || (
                 'publicProfileSlug' in incoming()
                 && incoming().publicProfileSlug != existing().publicProfileSlug
-                && (!('usernameChangedAt' in existing()) || request.time >= existing().usernameChangedAt + duration.value(14, 'd'))
+                && (!('usernameChangedAt' in existing()) || existing().usernameChangedAt == null || request.time >= existing().usernameChangedAt + duration.value(14, 'd'))
                 && incoming().usernameChangedAt == request.time
               )
             )
