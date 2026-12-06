@@ -161,7 +161,7 @@ export default function AppCard({
     return (
       <article
         onContextMenu={handleCardContextMenu}
-        className={`group flex flex-col justify-between rounded-xl border bg-white dark:bg-[#121620] p-5 transition-transform duration-150 ease-out hover:-translate-y-0.5 ${
+        className={`group relative flex flex-col justify-between rounded-xl border bg-white dark:bg-[#121620] p-5 shadow-xs transition-[transform,box-shadow,border-color] duration-200 ease-out will-change-transform hover:z-10 hover:-translate-y-1 hover:scale-[1.015] hover:shadow-lg hover:shadow-slate-900/8 dark:hover:shadow-black/40 motion-reduce:transition-none motion-reduce:hover:transform-none ${
           isMenuOpen
             ? 'border-[#1D4ED8]/50 dark:border-[#60A5FA]/50'
             : 'border-slate-200/90 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
@@ -318,7 +318,7 @@ export default function AppCard({
   return (
     <article
       onContextMenu={handleCardContextMenu}
-      className={`group flex flex-col bg-white dark:bg-[#121620] border rounded-xl overflow-hidden transition-transform duration-150 ease-out hover:-translate-y-0.5 ${
+      className={`group relative flex flex-col bg-white dark:bg-[#121620] border rounded-xl overflow-hidden shadow-xs transition-[transform,box-shadow,border-color] duration-200 ease-out will-change-transform hover:z-10 hover:-translate-y-1 hover:scale-[1.015] hover:shadow-lg hover:shadow-slate-900/8 dark:hover:shadow-black/40 motion-reduce:transition-none motion-reduce:hover:transform-none ${
         isMenuOpen
           ? 'border-[#1D4ED8]/50 dark:border-[#60A5FA]/50'
           : 'border-slate-200/90 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
