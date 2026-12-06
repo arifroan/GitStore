@@ -27,10 +27,12 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import type {
+  AccountPrivacyMode,
   AchievementBadge,
   BlockedUserRecord,
   CollectionColor,
   ConnectedOrganization,
+  FollowRequestRecord,
   GitHubStarsSyncConfig,
   LibraryCollection,
   LibraryItem,
@@ -70,7 +72,13 @@ import {
   sanitizeExternalLinks,
 } from './privacy';
 import { evaluateReputation } from './reputation';
-import { validateProfileImageValue, validateUsername } from './profileRoutes';
+import {
+  buildMemberSearchPrefixes,
+  generateUsernameCandidates,
+  getUsernameCooldownStatus,
+  validateProfileImageValue,
+  validateUsername,
+} from './profileRoutes';
 
 const app: FirebaseApp =
   getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
@@ -366,6 +374,8 @@ export async function ensureUserProfile(
           verificationLabel: null,
           publicProfileEnabled: false,
           publicProfileSlug: null,
+          usernameChangedAt: null,
+          accountPrivacy: 'public',
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
         },
@@ -449,6 +459,19 @@ export async function ensureUserProfile(
         Boolean(existingData.publicProfileEnabled)
       );
 
+      const usernameChangedTs =
+        existingData.usernameChangedAt instanceof Timestamp
+          ? existingData.usernameChangedAt.toDate()
+          : null;
+      const persistedAccountPrivacy: AccountPrivacyMode =
+        existingData.accountPrivacy === 'private' || normalizedPrivacy.accountPrivacy === 'private'
+          ? 'private'
+          : 'public';
+      const syncedPrivacy: ProfilePrivacySettings = {
+        ...normalizedPrivacy,
+        accountPrivacy: persistedAccountPrivacy,
+      };
+
       const persistedProfile: UserDeveloperProfile = {
         displayName: persistedDisplayName,
         githubUsername: persistedUsername,
@@ -482,18 +505,20 @@ export async function ensureUserProfile(
               .filter((v): v is string => typeof v === 'string' && v.length > 0)
               .slice(0, 4)
           : [],
-        privacy: normalizedPrivacy,
+        privacy: syncedPrivacy,
         isVerified: Boolean(existingData.isVerified),
         verificationLabel:
           typeof existingData.verificationLabel === 'string'
             ? existingData.verificationLabel
             : null,
-        publicProfileEnabled: normalizedPrivacy.publicProfile,
+        publicProfileEnabled: syncedPrivacy.publicProfile,
         publicProfileSlug:
           typeof existingData.publicProfileSlug === 'string' &&
           isValidCuratorSlug(existingData.publicProfileSlug)
             ? existingData.publicProfileSlug
             : null,
+        usernameChangedAt: usernameChangedTs ? usernameChangedTs.toISOString() : null,
+        accountPrivacy: persistedAccountPrivacy,
         createdAt: createdTs ? createdTs.toISOString() : null,
         updatedAt: updatedTs ? updatedTs.toISOString() : null,
       };
@@ -529,6 +554,7 @@ export async function updateUserDeveloperProfile(
     featuredRepoIds?: string[];
     featuredCollectionIds?: string[];
     privacy?: ProfilePrivacySettings;
+    accountPrivacy?: AccountPrivacyMode;
     publicProfileEnabled?: boolean;
     publicProfileSlug?: string | null;
   }
@@ -630,20 +656,42 @@ export async function updateUserDeveloperProfile(
       updatePayload.privacyJson = serialized;
     }
     updatePayload.publicProfileEnabled = normalized.publicProfile;
+    updatePayload.accountPrivacy = normalized.accountPrivacy;
+  }
+  if (patch.accountPrivacy === 'public' || patch.accountPrivacy === 'private') {
+    updatePayload.accountPrivacy = patch.accountPrivacy;
   }
   if (typeof patch.publicProfileEnabled === 'boolean') {
     updatePayload.publicProfileEnabled = patch.publicProfileEnabled;
   }
   if ('publicProfileSlug' in patch) {
-    const rawSlug = (patch.publicProfileSlug ?? '').trim().toLowerCase();
-    if (!rawSlug) {
-      updatePayload.publicProfileSlug = deleteField();
-    } else {
-      const check = validateUsername(rawSlug);
-      if (!check.valid) {
-        throw new Error(check.error || 'Invalid username.');
+    const rawSlug = (patch.publicProfileSlug ?? '').trim().toLowerCase().replace(/^@+/, '');
+    if (rawSlug) {
+      const existingSnap = await getDoc(userRef);
+      const existingSlug =
+        existingSnap.exists() && typeof existingSnap.data().publicProfileSlug === 'string'
+          ? String(existingSnap.data().publicProfileSlug).trim().toLowerCase()
+          : null;
+      if (existingSlug !== rawSlug) {
+        const check = validateUsername(rawSlug);
+        if (!check.valid) {
+          throw new Error(check.error || 'Invalid username.');
+        }
+        if (existingSlug) {
+          const changedTs =
+            existingSnap.exists() && existingSnap.data().usernameChangedAt instanceof Timestamp
+              ? (existingSnap.data().usernameChangedAt as Timestamp).toDate().toISOString()
+              : null;
+          const cooldown = getUsernameCooldownStatus(changedTs);
+          if (cooldown.locked) {
+            throw new Error(
+              `You can change your @username again on ${cooldown.nextChangeLabel} (${cooldown.daysRemaining}d remaining).`
+            );
+          }
+          updatePayload.usernameChangedAt = serverTimestamp();
+        }
+        updatePayload.publicProfileSlug = check.normalized;
       }
-      updatePayload.publicProfileSlug = check.normalized;
     }
   }
 
@@ -2121,33 +2169,82 @@ export async function revokeSharedRepo(user: User, shareId: string): Promise<voi
   }
 }
 
+// Short-TTL in-memory cache for discoverable GitiHub members (keeps unified search instant)
+let memberSearchCache: { fetchedAt: number; members: PublicCuratorProfileData[] } | null = null;
+
+export function invalidateMemberSearchCache(): void {
+  memberSearchCache = null;
+}
+
 /**
- * Checks whether a public curator handle is unclaimed or already owned by the current user.
+ * Checks whether a unique handle is unclaimed or already owned by the current user,
+ * inspecting both the atomic /usernames/{handle} lock and legacy /publicProfiles/{handle}.
  */
 export async function checkPublicProfileSlugAvailable(
   slug: string,
   currentUid: string
 ): Promise<{ available: boolean; ownedByMe: boolean }> {
-  const clean = slug.trim().toLowerCase();
+  const clean = slug.trim().toLowerCase().replace(/^@+/, '');
   if (!isValidCuratorSlug(clean)) {
     return { available: false, ownedByMe: false };
   }
-  const path = `publicProfiles/${clean}`;
+  const path = `usernames/${clean}`;
   try {
-    const snap = await getDoc(doc(db, 'publicProfiles', clean));
-    if (!snap.exists()) {
-      return { available: true, ownedByMe: false };
+    const [claimSnap, profileSnap] = await Promise.all([
+      getDoc(doc(db, 'usernames', clean)),
+      getDoc(doc(db, 'publicProfiles', clean)),
+    ]);
+
+    const claimOwner = claimSnap.exists() ? String(claimSnap.data().ownerUid ?? '') : null;
+    const profileOwner = profileSnap.exists() ? String(profileSnap.data().ownerUid ?? '') : null;
+
+    if (claimOwner && claimOwner !== currentUid) {
+      return { available: false, ownedByMe: false };
     }
-    const ownerUid = String(snap.data().ownerUid ?? '');
-    return { available: ownerUid === currentUid, ownedByMe: ownerUid === currentUid };
+    if (profileOwner && profileOwner !== currentUid) {
+      return { available: false, ownedByMe: false };
+    }
+    const ownedByMe = claimOwner === currentUid || profileOwner === currentUid;
+    return { available: true, ownedByMe };
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
   }
 }
 
 /**
- * Publishes or updates the user's PII-free public curator profile at /publicProfiles/{slug}
- * and atomically syncs up to 12 featured showcase repositories in /publicProfiles/{slug}/showcase.
+ * Generates and live-verifies up to 5 available @username suggestions in parallel.
+ */
+export async function findAvailableUsernameSuggestions(
+  params: {
+    desired?: string | null;
+    displayName?: string | null;
+    githubUsername?: string | null;
+    exclude?: string | null;
+  },
+  currentUid: string,
+  maxSuggestions = 5
+): Promise<string[]> {
+  const candidates = generateUsernameCandidates(params).slice(0, 9);
+  if (candidates.length === 0) return [];
+
+  const checks = await Promise.all(
+    candidates.map(async (candidate) => {
+      try {
+        const res = await checkPublicProfileSlugAvailable(candidate, currentUid);
+        return res.available && !res.ownedByMe ? candidate : null;
+      } catch {
+        return null;
+      }
+    })
+  );
+
+  return checks.filter((c): c is string => Boolean(c)).slice(0, maxSuggestions);
+}
+
+/**
+ * Publishes or updates the user's PII-free profile at /publicProfiles/{slug},
+ * atomically claims /usernames/{slug} with 14-day rename cooldown enforcement,
+ * and enforces Private Account follower-gating at the database layer via /privateContent/bundle.
  */
 export async function publishPublicCuratorProfile(
   user: User,
@@ -2167,29 +2264,97 @@ export async function publishPublicCuratorProfile(
       upvotesCount: number;
     };
   }
-): Promise<string> {
+): Promise<{ slug: string; renamed: boolean; usernameChangedAt: string | null }> {
   if (!VALID_ID_REGEX.test(user.uid)) {
     throw new Error('Invalid user UID.');
   }
-  const usernameCheck = validateUsername(options.slug);
+
+  const oldSlug = options.previousSlug?.trim().toLowerCase().replace(/^@+/, '') || null;
+  const allowLegacySameHandle = Boolean(
+    oldSlug && oldSlug === options.slug.trim().toLowerCase().replace(/^@+/, '')
+  );
+  const usernameCheck = validateUsername(options.slug, {
+    allowLegacyHyphen: allowLegacySameHandle,
+  });
   if (!usernameCheck.valid) {
     throw new Error(usernameCheck.error || 'Invalid username.');
   }
   const cleanSlug = usernameCheck.normalized;
+  const isRenaming = Boolean(oldSlug && oldSlug !== cleanSlug);
+
+  // Check 14-day rename cooldown upfront for a clear UX message (also enforced in Firestore rules)
+  if (isRenaming) {
+    const cooldown = getUsernameCooldownStatus(options.profile.usernameChangedAt);
+    if (cooldown.locked) {
+      throw new Error(
+        `You can change your @username again on ${cooldown.nextChangeLabel} (${cooldown.daysRemaining} ${cooldown.daysRemaining === 1 ? 'day' : 'days'} remaining).`
+      );
+    }
+  }
 
   const profilePath = `publicProfiles/${cleanSlug}`;
   const profileRef = doc(db, 'publicProfiles', cleanSlug);
+  const claimRef = doc(db, 'usernames', cleanSlug);
+  const privateBundleRef = doc(db, 'publicProfiles', cleanSlug, 'privateContent', 'bundle');
 
   try {
-    const existingSnap = await getDoc(profileRef);
+    const [existingSnap, existingClaimSnap, existingUserSnap] = await Promise.all([
+      getDoc(profileRef),
+      getDoc(claimRef),
+      getDoc(doc(db, 'users', user.uid)),
+    ]);
+
     if (existingSnap.exists() && String(existingSnap.data().ownerUid ?? '') !== user.uid) {
       throw new Error(`The username "@${cleanSlug}" is already taken. Try another handle.`);
     }
+    if (existingClaimSnap.exists() && String(existingClaimSnap.data().ownerUid ?? '') !== user.uid) {
+      throw new Error(`The username "@${cleanSlug}" is already taken. Try another handle.`);
+    }
+
+    // Verify against server-persisted slug/cooldown on /users/{uid} as well
+    const serverExistingSlug =
+      existingUserSnap.exists() && typeof existingUserSnap.data().publicProfileSlug === 'string'
+        ? String(existingUserSnap.data().publicProfileSlug).trim().toLowerCase()
+        : null;
+    const serverRenaming = Boolean(serverExistingSlug && serverExistingSlug !== cleanSlug);
+    if (serverRenaming) {
+      const serverChangedTs =
+        existingUserSnap.exists() && existingUserSnap.data().usernameChangedAt instanceof Timestamp
+          ? (existingUserSnap.data().usernameChangedAt as Timestamp).toDate().toISOString()
+          : null;
+      const serverCooldown = getUsernameCooldownStatus(serverChangedTs);
+      if (serverCooldown.locked) {
+        throw new Error(
+          `You can change your @username again on ${serverCooldown.nextChangeLabel} (${serverCooldown.daysRemaining} ${serverCooldown.daysRemaining === 1 ? 'day' : 'days'} remaining).`
+        );
+      }
+    }
 
     const privacy = normalizePrivacySettings(options.profile.privacy, true);
-    const effectivePrivacy: ProfilePrivacySettings = { ...privacy, publicProfile: true };
+    const accountPrivacy: AccountPrivacyMode =
+      options.profile.accountPrivacy === 'private' || privacy.accountPrivacy === 'private'
+        ? 'private'
+        : 'public';
+    const effectivePrivacy: ProfilePrivacySettings = {
+      ...privacy,
+      publicProfile: true,
+      accountPrivacy,
+    };
     const collections = options.collections ?? [];
     const activity = options.communityActivity ?? [];
+    const existingFollowersCount =
+      existingSnap.exists() && typeof existingSnap.data().followersCount === 'number'
+        ? Math.max(0, Math.round(existingSnap.data().followersCount as number))
+        : 0;
+    const existingFollowingCount =
+      existingSnap.exists() && typeof existingSnap.data().followingCount === 'number'
+        ? Math.max(0, Math.round(existingSnap.data().followingCount as number))
+        : 0;
+    const resolvedFollowersCount =
+      typeof options.followersCount === 'number' ? options.followersCount : existingFollowersCount;
+    const resolvedFollowingCount =
+      typeof options.followingCount === 'number' ? options.followingCount : existingFollowingCount;
+
     const reputation = evaluateReputation({
       profile: {
         ...options.profile,
@@ -2199,21 +2364,21 @@ export async function publishPublicCuratorProfile(
       library: options.showcaseItems,
       collections,
       communityActivity: activity,
-      followersCount: options.followersCount ?? 0,
+      followersCount: resolvedFollowersCount,
     });
 
     // Strict privacy projection: strips any private field before writing to /publicProfiles
     const projected = projectPublicProfile({
       slug: cleanSlug,
       ownerUid: user.uid,
-      profile: options.profile,
+      profile: { ...options.profile, accountPrivacy },
       privacy: effectivePrivacy,
       library: options.showcaseItems,
       collections,
       communityActivity: activity,
       reputation,
-      followersCount: options.followersCount ?? 0,
-      followingCount: options.followingCount ?? 0,
+      followersCount: resolvedFollowersCount,
+      followingCount: resolvedFollowingCount,
     });
 
     // Clear existing showcase items on this slug first so every item write is a clean create
@@ -2229,7 +2394,9 @@ export async function publishPublicCuratorProfile(
     }
 
     const clampInt = (n: number | undefined, max: number) =>
-      typeof n === 'number' && Number.isFinite(n) ? Math.min(max, Math.max(0, Math.round(n))) : undefined;
+      typeof n === 'number' && Number.isFinite(n)
+        ? Math.min(max, Math.max(0, Math.round(n)))
+        : undefined;
 
     const setOrClear = (
       target: Record<string, unknown>,
@@ -2245,17 +2412,34 @@ export async function publishPublicCuratorProfile(
     };
 
     const isUpdate = existingSnap.exists();
+    const isPrivateAccount = accountPrivacy === 'private';
+    const cleanDisplayName = sanitizePublicAuthorName(projected.displayName, `@${cleanSlug}`).slice(
+      0,
+      80
+    );
+    const searchPrefixes = buildMemberSearchPrefixes(
+      cleanSlug,
+      cleanDisplayName,
+      isPrivateAccount ? null : projected.githubUsername
+    );
+
     const mutableFields: Record<string, unknown> = {
-      displayName: sanitizePublicAuthorName(projected.displayName, `@${cleanSlug}`).slice(0, 80),
-      preferredStack: sanitizePreferredStack(projected.preferredStack),
+      displayName: cleanDisplayName,
+      handleLower: cleanSlug,
+      displayNameLower: cleanDisplayName.toLowerCase().slice(0, 80),
+      searchPrefixes,
+      accountPrivacy,
+      isDiscoverable: true,
+      preferredStack: isPrivateAccount ? [] : sanitizePreferredStack(projected.preferredStack),
       membershipLevel: projected.membershipLevel,
       directoryListed: Boolean(projected.directoryListed),
       showStatistics: Boolean(projected.showStatistics),
       showFollowLists: Boolean(projected.showFollowLists),
+      followersCount: clampInt(resolvedFollowersCount, 1_000_000) ?? 0,
+      followingCount: clampInt(resolvedFollowingCount, 100_000) ?? 0,
       updatedAt: serverTimestamp(),
     };
 
-    setOrClear(mutableFields, 'githubUsername', sanitizeGitHubUsername(projected.githubUsername), isUpdate);
     setOrClear(
       mutableFields,
       'avatarUrl',
@@ -2273,80 +2457,76 @@ export async function publishPublicCuratorProfile(
       isUpdate
     );
     setOrClear(mutableFields, 'headline', projected.headline?.slice(0, 120), isUpdate);
-    setOrClear(mutableFields, 'bio', projected.bio ? sanitizeProfileBio(projected.bio) : undefined, isUpdate);
-    setOrClear(mutableFields, 'role', projected.role ? sanitizeProfileRole(projected.role) : undefined, isUpdate);
     setOrClear(
       mutableFields,
-      'location',
-      projected.location ? sanitizeProfileLocation(projected.location) : undefined,
+      'bio',
+      projected.bio ? sanitizeProfileBio(projected.bio) : undefined,
       isUpdate
     );
     setOrClear(
       mutableFields,
-      'websiteUrl',
-      projected.websiteUrl ? sanitizeHttpsWebsiteUrl(projected.websiteUrl) : undefined,
-      isUpdate
-    );
-    setOrClear(
-      mutableFields,
-      'socialLinksJson',
-      projected.socialLinks ? JSON.stringify(projected.socialLinks).slice(0, 1500) : undefined,
+      'role',
+      projected.role ? sanitizeProfileRole(projected.role) : undefined,
       isUpdate
     );
     setOrClear(mutableFields, 'memberSince', projected.memberSince?.slice(0, 40), isUpdate);
 
-    // Numeric statistics are ONLY persisted when showStatistics / showFollowLists permit them
+    // Numeric statistics are ONLY persisted when showStatistics permits them
     setOrClear(
       mutableFields,
       'reputationPoints',
       projected.showStatistics ? clampInt(projected.reputationPoints, 1880) : undefined,
       isUpdate
     );
-    setOrClear(mutableFields, 'savedReposCount', clampInt(projected.savedReposCount, 100_000), isUpdate);
-    setOrClear(mutableFields, 'collectionsCount', clampInt(projected.collectionsCount, 1_000), isUpdate);
-    setOrClear(mutableFields, 'reviewsCount', clampInt(projected.reviewsCount, 10_000), isUpdate);
-    setOrClear(mutableFields, 'upvotesCount', clampInt(projected.upvotesCount, 100_000), isUpdate);
-    setOrClear(mutableFields, 'followersCount', clampInt(projected.followersCount, 1_000_000), isUpdate);
-    setOrClear(mutableFields, 'followingCount', clampInt(projected.followingCount, 100_000), isUpdate);
+    setOrClear(
+      mutableFields,
+      'savedReposCount',
+      projected.showStatistics ? clampInt(projected.savedReposCount, 100_000) : undefined,
+      isUpdate
+    );
+    setOrClear(
+      mutableFields,
+      'collectionsCount',
+      projected.showStatistics ? clampInt(projected.collectionsCount, 1_000) : undefined,
+      isUpdate
+    );
+    setOrClear(
+      mutableFields,
+      'reviewsCount',
+      projected.showStatistics ? clampInt(projected.reviewsCount, 10_000) : undefined,
+      isUpdate
+    );
+    setOrClear(
+      mutableFields,
+      'upvotesCount',
+      projected.showStatistics ? clampInt(projected.upvotesCount, 100_000) : undefined,
+      isUpdate
+    );
 
-    // Structured privacy-filtered sections
+    const safeGithub = sanitizeGitHubUsername(projected.githubUsername);
+    const safeLocation = projected.location ? sanitizeProfileLocation(projected.location) : undefined;
+    const safeWebsite = projected.websiteUrl
+      ? sanitizeHttpsWebsiteUrl(projected.websiteUrl)
+      : undefined;
+    const safeSocialJson = projected.socialLinks
+      ? JSON.stringify(projected.socialLinks).slice(0, 1500)
+      : undefined;
     const achJson =
       projected.achievements.length > 0 ? JSON.stringify(projected.achievements) : undefined;
-    setOrClear(
-      mutableFields,
-      'achievementsJson',
-      achJson && achJson.length <= 4000 ? achJson : undefined,
-      isUpdate
-    );
-
+    const safeAchJson = achJson && achJson.length <= 4000 ? achJson : undefined;
     const colsJson =
-      projected.publicCollections.length > 0 ? JSON.stringify(projected.publicCollections) : undefined;
-    setOrClear(
-      mutableFields,
-      'publicCollectionsJson',
-      colsJson && colsJson.length <= 20000 ? colsJson : undefined,
-      isUpdate
-    );
-
+      projected.publicCollections.length > 0
+        ? JSON.stringify(projected.publicCollections)
+        : undefined;
+    const safeColsJson = colsJson && colsJson.length <= 20000 ? colsJson : undefined;
     const revsJson =
       projected.publicReviews.length > 0 ? JSON.stringify(projected.publicReviews) : undefined;
-    setOrClear(
-      mutableFields,
-      'publicReviewsJson',
-      revsJson && revsJson.length <= 24000 ? revsJson : undefined,
-      isUpdate
-    );
-
+    const safeRevsJson = revsJson && revsJson.length <= 24000 ? revsJson : undefined;
     const actJson =
       projected.publicActivity.length > 0 ? JSON.stringify(projected.publicActivity) : undefined;
-    setOrClear(
-      mutableFields,
-      'publicActivityJson',
-      actJson && actJson.length <= 12000 ? actJson : undefined,
-      isUpdate
-    );
+    const safeActJson = actJson && actJson.length <= 12000 ? actJson : undefined;
 
-    // Pick up to 12 valid showcase items (already stripped when showSavedApps is false)
+    // Pick up to 12 valid showcase items
     const validShowcase: PublicCuratorShowcaseRepo[] = [];
     const seen = new Set<string>();
     for (const item of projected.showcase) {
@@ -2361,7 +2541,53 @@ export async function publishPublicCuratorProfile(
       if (validShowcase.length >= 12) break;
     }
 
+    // For private accounts, omit gated portfolio fields from public header & place them in /privateContent/bundle
+    setOrClear(mutableFields, 'githubUsername', isPrivateAccount ? undefined : safeGithub, isUpdate);
+    setOrClear(mutableFields, 'location', isPrivateAccount ? undefined : safeLocation, isUpdate);
+    setOrClear(mutableFields, 'websiteUrl', isPrivateAccount ? undefined : safeWebsite, isUpdate);
+    setOrClear(
+      mutableFields,
+      'socialLinksJson',
+      isPrivateAccount ? undefined : safeSocialJson,
+      isUpdate
+    );
+    setOrClear(
+      mutableFields,
+      'achievementsJson',
+      isPrivateAccount ? undefined : safeAchJson,
+      isUpdate
+    );
+    setOrClear(
+      mutableFields,
+      'publicCollectionsJson',
+      isPrivateAccount ? undefined : safeColsJson,
+      isUpdate
+    );
+    setOrClear(
+      mutableFields,
+      'publicReviewsJson',
+      isPrivateAccount ? undefined : safeRevsJson,
+      isUpdate
+    );
+    setOrClear(
+      mutableFields,
+      'publicActivityJson',
+      isPrivateAccount ? undefined : safeActJson,
+      isUpdate
+    );
+
     const batch = writeBatch(db);
+
+    // Atomic username claim lock
+    if (!existingClaimSnap.exists()) {
+      batch.set(claimRef, {
+        handle: cleanSlug,
+        ownerUid: user.uid,
+        claimedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
     if (isUpdate) {
       batch.update(profileRef, mutableFields);
     } else {
@@ -2373,63 +2599,129 @@ export async function publishPublicCuratorProfile(
       });
     }
 
-    for (const item of validShowcase) {
-      const safeOwner = clampString(item.owner, 100);
-      const safeRepo = clampString(item.repo, 100);
-      const itemId = toLibraryDocId(safeOwner, safeRepo);
-      const itemRef = doc(db, 'publicProfiles', cleanSlug, 'showcase', itemId);
-      const safeStars = Number.isFinite(item.stars)
-        ? Math.min(Math.max(Math.round(item.stars), 0), 10_000_000)
-        : 0;
-      const itemPayload: Record<string, unknown> = {
+    if (isPrivateAccount) {
+      const bundlePayload: Record<string, unknown> = {
         slug: cleanSlug,
         ownerUid: user.uid,
-        fullName: `${safeOwner}/${safeRepo}`,
-        owner: safeOwner,
-        repo: safeRepo,
-        name: clampString(item.name, 120, safeRepo),
-        description: clampString(item.description, 500, ''),
-        category: clampString(item.category, 60, 'Developer Tools'),
-        language: clampString(item.language, 60, 'Multi-language'),
-        stars: safeStars,
-        defaultBranch: clampString(item.defaultBranch, 100, 'main'),
-        pinned: Boolean(item.pinned),
-        createdAt: serverTimestamp(),
+        preferredStack: sanitizePreferredStack(projected.preferredStack),
+        updatedAt: serverTimestamp(),
       };
-      const cleanNote = sanitizePersonalNote(item.note);
-      if (cleanNote) itemPayload.note = cleanNote;
-      const cleanTags = sanitizePersonalTags(item.tags);
-      if (cleanTags.length > 0) itemPayload.tags = cleanTags;
-      batch.set(itemRef, itemPayload);
+      if (safeGithub) bundlePayload.githubUsername = safeGithub;
+      if (safeLocation) bundlePayload.location = safeLocation;
+      if (safeWebsite) bundlePayload.websiteUrl = safeWebsite;
+      if (safeSocialJson) bundlePayload.socialLinksJson = safeSocialJson;
+      if (safeAchJson) bundlePayload.achievementsJson = safeAchJson;
+      if (safeColsJson) bundlePayload.publicCollectionsJson = safeColsJson;
+      if (safeRevsJson) bundlePayload.publicReviewsJson = safeRevsJson;
+      if (safeActJson) bundlePayload.publicActivityJson = safeActJson;
+      if (validShowcase.length > 0) {
+        const showcaseJson = JSON.stringify(validShowcase);
+        if (showcaseJson.length <= 32000) {
+          bundlePayload.showcaseJson = showcaseJson;
+        }
+      }
+      batch.set(privateBundleRef, bundlePayload);
+    } else {
+      // Public account: write showcase subcollection & clean up any previous private bundle
+      for (const item of validShowcase) {
+        const safeOwner = clampString(item.owner, 100);
+        const safeRepo = clampString(item.repo, 100);
+        const itemId = toLibraryDocId(safeOwner, safeRepo);
+        const itemRef = doc(db, 'publicProfiles', cleanSlug, 'showcase', itemId);
+        const safeStars = Number.isFinite(item.stars)
+          ? Math.min(Math.max(Math.round(item.stars), 0), 10_000_000)
+          : 0;
+        const itemPayload: Record<string, unknown> = {
+          slug: cleanSlug,
+          ownerUid: user.uid,
+          fullName: `${safeOwner}/${safeRepo}`,
+          owner: safeOwner,
+          repo: safeRepo,
+          name: clampString(item.name, 120, safeRepo),
+          description: clampString(item.description, 500, ''),
+          category: clampString(item.category, 60, 'Developer Tools'),
+          language: clampString(item.language, 60, 'Multi-language'),
+          stars: safeStars,
+          defaultBranch: clampString(item.defaultBranch, 100, 'main'),
+          pinned: Boolean(item.pinned),
+          createdAt: serverTimestamp(),
+        };
+        const cleanNote = sanitizePersonalNote(item.note);
+        if (cleanNote) itemPayload.note = cleanNote;
+        const cleanTags = sanitizePersonalTags(item.tags);
+        if (cleanTags.length > 0) itemPayload.tags = cleanTags;
+        batch.set(itemRef, itemPayload);
+      }
     }
 
-    // Update private /users/{uid} pointer & privacy in the same atomic commit
-    batch.update(doc(db, 'users', user.uid), {
+    // Update private /users/{uid} pointer, privacy & rename timestamp in the same atomic commit
+    const userDocUpdate: Record<string, unknown> = {
       publicProfileEnabled: true,
       publicProfileSlug: cleanSlug,
+      accountPrivacy,
       privacyJson: JSON.stringify(effectivePrivacy).slice(0, 4000),
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (serverRenaming) {
+      userDocUpdate.usernameChangedAt = serverTimestamp();
+    }
+    batch.update(doc(db, 'users', user.uid), userDocUpdate);
 
     await batch.commit();
 
-    // If user renamed their slug, remove the old public slug cleanly
-    const oldSlug = options.previousSlug?.trim().toLowerCase();
-    if (oldSlug && oldSlug !== cleanSlug && isValidCuratorSlug(oldSlug)) {
-      const prevSnap = await getDocs(
-        query(collection(db, 'publicProfiles', oldSlug, 'showcase'), where('slug', '==', oldSlug))
-      );
-      const cleanupBatch = writeBatch(db);
-      for (const docSnap of prevSnap.docs) {
-        cleanupBatch.delete(docSnap.ref);
+    // Best-effort cleanup of stale private bundle when switching back to public
+    if (!isPrivateAccount) {
+      try {
+        await deleteDoc(privateBundleRef);
+      } catch {
+        // Ignore if bundle did not exist
       }
-      cleanupBatch.delete(doc(db, 'publicProfiles', oldSlug));
-      await cleanupBatch.commit();
     }
 
-    return cleanSlug;
+    // If user renamed their handle, release the old profile & username claim atomically
+    const slugToCleanup = serverExistingSlug || oldSlug;
+    if (slugToCleanup && slugToCleanup !== cleanSlug && isValidCuratorSlug(slugToCleanup)) {
+      try {
+        const prevSnap = await getDocs(
+          query(
+            collection(db, 'publicProfiles', slugToCleanup, 'showcase'),
+            where('slug', '==', slugToCleanup)
+          )
+        );
+        const cleanupBatch = writeBatch(db);
+        for (const docSnap of prevSnap.docs) {
+          cleanupBatch.delete(docSnap.ref);
+        }
+        cleanupBatch.delete(doc(db, 'publicProfiles', slugToCleanup));
+        const oldClaimSnap = await getDoc(doc(db, 'usernames', slugToCleanup));
+        if (oldClaimSnap.exists() && String(oldClaimSnap.data().ownerUid ?? '') === user.uid) {
+          cleanupBatch.delete(doc(db, 'usernames', slugToCleanup));
+        }
+        await cleanupBatch.commit();
+        try {
+          await deleteDoc(doc(db, 'publicProfiles', slugToCleanup, 'privateContent', 'bundle'));
+        } catch {
+          // Ignore if no private bundle existed
+        }
+      } catch {
+        // Non-fatal cleanup error after primary publish succeeded
+      }
+    }
+
+    invalidateMemberSearchCache();
+    return {
+      slug: cleanSlug,
+      renamed: serverRenaming,
+      usernameChangedAt: serverRenaming
+        ? new Date().toISOString()
+        : options.profile.usernameChangedAt ?? null,
+    };
   } catch (error) {
-    if (error instanceof Error && error.message.includes('already taken')) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('already taken') ||
+        error.message.includes('change your @username again'))
+    ) {
       throw error;
     }
     handleFirestoreError(error, OperationType.WRITE, profilePath);
@@ -2445,7 +2737,7 @@ export async function unpublishPublicCuratorProfile(
   privacy?: ProfilePrivacySettings
 ): Promise<void> {
   if (!VALID_ID_REGEX.test(user.uid)) return;
-  const cleanSlug = slug?.trim().toLowerCase();
+  const cleanSlug = slug?.trim().toLowerCase().replace(/^@+/, '');
   const path = cleanSlug ? `publicProfiles/${cleanSlug}` : `users/${user.uid}`;
   try {
     const batch = writeBatch(db);
@@ -2470,6 +2762,15 @@ export async function unpublishPublicCuratorProfile(
     }
     batch.update(doc(db, 'users', user.uid), userUpdate);
     await batch.commit();
+
+    if (cleanSlug && isValidCuratorSlug(cleanSlug)) {
+      try {
+        await deleteDoc(doc(db, 'publicProfiles', cleanSlug, 'privateContent', 'bundle'));
+      } catch {
+        // Ignore if not present
+      }
+    }
+    invalidateMemberSearchCache();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -2487,17 +2788,23 @@ function parseJsonSafe<T>(raw: unknown, fallback: T): T {
 function decodePublicProfileDoc(
   slug: string,
   d: Record<string, unknown>,
-  showcase: PublicCuratorShowcaseRepo[]
+  showcase: PublicCuratorShowcaseRepo[],
+  options?: { privateContentLocked?: boolean }
 ): PublicCuratorProfileData {
   const updatedTs = d.updatedAt instanceof Timestamp ? d.updatedAt.toDate() : null;
   const createdTs = d.createdAt instanceof Timestamp ? d.createdAt.toDate() : null;
   const rawLevel = typeof d.membershipLevel === 'string' ? d.membershipLevel : 'Explorer';
-  const membershipLevel: MembershipLevel = ['Explorer', 'Contributor', 'Curator', 'Expert', 'Legend'].includes(
-    rawLevel
-  )
+  const membershipLevel: MembershipLevel = [
+    'Explorer',
+    'Contributor',
+    'Curator',
+    'Expert',
+    'Legend',
+  ].includes(rawLevel)
     ? (rawLevel as MembershipLevel)
     : 'Explorer';
 
+  const accountPrivacy: AccountPrivacyMode = d.accountPrivacy === 'private' ? 'private' : 'public';
   const socialLinks = sanitizeExternalLinks(
     parseJsonSafe<ProfileSocialLinks | null>(d.socialLinksJson, null)
   );
@@ -2555,17 +2862,14 @@ function decodePublicProfileDoc(
       d.showStatistics !== false && typeof d.upvotesCount === 'number'
         ? d.upvotesCount
         : undefined,
-    followersCount:
-      Boolean(d.showFollowLists) && typeof d.followersCount === 'number'
-        ? d.followersCount
-        : undefined,
-    followingCount:
-      Boolean(d.showFollowLists) && typeof d.followingCount === 'number'
-        ? d.followingCount
-        : undefined,
+    followersCount: typeof d.followersCount === 'number' ? Math.max(0, d.followersCount) : 0,
+    followingCount: typeof d.followingCount === 'number' ? Math.max(0, d.followingCount) : 0,
     directoryListed: Boolean(d.directoryListed),
+    isDiscoverable: d.isDiscoverable !== false,
+    accountPrivacy,
+    privateContentLocked: options?.privateContentLocked ?? false,
     showStatistics: d.showStatistics !== false,
-    showFollowLists: Boolean(d.showFollowLists),
+    showFollowLists: d.showFollowLists !== false,
     updatedAt: updatedTs ? updatedTs.toISOString() : new Date().toISOString(),
     showcase,
     publicCollections: Array.isArray(publicCollections) ? publicCollections : [],
@@ -2576,19 +2880,56 @@ function decodePublicProfileDoc(
 }
 
 /**
- * Loads a public member profile and its featured showcase repositories by username/slug.
+ * Loads a GitiHub member profile by username/slug.
+ * For Private Accounts, attempts to unlock follower-gated /privateContent/bundle
+ * (enforced by Firestore rules for owner or approved followers only).
  */
 export async function fetchPublicCuratorProfile(
-  slug: string
+  slug: string,
+  viewerUid?: string | null
 ): Promise<PublicCuratorProfileData | null> {
-  const cleanSlug = slug.trim().toLowerCase();
+  const cleanSlug = slug.trim().toLowerCase().replace(/^@+/, '');
   if (!isValidCuratorSlug(cleanSlug)) return null;
   const path = `publicProfiles/${cleanSlug}`;
   try {
     const rootSnap = await getDoc(doc(db, 'publicProfiles', cleanSlug));
     if (!rootSnap.exists()) return null;
 
-    const d = rootSnap.data();
+    const d = rootSnap.data() as Record<string, unknown>;
+    const isPrivateAccount = d.accountPrivacy === 'private';
+
+    if (isPrivateAccount) {
+      if (viewerUid) {
+        try {
+          const bundleSnap = await getDoc(
+            doc(db, 'publicProfiles', cleanSlug, 'privateContent', 'bundle')
+          );
+          if (bundleSnap.exists()) {
+            const b = bundleSnap.data() as Record<string, unknown>;
+            const merged: Record<string, unknown> = {
+              ...d,
+              githubUsername: b.githubUsername ?? d.githubUsername,
+              location: b.location ?? d.location,
+              websiteUrl: b.websiteUrl ?? d.websiteUrl,
+              socialLinksJson: b.socialLinksJson ?? d.socialLinksJson,
+              preferredStack: Array.isArray(b.preferredStack) ? b.preferredStack : d.preferredStack,
+              publicCollectionsJson: b.publicCollectionsJson ?? d.publicCollectionsJson,
+              publicReviewsJson: b.publicReviewsJson ?? d.publicReviewsJson,
+              publicActivityJson: b.publicActivityJson ?? d.publicActivityJson,
+              achievementsJson: b.achievementsJson ?? d.achievementsJson,
+            };
+            const showcase = parseJsonSafe<PublicCuratorShowcaseRepo[]>(b.showcaseJson, []);
+            return decodePublicProfileDoc(cleanSlug, merged, showcase, {
+              privateContentLocked: false,
+            });
+          }
+        } catch {
+          // Permission denied for non-followers: fall through to locked header-only view
+        }
+      }
+      return decodePublicProfileDoc(cleanSlug, d, [], { privateContentLocked: true });
+    }
+
     const showcaseSnap = await getDocs(
       query(
         collection(db, 'publicProfiles', cleanSlug, 'showcase'),
@@ -2618,37 +2959,175 @@ export async function fetchPublicCuratorProfile(
       })
       .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.stars - a.stars);
 
-    return decodePublicProfileDoc(cleanSlug, d as Record<string, unknown>, showcase);
+    return decodePublicProfileDoc(cleanSlug, d, showcase, { privateContentLocked: false });
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
   }
 }
 
 /**
- * Fetches directory-listed public members for /members discovery.
- * Strictly constrained by directoryListed == true to satisfy Pillar 8 Firestore list rules.
+ * Fetches directory-listed & discoverable public members for /members discovery & Who to Follow.
  */
 export async function fetchDirectoryMembers(maxCount = 48): Promise<PublicCuratorProfileData[]> {
-  const path = 'publicProfiles (directoryListed == true)';
+  const path = 'publicProfiles (directoryListed / isDiscoverable)';
   try {
-    const q = query(
-      collection(db, 'publicProfiles'),
-      where('directoryListed', '==', true),
-      limit(Math.min(100, Math.max(1, maxCount)))
-    );
-    const snap = await getDocs(q);
-    const profiles = snap.docs.map((docSnap) =>
-      decodePublicProfileDoc(docSnap.id, docSnap.data() as Record<string, unknown>, [])
-    );
+    const capped = Math.min(100, Math.max(1, maxCount));
+    const [listedSnap, discoverableSnap] = await Promise.all([
+      getDocs(query(collection(db, 'publicProfiles'), where('directoryListed', '==', true), limit(capped))),
+      getDocs(query(collection(db, 'publicProfiles'), where('isDiscoverable', '==', true), limit(capped))),
+    ]);
+
+    const bySlug = new Map<string, PublicCuratorProfileData>();
+    for (const docSnap of [...listedSnap.docs, ...discoverableSnap.docs]) {
+      if (!bySlug.has(docSnap.id)) {
+        bySlug.set(
+          docSnap.id,
+          decodePublicProfileDoc(docSnap.id, docSnap.data() as Record<string, unknown>, [])
+        );
+      }
+    }
+
+    const profiles = Array.from(bySlug.values());
     profiles.sort(
       (a, b) =>
+        (b.followersCount ?? 0) - (a.followersCount ?? 0) ||
         (b.reputationPoints ?? 0) - (a.reputationPoints ?? 0) ||
         Date.parse(b.updatedAt) - Date.parse(a.updatedAt)
     );
-    return profiles;
+    memberSearchCache = { fetchedAt: Date.now(), members: profiles };
+    return profiles.slice(0, capped);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
+}
+
+/**
+ * Fast Instagram/X-style search across GitiHub users (by exact @handle, prefix, displayName, role, or stack).
+ * Never requires composite Firestore indexes; uses exact doc lookup + cached discoverable pool.
+ */
+export async function searchGitiHubMembers(
+  rawQuery: string,
+  maxResults = 8
+): Promise<PublicCuratorProfileData[]> {
+  const trimmed = rawQuery.trim().toLowerCase().replace(/^@+/, '');
+
+  try {
+    let pool: PublicCuratorProfileData[];
+    const cacheValid = memberSearchCache && Date.now() - memberSearchCache.fetchedAt < 30_000;
+    if (cacheValid && memberSearchCache) {
+      pool = memberSearchCache.members;
+    } else {
+      pool = await fetchDirectoryMembers(80);
+    }
+
+    const bySlug = new Map<string, PublicCuratorProfileData>();
+    for (const member of pool) {
+      bySlug.set(member.slug, member);
+    }
+
+    // Direct exact @handle lookup (finds handles even if not in the top-80 pool)
+    if (trimmed && isValidCuratorSlug(trimmed) && !bySlug.has(trimmed)) {
+      try {
+        const exactSnap = await getDoc(doc(db, 'publicProfiles', trimmed));
+        if (exactSnap.exists()) {
+          const decoded = decodePublicProfileDoc(
+            trimmed,
+            exactSnap.data() as Record<string, unknown>,
+            []
+          );
+          bySlug.set(trimmed, decoded);
+        }
+      } catch {
+        // Ignore exact lookup error
+      }
+    }
+
+    const all = Array.from(bySlug.values());
+    if (!trimmed) {
+      return all.slice(0, maxResults);
+    }
+
+    const scored = all
+      .map((member) => {
+        const slug = member.slug.toLowerCase();
+        const name = member.displayName.toLowerCase();
+        const gh = (member.githubUsername ?? '').toLowerCase();
+        const role = (member.role ?? '').toLowerCase();
+        const headline = (member.headline ?? '').toLowerCase();
+        const bio = (member.bio ?? '').toLowerCase();
+        const stack = member.preferredStack.join(' ').toLowerCase();
+
+        let score = 0;
+        if (slug === trimmed) score += 200;
+        else if (slug.startsWith(trimmed)) score += 130;
+        else if (slug.includes(trimmed)) score += 75;
+
+        if (name === trimmed) score += 160;
+        else if (name.startsWith(trimmed)) score += 110;
+        else if (name.split(/\s+/).some((w) => w.startsWith(trimmed))) score += 85;
+        else if (name.includes(trimmed)) score += 55;
+
+        if (gh && gh.startsWith(trimmed)) score += 50;
+        if (role.includes(trimmed) || headline.includes(trimmed)) score += 30;
+        if (bio.includes(trimmed) || stack.includes(trimmed)) score += 20;
+
+        if (score > 0) {
+          score += Math.min(25, Math.floor((member.followersCount ?? 0) / 2));
+          if (member.isVerified) score += 12;
+        }
+        return { member, score };
+      })
+      .filter((entry) => entry.score > 0)
+      .sort((a, b) => b.score - a.score || (b.member.followersCount ?? 0) - (a.member.followersCount ?? 0));
+
+    return scored.slice(0, maxResults).map((entry) => entry.member);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'publicProfiles (search)');
+  }
+}
+
+function decodeFollowDoc(docSnap: {
+  id: string;
+  data: () => Record<string, unknown>;
+}): MemberFollowRecord {
+  const d = docSnap.data();
+  const createdTs = d.createdAt instanceof Timestamp ? d.createdAt.toDate() : null;
+  return {
+    id: String(d.id ?? docSnap.id),
+    followerUid: String(d.followerUid ?? ''),
+    followerUsername: typeof d.followerUsername === 'string' ? d.followerUsername : undefined,
+    followerDisplayName:
+      typeof d.followerDisplayName === 'string' ? d.followerDisplayName : undefined,
+    followerAvatarUrl:
+      typeof d.followerAvatarUrl === 'string' ? d.followerAvatarUrl : undefined,
+    targetUid: String(d.targetUid ?? ''),
+    targetUsername: String(d.targetUsername ?? ''),
+    targetDisplayName: String(d.targetDisplayName ?? ''),
+    targetAvatarUrl: typeof d.targetAvatarUrl === 'string' ? d.targetAvatarUrl : undefined,
+    targetAccountPrivacy: d.targetAccountPrivacy === 'private' ? 'private' : 'public',
+    createdAt: createdTs ? createdTs.toISOString() : new Date().toISOString(),
+  };
+}
+
+function decodeFollowRequestDoc(docSnap: {
+  id: string;
+  data: () => Record<string, unknown>;
+}): FollowRequestRecord {
+  const d = docSnap.data();
+  const createdTs = d.createdAt instanceof Timestamp ? d.createdAt.toDate() : null;
+  return {
+    id: String(d.id ?? docSnap.id),
+    requesterUid: String(d.requesterUid ?? ''),
+    requesterUsername: typeof d.requesterUsername === 'string' ? d.requesterUsername : undefined,
+    requesterDisplayName: String(d.requesterDisplayName ?? 'Member'),
+    requesterAvatarUrl:
+      typeof d.requesterAvatarUrl === 'string' ? d.requesterAvatarUrl : undefined,
+    targetUid: String(d.targetUid ?? ''),
+    targetUsername: String(d.targetUsername ?? ''),
+    targetDisplayName: String(d.targetDisplayName ?? ''),
+    targetAvatarUrl: typeof d.targetAvatarUrl === 'string' ? d.targetAvatarUrl : undefined,
+    createdAt: createdTs ? createdTs.toISOString() : new Date().toISOString(),
+  };
 }
 
 /**
@@ -2662,27 +3141,12 @@ export function subscribeUserFollows(
   let followers: MemberFollowRecord[] = [];
   const emit = () => onChange({ following, followers });
 
-  const decode = (docSnap: { id: string; data: () => Record<string, unknown> }): MemberFollowRecord => {
-    const d = docSnap.data();
-    const createdTs = d.createdAt instanceof Timestamp ? d.createdAt.toDate() : null;
-    return {
-      id: String(d.id ?? docSnap.id),
-      followerUid: String(d.followerUid ?? ''),
-      followerUsername:
-        typeof d.followerUsername === 'string' ? d.followerUsername : undefined,
-      followerDisplayName:
-        typeof d.followerDisplayName === 'string' ? d.followerDisplayName : undefined,
-      targetUid: String(d.targetUid ?? ''),
-      targetUsername: String(d.targetUsername ?? ''),
-      targetDisplayName: String(d.targetDisplayName ?? ''),
-      createdAt: createdTs ? createdTs.toISOString() : new Date().toISOString(),
-    };
-  };
-
   const unsubFollowing = onSnapshot(
     query(collection(db, 'memberFollows'), where('followerUid', '==', user.uid)),
     (snap) => {
-      following = snap.docs.map(decode);
+      following = snap.docs
+        .map(decodeFollowDoc)
+        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
       emit();
     },
     () => {}
@@ -2691,7 +3155,9 @@ export function subscribeUserFollows(
   const unsubFollowers = onSnapshot(
     query(collection(db, 'memberFollows'), where('targetUid', '==', user.uid)),
     (snap) => {
-      followers = snap.docs.map(decode);
+      followers = snap.docs
+        .map(decodeFollowDoc)
+        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
       emit();
     },
     () => {}
@@ -2704,7 +3170,101 @@ export function subscribeUserFollows(
 }
 
 /**
- * Follows or unfollows a public member and dispatches a private follow notification.
+ * Subscribes to incoming and outgoing follow requests for Private Accounts.
+ */
+export function subscribeUserFollowRequests(
+  user: User,
+  onChange: (data: { incoming: FollowRequestRecord[]; outgoing: FollowRequestRecord[] }) => void
+): Unsubscribe {
+  let incoming: FollowRequestRecord[] = [];
+  let outgoing: FollowRequestRecord[] = [];
+  const emit = () => onChange({ incoming, outgoing });
+
+  const unsubIncoming = onSnapshot(
+    query(collection(db, 'followRequests'), where('targetUid', '==', user.uid)),
+    (snap) => {
+      incoming = snap.docs
+        .map(decodeFollowRequestDoc)
+        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+      emit();
+    },
+    () => {}
+  );
+
+  const unsubOutgoing = onSnapshot(
+    query(collection(db, 'followRequests'), where('requesterUid', '==', user.uid)),
+    (snap) => {
+      outgoing = snap.docs
+        .map(decodeFollowRequestDoc)
+        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+      emit();
+    },
+    () => {}
+  );
+
+  return () => {
+    unsubIncoming();
+    unsubOutgoing();
+  };
+}
+
+/**
+ * Fetches Followers or Following list for a GitiHub profile modal (and mutual connection hints).
+ * Uses equality-only queries that satisfy Pillar 8 Firestore security rules without composite indexes.
+ */
+export async function fetchProfileFollowList(
+  targetUid: string,
+  kind: 'followers' | 'following',
+  options?: { isOwner?: boolean; targetAccountPrivacy?: AccountPrivacyMode }
+): Promise<MemberFollowRecord[]> {
+  if (!VALID_ID_REGEX.test(targetUid)) return [];
+  const isOwner = Boolean(options?.isOwner);
+  const path = `memberFollows (${kind}:${targetUid})`;
+  try {
+    let q;
+    if (kind === 'followers') {
+      if (isOwner) {
+        q = query(collection(db, 'memberFollows'), where('targetUid', '==', targetUid), limit(200));
+      } else {
+        if (options?.targetAccountPrivacy === 'private') {
+          return [];
+        }
+        q = query(
+          collection(db, 'memberFollows'),
+          where('targetUid', '==', targetUid),
+          where('targetAccountPrivacy', '==', 'public'),
+          limit(200)
+        );
+      }
+    } else {
+      if (isOwner) {
+        q = query(
+          collection(db, 'memberFollows'),
+          where('followerUid', '==', targetUid),
+          limit(200)
+        );
+      } else {
+        q = query(
+          collection(db, 'memberFollows'),
+          where('followerUid', '==', targetUid),
+          where('targetAccountPrivacy', '==', 'public'),
+          limit(200)
+        );
+      }
+    }
+
+    const snap = await getDocs(q);
+    return snap.docs
+      .map(decodeFollowDoc)
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+/**
+ * Follows or unfollows a GitiHub member with atomic live counter sync on /publicProfiles/{slug}.
+ * If the target is a Private Account and not yet followed, creates a Follow Request instead!
  */
 export async function toggleMemberFollow(
   user: User,
@@ -2712,42 +3272,140 @@ export async function toggleMemberFollow(
     targetUid: string;
     targetUsername: string;
     targetDisplayName: string;
+    targetAvatarUrl?: string | null;
+    targetAccountPrivacy?: AccountPrivacyMode;
     followerUsername?: string | null;
     followerDisplayName: string;
+    followerAvatarUrl?: string | null;
   },
   currentlyFollowing: boolean
-): Promise<boolean> {
+): Promise<'following' | 'requested' | 'unfollowed'> {
   if (!VALID_ID_REGEX.test(user.uid) || !VALID_ID_REGEX.test(target.targetUid)) {
     throw new Error('Invalid member identifier.');
   }
   if (user.uid === target.targetUid) {
     throw new Error('You cannot follow your own profile.');
   }
+
+  const targetSlug = target.targetUsername.trim().toLowerCase().replace(/^@+/, '');
+  if (!isValidCuratorSlug(targetSlug)) {
+    throw new Error('Only GitiHub members with a valid profile handle can be followed.');
+  }
+  const safeFollowerSlug = target.followerUsername?.trim().toLowerCase().replace(/^@+/, '') || null;
   const followId = `${user.uid}__${target.targetUid}`;
   const followRef = doc(db, 'memberFollows', followId);
   const path = `memberFollows/${followId}`;
 
   try {
+    const [targetProfileSnap, myProfileSnap] = await Promise.all([
+      getDoc(doc(db, 'publicProfiles', targetSlug)),
+      safeFollowerSlug && isValidCuratorSlug(safeFollowerSlug)
+        ? getDoc(doc(db, 'publicProfiles', safeFollowerSlug))
+        : Promise.resolve(null),
+    ]);
+
+    const resolvedPrivacy: AccountPrivacyMode =
+      targetProfileSnap.exists() && targetProfileSnap.data().accountPrivacy === 'private'
+        ? 'private'
+        : target.targetAccountPrivacy === 'private'
+          ? 'private'
+          : 'public';
+
     if (currentlyFollowing) {
-      await deleteDoc(followRef);
-      return false;
+      const batch = writeBatch(db);
+      batch.delete(followRef);
+
+      if (targetProfileSnap.exists()) {
+        const currentFollowers =
+          typeof targetProfileSnap.data().followersCount === 'number'
+            ? Math.max(0, Math.round(targetProfileSnap.data().followersCount as number))
+            : 0;
+        if (currentFollowers > 0) {
+          batch.update(targetProfileSnap.ref, { followersCount: currentFollowers - 1 });
+        }
+      }
+      if (myProfileSnap && myProfileSnap.exists() && myProfileSnap.data().ownerUid === user.uid) {
+        const currentFollowing =
+          typeof myProfileSnap.data().followingCount === 'number'
+            ? Math.max(0, Math.round(myProfileSnap.data().followingCount as number))
+            : 0;
+        if (currentFollowing > 0) {
+          batch.update(myProfileSnap.ref, {
+            followingCount: currentFollowing - 1,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+
+      await batch.commit();
+      invalidateMemberSearchCache();
+      return 'unfollowed';
     }
 
+    // Private Account -> Send Follow Request instead of direct follow
+    if (resolvedPrivacy === 'private') {
+      await sendFollowRequest(user, {
+        targetUid: target.targetUid,
+        targetUsername: targetSlug,
+        targetDisplayName: target.targetDisplayName,
+        targetAvatarUrl: target.targetAvatarUrl,
+        requesterUsername: safeFollowerSlug,
+        requesterDisplayName: target.followerDisplayName,
+        requesterAvatarUrl: target.followerAvatarUrl,
+      });
+      return 'requested';
+    }
+
+    // Public Account -> Direct follow + atomic counter increments
     const payload: Record<string, unknown> = {
       id: followId,
       followerUid: user.uid,
       followerDisplayName: clampString(target.followerDisplayName, 80, 'Community Member'),
       targetUid: target.targetUid,
-      targetUsername: target.targetUsername.trim().toLowerCase(),
-      targetDisplayName: clampString(target.targetDisplayName, 80, `@${target.targetUsername}`),
+      targetUsername: targetSlug,
+      targetDisplayName: clampString(target.targetDisplayName, 80, `@${targetSlug}`),
+      targetAccountPrivacy: 'public',
       createdAt: serverTimestamp(),
     };
-    const safeFollowerSlug = target.followerUsername?.trim().toLowerCase();
     if (safeFollowerSlug && isValidCuratorSlug(safeFollowerSlug)) {
       payload.followerUsername = safeFollowerSlug;
     }
+    if (
+      target.followerAvatarUrl &&
+      validateProfileImageValue(target.followerAvatarUrl, 'avatar').valid
+    ) {
+      payload.followerAvatarUrl = target.followerAvatarUrl.trim();
+    }
+    if (
+      target.targetAvatarUrl &&
+      validateProfileImageValue(target.targetAvatarUrl, 'avatar').valid
+    ) {
+      payload.targetAvatarUrl = target.targetAvatarUrl.trim();
+    }
 
-    await setDoc(followRef, payload);
+    const batch = writeBatch(db);
+    batch.set(followRef, payload);
+
+    if (targetProfileSnap.exists()) {
+      const currentFollowers =
+        typeof targetProfileSnap.data().followersCount === 'number'
+          ? Math.max(0, Math.round(targetProfileSnap.data().followersCount as number))
+          : 0;
+      batch.update(targetProfileSnap.ref, { followersCount: currentFollowers + 1 });
+    }
+    if (myProfileSnap && myProfileSnap.exists() && myProfileSnap.data().ownerUid === user.uid) {
+      const currentFollowing =
+        typeof myProfileSnap.data().followingCount === 'number'
+          ? Math.max(0, Math.round(myProfileSnap.data().followingCount as number))
+          : 0;
+      batch.update(myProfileSnap.ref, {
+        followingCount: currentFollowing + 1,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await batch.commit();
+    invalidateMemberSearchCache();
 
     // Best-effort notification to target member
     try {
@@ -2759,22 +3417,301 @@ export async function toggleMemberFollow(
         actorName: clampString(target.followerDisplayName, 80, 'Community Member'),
         kind: 'follow',
         title: 'New follower',
-        message: `${clampString(target.followerDisplayName, 60, 'A member')} started following your public software profile.`,
+        message: `${clampString(target.followerDisplayName, 60, 'A member')} started following you on GitiHub.`,
         read: false,
         createdAt: serverTimestamp(),
       };
       if (safeFollowerSlug && isValidCuratorSlug(safeFollowerSlug)) {
         notifPayload.actorUsername = safeFollowerSlug;
-        notifPayload.targetPath = `/u/${safeFollowerSlug}`;
+        notifPayload.targetPath = `/@${safeFollowerSlug}`;
       }
       await setDoc(doc(db, 'users', target.targetUid, 'notifications', notifId), notifPayload);
     } catch {
-      // Non-fatal if recipient profile does not accept notifications
+      // Non-fatal
     }
 
-    return true;
+    return 'following';
   } catch (error) {
     handleFirestoreError(error, currentlyFollowing ? OperationType.DELETE : OperationType.CREATE, path);
+  }
+}
+
+/**
+ * Sends a follow request to a Private Account at /followRequests/{requesterUid}__{targetUid}.
+ */
+export async function sendFollowRequest(
+  user: User,
+  target: {
+    targetUid: string;
+    targetUsername: string;
+    targetDisplayName: string;
+    targetAvatarUrl?: string | null;
+    requesterUsername?: string | null;
+    requesterDisplayName: string;
+    requesterAvatarUrl?: string | null;
+  }
+): Promise<void> {
+  if (!VALID_ID_REGEX.test(user.uid) || !VALID_ID_REGEX.test(target.targetUid)) {
+    throw new Error('Invalid member identifier.');
+  }
+  if (user.uid === target.targetUid) {
+    throw new Error('You cannot request to follow yourself.');
+  }
+  const targetSlug = target.targetUsername.trim().toLowerCase().replace(/^@+/, '');
+  const reqId = `${user.uid}__${target.targetUid}`;
+  const reqPath = `followRequests/${reqId}`;
+
+  const payload: Record<string, unknown> = {
+    id: reqId,
+    requesterUid: user.uid,
+    requesterDisplayName: clampString(target.requesterDisplayName, 80, 'Community Member'),
+    targetUid: target.targetUid,
+    targetUsername: targetSlug,
+    targetDisplayName: clampString(target.targetDisplayName, 80, `@${targetSlug}`),
+    createdAt: serverTimestamp(),
+  };
+  const safeReqSlug = target.requesterUsername?.trim().toLowerCase().replace(/^@+/, '');
+  if (safeReqSlug && isValidCuratorSlug(safeReqSlug)) {
+    payload.requesterUsername = safeReqSlug;
+  }
+  if (
+    target.requesterAvatarUrl &&
+    validateProfileImageValue(target.requesterAvatarUrl, 'avatar').valid
+  ) {
+    payload.requesterAvatarUrl = target.requesterAvatarUrl.trim();
+  }
+  if (target.targetAvatarUrl && validateProfileImageValue(target.targetAvatarUrl, 'avatar').valid) {
+    payload.targetAvatarUrl = target.targetAvatarUrl.trim();
+  }
+
+  try {
+    await setDoc(doc(db, 'followRequests', reqId), payload);
+
+    // Best-effort follow request notification
+    try {
+      const notifId = `freq_${user.uid}_${Date.now()}`.slice(0, 120);
+      const notifPayload: Record<string, unknown> = {
+        id: notifId,
+        recipientUid: target.targetUid,
+        actorUid: user.uid,
+        actorName: clampString(target.requesterDisplayName, 80, 'Community Member'),
+        kind: 'follow_request',
+        title: 'New follow request',
+        message: `${clampString(target.requesterDisplayName, 60, 'A member')} requested to follow your private profile.`,
+        targetPath: '/dashboard/notifications',
+        read: false,
+        createdAt: serverTimestamp(),
+      };
+      if (safeReqSlug && isValidCuratorSlug(safeReqSlug)) {
+        notifPayload.actorUsername = safeReqSlug;
+      }
+      await setDoc(doc(db, 'users', target.targetUid, 'notifications', notifId), notifPayload);
+    } catch {
+      // Non-fatal
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, reqPath);
+  }
+}
+
+/**
+ * Cancels an outgoing follow request sent by the signed-in user.
+ */
+export async function cancelFollowRequest(user: User, targetUid: string): Promise<void> {
+  if (!VALID_ID_REGEX.test(user.uid) || !VALID_ID_REGEX.test(targetUid)) return;
+  const reqId = `${user.uid}__${targetUid}`;
+  const reqPath = `followRequests/${reqId}`;
+  try {
+    await deleteDoc(doc(db, 'followRequests', reqId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, reqPath);
+  }
+}
+
+/**
+ * Approves an incoming follow request atomically:
+ * deletes /followRequests/{reqId}, creates /memberFollows/{reqId}, updates both live counters,
+ * and sends a follow_approved notification to the requester.
+ */
+export async function approveFollowRequest(
+  user: User,
+  request: FollowRequestRecord,
+  myProfile: { slug?: string | null; displayName: string; avatarUrl?: string | null }
+): Promise<void> {
+  if (!VALID_ID_REGEX.test(user.uid) || !VALID_ID_REGEX.test(request.requesterUid)) {
+    throw new Error('Invalid follow request identifier.');
+  }
+  const reqId = `${request.requesterUid}__${user.uid}`;
+  const reqRef = doc(db, 'followRequests', reqId);
+  const followRef = doc(db, 'memberFollows', reqId);
+  const mySlug =
+    myProfile.slug?.trim().toLowerCase().replace(/^@+/, '') ||
+    request.targetUsername.trim().toLowerCase();
+  const reqSlug = request.requesterUsername?.trim().toLowerCase().replace(/^@+/, '') || null;
+
+  try {
+    const [myProfileSnap, requesterProfileSnap] = await Promise.all([
+      isValidCuratorSlug(mySlug) ? getDoc(doc(db, 'publicProfiles', mySlug)) : Promise.resolve(null),
+      reqSlug && isValidCuratorSlug(reqSlug)
+        ? getDoc(doc(db, 'publicProfiles', reqSlug))
+        : Promise.resolve(null),
+    ]);
+
+    const followPayload: Record<string, unknown> = {
+      id: reqId,
+      followerUid: request.requesterUid,
+      followerDisplayName: clampString(request.requesterDisplayName, 80, 'Community Member'),
+      targetUid: user.uid,
+      targetUsername: mySlug,
+      targetDisplayName: clampString(myProfile.displayName, 80, `@${mySlug}`),
+      targetAccountPrivacy: 'private',
+      createdAt: serverTimestamp(),
+    };
+    if (reqSlug && isValidCuratorSlug(reqSlug)) {
+      followPayload.followerUsername = reqSlug;
+    }
+    if (
+      request.requesterAvatarUrl &&
+      validateProfileImageValue(request.requesterAvatarUrl, 'avatar').valid
+    ) {
+      followPayload.followerAvatarUrl = request.requesterAvatarUrl.trim();
+    }
+    if (myProfile.avatarUrl && validateProfileImageValue(myProfile.avatarUrl, 'avatar').valid) {
+      followPayload.targetAvatarUrl = myProfile.avatarUrl.trim();
+    }
+
+    const batch = writeBatch(db);
+    batch.delete(reqRef);
+    batch.set(followRef, followPayload);
+
+    if (myProfileSnap && myProfileSnap.exists() && myProfileSnap.data().ownerUid === user.uid) {
+      const curFollowers =
+        typeof myProfileSnap.data().followersCount === 'number'
+          ? Math.max(0, Math.round(myProfileSnap.data().followersCount as number))
+          : 0;
+      batch.update(myProfileSnap.ref, {
+        followersCount: curFollowers + 1,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    if (
+      requesterProfileSnap &&
+      requesterProfileSnap.exists() &&
+      requesterProfileSnap.data().ownerUid === request.requesterUid
+    ) {
+      const curFollowing =
+        typeof requesterProfileSnap.data().followingCount === 'number'
+          ? Math.max(0, Math.round(requesterProfileSnap.data().followingCount as number))
+          : 0;
+      // Tier 2B atomic followingCount increment (updatedAt untouched!)
+      batch.update(requesterProfileSnap.ref, {
+        followingCount: curFollowing + 1,
+      });
+    }
+
+    await batch.commit();
+    invalidateMemberSearchCache();
+
+    // Best-effort approval notification
+    try {
+      const notifId = `fapp_${user.uid}_${Date.now()}`.slice(0, 120);
+      const notifPayload: Record<string, unknown> = {
+        id: notifId,
+        recipientUid: request.requesterUid,
+        actorUid: user.uid,
+        actorName: clampString(myProfile.displayName, 80, `@${mySlug}`),
+        actorUsername: mySlug,
+        kind: 'follow_approved',
+        title: 'Follow request approved',
+        message: `@${mySlug} approved your follow request. You can now view their profile.`,
+        targetPath: `/@${mySlug}`,
+        read: false,
+        createdAt: serverTimestamp(),
+      };
+      await setDoc(doc(db, 'users', request.requesterUid, 'notifications', notifId), notifPayload);
+    } catch {
+      // Non-fatal
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `followRequests/${reqId}`);
+  }
+}
+
+/**
+ * Declines and deletes an incoming follow request.
+ */
+export async function declineFollowRequest(user: User, requesterUid: string): Promise<void> {
+  if (!VALID_ID_REGEX.test(user.uid) || !VALID_ID_REGEX.test(requesterUid)) return;
+  const reqId = `${requesterUid}__${user.uid}`;
+  try {
+    await deleteDoc(doc(db, 'followRequests', reqId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `followRequests/${reqId}`);
+  }
+}
+
+/**
+ * Allows an account owner to remove a follower from their Followers list with live counter sync.
+ */
+export async function removeFollower(
+  user: User,
+  follower: MemberFollowRecord,
+  mySlug?: string | null
+): Promise<void> {
+  if (!VALID_ID_REGEX.test(user.uid) || !VALID_ID_REGEX.test(follower.followerUid)) return;
+  const followId = `${follower.followerUid}__${user.uid}`;
+  const followRef = doc(db, 'memberFollows', followId);
+  const cleanMySlug =
+    mySlug?.trim().toLowerCase().replace(/^@+/, '') ||
+    follower.targetUsername.trim().toLowerCase();
+  const followerSlug = follower.followerUsername?.trim().toLowerCase().replace(/^@+/, '') || null;
+
+  try {
+    const [myProfileSnap, followerProfileSnap] = await Promise.all([
+      isValidCuratorSlug(cleanMySlug)
+        ? getDoc(doc(db, 'publicProfiles', cleanMySlug))
+        : Promise.resolve(null),
+      followerSlug && isValidCuratorSlug(followerSlug)
+        ? getDoc(doc(db, 'publicProfiles', followerSlug))
+        : Promise.resolve(null),
+    ]);
+
+    const batch = writeBatch(db);
+    batch.delete(followRef);
+
+    if (myProfileSnap && myProfileSnap.exists() && myProfileSnap.data().ownerUid === user.uid) {
+      const curFollowers =
+        typeof myProfileSnap.data().followersCount === 'number'
+          ? Math.max(0, Math.round(myProfileSnap.data().followersCount as number))
+          : 0;
+      if (curFollowers > 0) {
+        batch.update(myProfileSnap.ref, {
+          followersCount: curFollowers - 1,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+    if (
+      followerProfileSnap &&
+      followerProfileSnap.exists() &&
+      followerProfileSnap.data().ownerUid === follower.followerUid
+    ) {
+      const curFollowing =
+        typeof followerProfileSnap.data().followingCount === 'number'
+          ? Math.max(0, Math.round(followerProfileSnap.data().followingCount as number))
+          : 0;
+      if (curFollowing > 0) {
+        // Tier 2B atomic followingCount decrement
+        batch.update(followerProfileSnap.ref, {
+          followingCount: curFollowing - 1,
+        });
+      }
+    }
+
+    await batch.commit();
+    invalidateMemberSearchCache();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `memberFollows/${followId}`);
   }
 }
 
@@ -2908,7 +3845,11 @@ export function subscribeUserNotifications(
           const d = docSnap.data();
           const createdTs = d.createdAt instanceof Timestamp ? d.createdAt.toDate() : null;
           const kind =
-            d.kind === 'follow' || d.kind === 'helpful_review' || d.kind === 'achievement'
+            d.kind === 'follow' ||
+            d.kind === 'follow_request' ||
+            d.kind === 'follow_approved' ||
+            d.kind === 'helpful_review' ||
+            d.kind === 'achievement'
               ? d.kind
               : 'system';
           return {
@@ -3079,7 +4020,7 @@ export async function deleteUserAccountData(
   }
   const path = `users/${user.uid}`;
   try {
-    // 1. Delete public profile & showcase if present
+    // 1. Delete public profile, private bundle, username claim & showcase if present
     if (publicSlug && isValidCuratorSlug(publicSlug.trim().toLowerCase())) {
       const slug = publicSlug.trim().toLowerCase();
       const showcaseSnap = await getDocs(
@@ -3088,16 +4029,28 @@ export async function deleteUserAccountData(
       const pubBatch = writeBatch(db);
       for (const d of showcaseSnap.docs) pubBatch.delete(d.ref);
       pubBatch.delete(doc(db, 'publicProfiles', slug));
+      const claimSnap = await getDoc(doc(db, 'usernames', slug));
+      if (claimSnap.exists() && String(claimSnap.data().ownerUid ?? '') === user.uid) {
+        pubBatch.delete(doc(db, 'usernames', slug));
+      }
       await pubBatch.commit();
+      try {
+        await deleteDoc(doc(db, 'publicProfiles', slug, 'privateContent', 'bundle'));
+      } catch {
+        // Ignore if no private bundle existed
+      }
     }
 
-    // 2. Delete outgoing follows
-    const followsSnap = await getDocs(
-      query(collection(db, 'memberFollows'), where('followerUid', '==', user.uid))
-    );
-    if (followsSnap.docs.length > 0) {
+    // 2. Delete outgoing follows & follow requests
+    const [followsSnap, outgoingReqSnap, incomingReqSnap] = await Promise.all([
+      getDocs(query(collection(db, 'memberFollows'), where('followerUid', '==', user.uid))),
+      getDocs(query(collection(db, 'followRequests'), where('requesterUid', '==', user.uid))),
+      getDocs(query(collection(db, 'followRequests'), where('targetUid', '==', user.uid))),
+    ]);
+    const socialDocs = [...followsSnap.docs, ...outgoingReqSnap.docs, ...incomingReqSnap.docs];
+    if (socialDocs.length > 0) {
       const followBatch = writeBatch(db);
-      for (const d of followsSnap.docs) followBatch.delete(d.ref);
+      for (const d of socialDocs) followBatch.delete(d.ref);
       await followBatch.commit();
     }
 

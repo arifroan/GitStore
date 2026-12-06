@@ -4,18 +4,20 @@ import {
   BadgeCheck,
   Bookmark,
   FolderOpen,
+  Lock,
   MessageSquare,
   Star,
-  UserCheck,
-  UserPlus,
+  Users,
 } from 'lucide-react';
 import type {
+  AccountPrivacyMode,
   MemberCardProfile,
   MembershipLevel,
   PublicCuratorProfileData,
 } from '../types/store';
 import { COVER_PRESETS } from '../lib/profileRoutes';
 import { formatCompactNumber } from '../lib/githubApi';
+import { FollowActionButton } from './FollowActionButton';
 
 export function CoverBanner({
   coverUrl,
@@ -138,6 +140,8 @@ export function toMemberCardProfile(profile: PublicCuratorProfileData): MemberCa
     savedReposCount: profile.savedReposCount,
     collectionsCount: profile.collectionsCount,
     followersCount: profile.followersCount,
+    followingCount: profile.followingCount,
+    accountPrivacy: profile.accountPrivacy,
     showStatistics: profile.showStatistics,
     achievements: profile.achievements
       .filter((a) => a.earned)
@@ -160,9 +164,13 @@ interface ProfileCardProps {
   onOpenProfile?: (username: string) => void;
   onInspectRepo?: (owner: string, repo: string) => void;
   isFollowing?: boolean;
+  isRequested?: boolean;
+  followsYou?: boolean;
+  accountPrivacy?: AccountPrivacyMode;
   canFollow?: boolean;
   followBusy?: boolean;
   onToggleFollow?: () => void;
+  onCancelRequest?: () => void;
 }
 
 export default function ProfileCard({
@@ -171,10 +179,16 @@ export default function ProfileCard({
   onOpenProfile,
   onInspectRepo,
   isFollowing = false,
+  isRequested = false,
+  followsYou = false,
+  accountPrivacy,
   canFollow = false,
   followBusy = false,
   onToggleFollow,
+  onCancelRequest,
 }: ProfileCardProps) {
+  const effectivePrivacy: AccountPrivacyMode =
+    accountPrivacy ?? profile.accountPrivacy ?? 'public';
   const handleNavigate = () => {
     if (profile.username && onOpenProfile) {
       onOpenProfile(profile.username);
@@ -247,28 +261,26 @@ export default function ProfileCard({
 
             <div className="flex items-center gap-2 pt-7">
               {canFollow && onToggleFollow && (
-                <button
-                  type="button"
-                  disabled={followBusy}
-                  onClick={onToggleFollow}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-medium transition-colors cursor-pointer disabled:opacity-60 ${
-                    isFollowing
-                      ? 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-slate-700 dark:text-slate-200'
-                      : 'border-[#111318] dark:border-slate-200 bg-[#111318] dark:bg-slate-100 text-white dark:text-[#0B0E14] hover:bg-[#1D4ED8] hover:border-[#1D4ED8] dark:hover:bg-[#3B82F6] dark:hover:border-[#3B82F6] dark:hover:text-white'
-                  }`}
-                >
-                  {isFollowing ? (
-                    <>
-                      <UserCheck className="w-3.5 h-3.5" />
-                      <span>Following</span>
-                    </>
-                  ) : (
-                    <>
-                      <UserPlus className="w-3.5 h-3.5" />
-                      <span>Follow</span>
-                    </>
-                  )}
-                </button>
+                <FollowActionButton
+                  size="xs"
+                  isFollowing={isFollowing}
+                  isRequested={isRequested}
+                  followsYou={followsYou}
+                  targetAccountPrivacy={effectivePrivacy}
+                  busy={followBusy}
+                  onFollowToggle={(e) => {
+                    e.stopPropagation();
+                    onToggleFollow();
+                  }}
+                  onCancelRequest={
+                    onCancelRequest
+                      ? (e) => {
+                          e.stopPropagation();
+                          onCancelRequest();
+                        }
+                      : undefined
+                  }
+                />
               )}
               {onOpenProfile && profile.username && (
                 <button
@@ -297,10 +309,18 @@ export default function ProfileCard({
                 aria-label={profile.verificationLabel || 'Verified account'}
               />
             )}
+            {effectivePrivacy === 'private' && (
+              <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-label="Private account" />
+            )}
           </div>
 
           <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs font-mono text-slate-500 dark:text-slate-400">
             <span>@{profile.username}</span>
+            {followsYou && (
+              <span className="font-sans text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 leading-none">
+                Follows you
+              </span>
+            )}
             <span
               className={`text-[10px] px-1.5 py-0.5 rounded border leading-none ${getLevelAccentClass(
                 profile.membershipLevel
@@ -308,8 +328,10 @@ export default function ProfileCard({
             >
               {profile.membershipLevel}
             </span>
-            {showStats && typeof profile.reputationPoints === 'number' && (
-              <span className="tabular-nums">{profile.reputationPoints} rep</span>
+            {typeof profile.followersCount === 'number' && (
+              <span className="tabular-nums">
+                {formatCompactNumber(profile.followersCount)} followers
+              </span>
             )}
           </div>
 
@@ -388,9 +410,17 @@ export default function ProfileCard({
                     aria-label={profile.verificationLabel || 'Verified account'}
                   />
                 )}
+                {effectivePrivacy === 'private' && (
+                  <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-label="Private account" />
+                )}
               </div>
               <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-slate-500 dark:text-slate-400">
                 <span>@{profile.username}</span>
+                {followsYou && (
+                  <span className="font-sans text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 leading-none">
+                    Follows you
+                  </span>
+                )}
                 <span
                   className={`text-[10px] px-1.5 py-0.5 rounded border leading-none ${getLevelAccentClass(
                     profile.membershipLevel
@@ -407,28 +437,26 @@ export default function ProfileCard({
 
           <div className="flex items-center gap-2 pt-6 sm:pt-7">
             {canFollow && onToggleFollow && (
-              <button
-                type="button"
-                disabled={followBusy}
-                onClick={onToggleFollow}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer disabled:opacity-60 ${
-                  isFollowing
-                    ? 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-slate-700 dark:text-slate-200'
-                    : 'border-[#111318] dark:border-slate-200 bg-[#111318] dark:bg-slate-100 text-white dark:text-[#0B0E14] hover:bg-[#1D4ED8] hover:border-[#1D4ED8]'
-                }`}
-              >
-                {isFollowing ? (
-                  <>
-                    <UserCheck className="w-3.5 h-3.5" />
-                    <span>Following</span>
-                  </>
-                ) : (
-                  <>
-                    <UserPlus className="w-3.5 h-3.5" />
-                    <span>Follow</span>
-                  </>
-                )}
-              </button>
+              <FollowActionButton
+                size="sm"
+                isFollowing={isFollowing}
+                isRequested={isRequested}
+                followsYou={followsYou}
+                targetAccountPrivacy={effectivePrivacy}
+                busy={followBusy}
+                onFollowToggle={(e) => {
+                  e.stopPropagation();
+                  onToggleFollow();
+                }}
+                onCancelRequest={
+                  onCancelRequest
+                    ? (e) => {
+                        e.stopPropagation();
+                        onCancelRequest();
+                      }
+                    : undefined
+                }
+              />
             )}
             {onOpenProfile && profile.username && (
               <button
@@ -461,6 +489,15 @@ export default function ProfileCard({
         {/* Stats row */}
         {showStats && (
           <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs font-mono text-slate-600 dark:text-slate-400 pb-4 border-b border-slate-100 dark:border-slate-800/80 tabular-nums">
+            {typeof profile.followersCount === 'number' && (
+              <span className="inline-flex items-center gap-1.5">
+                <Users className="w-3.5 h-3.5 text-slate-400" />
+                <strong className="text-[#111318] dark:text-slate-100">
+                  {formatCompactNumber(profile.followersCount)}
+                </strong>{' '}
+                followers
+              </span>
+            )}
             {typeof profile.savedReposCount === 'number' && (
               <span className="inline-flex items-center gap-1.5">
                 <Bookmark className="w-3.5 h-3.5 text-slate-400" />

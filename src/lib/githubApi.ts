@@ -19,6 +19,8 @@ import type {
   GitHubStarGrowthResponse,
   GitHubStarHistoryResponse,
   GitHubTrendingResponse,
+  GitHubUserProfileDetail,
+  GitHubUserSearchItem,
   GitHubUserStarredResponse,
   LatestReleaseSummary,
   LibraryItem,
@@ -566,6 +568,59 @@ export async function fetchSearchSuggestions(
   }
   suggestClientCache.set(normalized, mapped);
   return mapped;
+}
+
+const githubUserSearchCache = new Map<string, GitHubUserSearchItem[]>();
+
+export async function searchGitHubUsers(
+  query: string,
+  signal?: AbortSignal,
+  perPage = 6
+): Promise<GitHubUserSearchItem[]> {
+  const cleaned = query.trim().replace(/^@+/, '');
+  const normalized = cleaned.toLowerCase();
+  if (normalized.length < 2) return [];
+
+  const cacheKey = `${normalized}::${perPage}`;
+  const cached = githubUserSearchCache.get(cacheKey);
+  if (cached) return cached;
+
+  const params = new URLSearchParams({
+    q: cleaned,
+    per_page: String(perPage),
+  });
+  const res = await fetch(`/api/github/search/users?${params.toString()}`, { signal });
+  if (!res.ok) return [];
+  const data = (await res.json().catch(() => ({}))) as { items?: GitHubUserSearchItem[] };
+  const items = Array.isArray(data.items) ? data.items : [];
+
+  if (githubUserSearchCache.size >= 80) {
+    const oldest = githubUserSearchCache.keys().next().value;
+    if (oldest) githubUserSearchCache.delete(oldest);
+  }
+  githubUserSearchCache.set(cacheKey, items);
+  return items;
+}
+
+const githubUserProfileCache = new Map<string, GitHubUserProfileDetail>();
+
+export async function fetchGitHubUserProfile(
+  login: string,
+  signal?: AbortSignal
+): Promise<GitHubUserProfileDetail> {
+  const cleaned = login.trim().replace(/^@+/, '');
+  const key = cleaned.toLowerCase();
+  const cached = githubUserProfileCache.get(key);
+  if (cached) return cached;
+
+  const res = await fetch(`/api/github/user/${encodeURIComponent(cleaned)}/profile`, { signal });
+  const data = await handleApiResponse<GitHubUserProfileDetail>(res);
+  if (githubUserProfileCache.size >= 40) {
+    const oldest = githubUserProfileCache.keys().next().value;
+    if (oldest) githubUserProfileCache.delete(oldest);
+  }
+  githubUserProfileCache.set(key, data);
+  return data;
 }
 
 export type RankingType = 'starred' | 'popular';

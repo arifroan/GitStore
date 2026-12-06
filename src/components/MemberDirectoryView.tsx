@@ -8,18 +8,38 @@ import {
   Users,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
-import type { MembershipLevel, PublicCuratorProfileData } from '../types/store';
+import type {
+  AccountPrivacyMode,
+  FollowRequestRecord,
+  MemberFollowRecord,
+  MembershipLevel,
+  PublicCuratorProfileData,
+} from '../types/store';
 import { fetchDirectoryMembers } from '../lib/firebase';
 import ProfileCard, { toMemberCardProfile } from './ProfileCard';
+import { WhoToFollowCard } from './WhoToFollowCard';
 
 interface MemberDirectoryViewProps {
   currentUser: User | null;
   followingUids: Set<string>;
+  followerUids?: Set<string>;
+  outgoingRequestUids?: Set<string>;
+  myFollowingList?: MemberFollowRecord[];
+  myFollowersList?: MemberFollowRecord[];
+  myOutgoingRequests?: FollowRequestRecord[];
+  preferredStack?: string[];
   blockedUids: Set<string>;
   onBackToStore: () => void;
   onOpenProfile: (username: string) => void;
   onInspectRepo: (owner: string, repo: string) => void;
-  onToggleFollow: (profile: PublicCuratorProfileData) => Promise<void>;
+  onToggleFollow: (target: {
+    targetUid: string;
+    targetUsername: string;
+    targetDisplayName: string;
+    targetAvatarUrl?: string | null;
+    targetAccountPrivacy?: AccountPrivacyMode;
+  }) => Promise<void>;
+  onCancelFollowRequest?: (targetUid: string) => Promise<void>;
   onOpenPrivacySettings: () => void;
 }
 
@@ -32,14 +52,23 @@ const LEVEL_FILTERS: Array<'All' | MembershipLevel> = [
   'Explorer',
 ];
 
+const EMPTY_UID_SET = new Set<string>();
+
 export default function MemberDirectoryView({
   currentUser,
   followingUids,
+  followerUids = EMPTY_UID_SET,
+  outgoingRequestUids = EMPTY_UID_SET,
+  myFollowingList = [],
+  myFollowersList = [],
+  myOutgoingRequests = [],
+  preferredStack = [],
   blockedUids,
   onBackToStore,
   onOpenProfile,
   onInspectRepo,
   onToggleFollow,
+  onCancelFollowRequest,
   onOpenPrivacySettings,
 }: MemberDirectoryViewProps) {
   const [members, setMembers] = useState<PublicCuratorProfileData[]>([]);
@@ -71,7 +100,7 @@ export default function MemberDirectoryView({
   }, []);
 
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = search.trim().toLowerCase().replace(/^@+/, '');
     return members.filter((m) => {
       if (blockedUids.has(m.ownerUid)) return false;
       if (levelFilter !== 'All' && m.membershipLevel !== levelFilter) return false;
@@ -90,10 +119,26 @@ export default function MemberDirectoryView({
     });
   }, [members, blockedUids, levelFilter, search]);
 
-  const handleFollow = async (profile: PublicCuratorProfileData) => {
-    setBusyUid(profile.ownerUid);
+  const handleFollow = async (target: {
+    targetUid: string;
+    targetUsername: string;
+    targetDisplayName: string;
+    targetAvatarUrl?: string | null;
+    targetAccountPrivacy?: AccountPrivacyMode;
+  }) => {
+    setBusyUid(target.targetUid);
     try {
-      await onToggleFollow(profile);
+      await onToggleFollow(target);
+    } finally {
+      setBusyUid(null);
+    }
+  };
+
+  const handleCancelReq = async (targetUid: string) => {
+    if (!onCancelFollowRequest) return;
+    setBusyUid(targetUid);
+    try {
+      await onCancelFollowRequest(targetUid);
     } finally {
       setBusyUid(null);
     }
@@ -118,7 +163,7 @@ export default function MemberDirectoryView({
             </h1>
           </div>
           <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-            Discover open-source curators, technical reviewers, and ecosystem builders who opted into public directory listing.
+            Discover and follow open-source curators, technical reviewers, and ecosystem builders on GitiHub.
           </p>
         </div>
 
@@ -192,6 +237,25 @@ export default function MemberDirectoryView({
         </div>
       </div>
 
+      {/* Who to Follow Suggestions Rail */}
+      {!search.trim() && levelFilter === 'All' && (
+        <div className="mt-5">
+          <WhoToFollowCard
+            currentUserUid={currentUser?.uid ?? null}
+            preferredStack={preferredStack}
+            myFollowingList={myFollowingList}
+            myFollowersList={myFollowersList}
+            myOutgoingRequests={myOutgoingRequests}
+            busyUid={busyUid}
+            maxItems={4}
+            title="Who to follow on GitiHub"
+            onOpenMemberProfile={onOpenProfile}
+            onToggleFollow={handleFollow}
+            onCancelFollowRequest={handleCancelReq}
+          />
+        </div>
+      )}
+
       {/* Results */}
       <div className="mt-6">
         {loading ? (
@@ -213,7 +277,7 @@ export default function MemberDirectoryView({
               No listed members match your current filter.
             </p>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Because GitiHub uses controlled privacy by default, members appear here only after enabling Public Profile and Member Directory listing in Privacy Centre.
+              Because GitiHub uses controlled privacy by default, members appear here only after enabling their profile and directory listing in Privacy Centre.
             </p>
           </div>
         ) : viewMode === 'detailed' ? (
@@ -225,10 +289,22 @@ export default function MemberDirectoryView({
                 variant="detailed"
                 onOpenProfile={onOpenProfile}
                 onInspectRepo={onInspectRepo}
-                canFollow={Boolean(currentUser && currentUser.uid !== member.ownerUid)}
+                canFollow={Boolean(!currentUser || currentUser.uid !== member.ownerUid)}
                 isFollowing={followingUids.has(member.ownerUid)}
+                isRequested={outgoingRequestUids.has(member.ownerUid)}
+                followsYou={followerUids.has(member.ownerUid)}
+                accountPrivacy={member.accountPrivacy}
                 followBusy={busyUid === member.ownerUid}
-                onToggleFollow={() => void handleFollow(member)}
+                onToggleFollow={() =>
+                  void handleFollow({
+                    targetUid: member.ownerUid,
+                    targetUsername: member.slug,
+                    targetDisplayName: member.displayName,
+                    targetAvatarUrl: member.avatarUrl,
+                    targetAccountPrivacy: member.accountPrivacy,
+                  })
+                }
+                onCancelRequest={() => void handleCancelReq(member.ownerUid)}
               />
             ))}
           </div>
@@ -241,10 +317,22 @@ export default function MemberDirectoryView({
                 variant="featured"
                 onOpenProfile={onOpenProfile}
                 onInspectRepo={onInspectRepo}
-                canFollow={Boolean(currentUser && currentUser.uid !== member.ownerUid)}
+                canFollow={Boolean(!currentUser || currentUser.uid !== member.ownerUid)}
                 isFollowing={followingUids.has(member.ownerUid)}
+                isRequested={outgoingRequestUids.has(member.ownerUid)}
+                followsYou={followerUids.has(member.ownerUid)}
+                accountPrivacy={member.accountPrivacy}
                 followBusy={busyUid === member.ownerUid}
-                onToggleFollow={() => void handleFollow(member)}
+                onToggleFollow={() =>
+                  void handleFollow({
+                    targetUid: member.ownerUid,
+                    targetUsername: member.slug,
+                    targetDisplayName: member.displayName,
+                    targetAvatarUrl: member.avatarUrl,
+                    targetAccountPrivacy: member.accountPrivacy,
+                  })
+                }
+                onCancelRequest={() => void handleCancelReq(member.ownerUid)}
               />
             ))}
           </div>

@@ -275,12 +275,14 @@ export default function PrivacyCentreView({
           <div>
             <div className="text-sm font-semibold text-[#111318] dark:text-slate-100">
               {draft.publicProfile
-                ? `Public Profile Active (${profile.publicProfileSlug ? `/u/${profile.publicProfileSlug}` : 'Username needed'})`
-                : 'Profile is Private'}
+                ? `${draft.accountPrivacy === 'private' ? 'Private Account Active' : 'Public Profile Active'} (${profile.publicProfileSlug ? `/@${profile.publicProfileSlug}` : 'Username needed'})`
+                : 'Profile is Hidden'}
             </div>
             <div className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
               {draft.publicProfile
-                ? `${exposedCount} of 13 public visibility options enabled`
+                ? draft.accountPrivacy === 'private'
+                  ? 'Approved followers only · Follow requests required'
+                  : `${exposedCount} of 13 public visibility options enabled`
                 : 'Zero profile fields are published to public collections'}
             </div>
           </div>
@@ -306,14 +308,23 @@ export default function PrivacyCentreView({
             </h2>
             <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
               <ToggleRow
-                label="Entire Public Profile (/u/username)"
-                description="Master switch. Turning this off immediately deletes your public profile document and hides your showcase."
+                label="Profile Page (/@username)"
+                description="Master switch. Turning this off immediately removes your profile page from GitiHub."
                 checked={draft.publicProfile}
                 onChange={(v) => updateField('publicProfile', v)}
               />
               <ToggleRow
+                label="Private Account (Approve Follow Requests)"
+                description="When enabled, non-followers only see your name, @handle, bio, and avatar. They must send a follow request that you approve before viewing your showcase, collections, reviews, or activity."
+                checked={draft.accountPrivacy === 'private'}
+                disabled={!draft.publicProfile}
+                onChange={(isPriv) =>
+                  updateField('accountPrivacy', isPriv ? 'private' : 'public')
+                }
+              />
+              <ToggleRow
                 label="Member Directory Discovery (/members)"
-                description="Allow your public profile to appear in the GitiHub Member Directory search. Off by default."
+                description="Allow your profile to appear in the GitiHub Member Directory and user search."
                 checked={draft.directoryListed}
                 disabled={!draft.publicProfile}
                 onChange={(v) => updateField('directoryListed', v)}
@@ -450,7 +461,7 @@ export default function PrivacyCentreView({
                           {col.name}
                         </div>
                         <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                          {effective ? 'Public on /u/' + (profile.publicProfileSlug || 'handle') : 'Private (only you)'}
+                          {effective ? 'Visible on /@' + (profile.publicProfileSlug || 'handle') : 'Private (only you)'}
                         </div>
                       </div>
                       <button

@@ -1,10 +1,13 @@
 import type { User } from 'firebase/auth';
 import type {
+  AccountPrivacyMode,
   CollectionColor,
   ConnectedOrganization,
+  FollowRequestRecord,
   GitHubStarsSyncConfig,
   LibraryCollection,
   LibraryItem,
+  MemberFollowRecord,
   ReputationSummary,
   StarsSyncOutcome,
   UserCommunityActivityItem,
@@ -35,6 +38,22 @@ export interface DashboardWorkspaceProps {
   notifications: UserNotification[];
   followersCount: number;
   followingCount: number;
+  myFollowingList?: MemberFollowRecord[];
+  myFollowersList?: MemberFollowRecord[];
+  incomingFollowRequests?: FollowRequestRecord[];
+  outgoingFollowRequests?: FollowRequestRecord[];
+  followBusyUid?: string | null;
+  onToggleFollowMember?: (target: {
+    targetUid: string;
+    targetUsername: string;
+    targetDisplayName: string;
+    targetAvatarUrl?: string | null;
+    targetAccountPrivacy?: AccountPrivacyMode;
+  }) => Promise<void>;
+  onCancelFollowRequest?: (targetUid: string) => Promise<void>;
+  onApproveFollowRequest?: (request: FollowRequestRecord) => Promise<void>;
+  onDeclineFollowRequest?: (requesterUid: string) => Promise<void>;
+  onRemoveFollower?: (follower: MemberFollowRecord) => Promise<void>;
   onNavigate: (path: string) => void;
   onGoStorefront: () => void;
   onOpenLibraryWorkspace: () => void;
@@ -128,7 +147,7 @@ export const DASHBOARD_SECTIONS: DashboardSectionMeta[] = [
     shortLabel: 'Profile',
     path: '/dashboard/profile',
     title: 'Profile & Public Showcase',
-    description: 'Edit developer identity, preferred stack, and your public /u/ curator URL.',
+    description: 'Edit developer identity, preferred stack, and your public /@username URL.',
     group: 'workspace',
   },
   {

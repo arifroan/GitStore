@@ -25,6 +25,7 @@ export type AppRouteView =
   | { kind: 'app-slug'; slug: string }
   | { kind: 'members' }
   | { kind: 'public-profile'; username: string }
+  | { kind: 'github-user'; login: string }
   | { kind: 'about' }
   | { kind: 'contact' }
   | { kind: 'help' }
@@ -126,11 +127,21 @@ export const RESERVED_USERNAMES = new Set<string>([
   'verified',
 ]);
 
-export const USERNAME_REGEX = /^[a-z0-9](?:[a-z0-9-]{1,30}[a-z0-9])?$/;
+// Primary Instagram/X handle format: lowercase letters, numbers, underscores, and dots (3-30 chars)
+export const USERNAME_REGEX = /^[a-z0-9_][a-z0-9._]{1,28}[a-z0-9_]$/;
+// Backward-compatible matcher including legacy hyphenated handles (3-32 chars)
+export const LEGACY_USERNAME_REGEX = /^[a-z0-9_][a-z0-9._-]{1,30}[a-z0-9_]$/;
 const REPO_SEGMENT_REGEX = /^[A-Za-z0-9_.-]{1,100}$/;
 const SLUG_SEGMENT_REGEX = /^[A-Za-z0-9_.-]{1,120}$/;
+const GITHUB_LOGIN_ROUTE_REGEX = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
 
-export function validateUsername(raw: string): {
+export const USERNAME_RENAME_COOLDOWN_DAYS = 14;
+export const USERNAME_RENAME_COOLDOWN_MS = USERNAME_RENAME_COOLDOWN_DAYS * 24 * 60 * 60 * 1000;
+
+export function validateUsername(
+  raw: string,
+  options?: { allowLegacyHyphen?: boolean }
+): {
   valid: boolean;
   normalized: string;
   error: string | null;
@@ -139,25 +150,34 @@ export function validateUsername(raw: string): {
   if (!normalized) {
     return { valid: false, normalized: '', error: 'Username is required.' };
   }
-  if (normalized.length < 3 || normalized.length > 32) {
+  const maxLen = options?.allowLegacyHyphen ? 32 : 30;
+  if (normalized.length < 3 || normalized.length > maxLen) {
     return {
       valid: false,
       normalized,
-      error: 'Username must be between 3 and 32 characters.',
+      error: `Username must be between 3 and ${maxLen} characters.`,
     };
   }
-  if (!USERNAME_REGEX.test(normalized)) {
+  if (normalized.startsWith('.') || normalized.endsWith('.')) {
     return {
       valid: false,
       normalized,
-      error: 'Use lowercase letters, numbers, and single hyphens (cannot start or end with a hyphen).',
+      error: 'Username cannot start or end with a dot.',
     };
   }
-  if (normalized.includes('--')) {
+  if (normalized.includes('..')) {
     return {
       valid: false,
       normalized,
-      error: 'Username cannot contain consecutive hyphens.',
+      error: 'Username cannot contain consecutive dots.',
+    };
+  }
+  const matcher = options?.allowLegacyHyphen ? LEGACY_USERNAME_REGEX : USERNAME_REGEX;
+  if (!matcher.test(normalized)) {
+    return {
+      valid: false,
+      normalized,
+      error: 'Use lowercase letters, numbers, underscores (_), and dots (.).',
     };
   }
   if (RESERVED_USERNAMES.has(normalized)) {
@@ -168,6 +188,180 @@ export function validateUsername(raw: string): {
     };
   }
   return { valid: true, normalized, error: null };
+}
+
+export interface UsernameCooldownStatus {
+  locked: boolean;
+  daysRemaining: number;
+  hoursRemaining: number;
+  nextChangeDate: Date | null;
+  nextChangeLabel: string | null;
+}
+
+export function getUsernameCooldownStatus(
+  usernameChangedAt?: string | null,
+  nowMs = Date.now()
+): UsernameCooldownStatus {
+  if (!usernameChangedAt) {
+    return {
+      locked: false,
+      daysRemaining: 0,
+      hoursRemaining: 0,
+      nextChangeDate: null,
+      nextChangeLabel: null,
+    };
+  }
+  const changedMs = Date.parse(usernameChangedAt);
+  if (!Number.isFinite(changedMs)) {
+    return {
+      locked: false,
+      daysRemaining: 0,
+      hoursRemaining: 0,
+      nextChangeDate: null,
+      nextChangeLabel: null,
+    };
+  }
+  const unlockMs = changedMs + USERNAME_RENAME_COOLDOWN_MS;
+  const remainingMs = unlockMs - nowMs;
+  if (remainingMs <= 0) {
+    return {
+      locked: false,
+      daysRemaining: 0,
+      hoursRemaining: 0,
+      nextChangeDate: null,
+      nextChangeLabel: null,
+    };
+  }
+  const nextChangeDate = new Date(unlockMs);
+  const daysRemaining = Math.ceil(remainingMs / (24 * 60 * 60 * 1000));
+  const hoursRemaining = Math.ceil(remainingMs / (60 * 60 * 1000));
+  const nextChangeLabel = new Intl.DateTimeFormat('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: nextChangeDate.getFullYear() !== new Date(nowMs).getFullYear() ? 'numeric' : undefined,
+  }).format(nextChangeDate);
+  return {
+    locked: true,
+    daysRemaining,
+    hoursRemaining,
+    nextChangeDate,
+    nextChangeLabel,
+  };
+}
+
+/**
+ * Generates clean, Instagram/X-style handle candidates using dots & underscores
+ * derived from a desired handle, display name, or GitHub username.
+ */
+export function generateUsernameCandidates(params: {
+  desired?: string | null;
+  displayName?: string | null;
+  githubUsername?: string | null;
+  exclude?: string | null;
+}): string[] {
+  const cleanPart = (val: string) =>
+    val
+      .trim()
+      .toLowerCase()
+      .replace(/^@+/, '')
+      .replace(/[^a-z0-9._]+/g, '.')
+      .replace(/\.{2,}/g, '.')
+      .replace(/^\.+|\.+$/g, '');
+
+  const rawWords = (params.displayName ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]+/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 2);
+
+  const desiredBase = cleanPart(params.desired ?? '').replace(/[._]+$/, '');
+  const ghBase = cleanPart(params.githubUsername ?? '').replace(/-/g, '_');
+  const first = rawWords[0] || '';
+  const last = rawWords[1] || '';
+
+  const seed = desiredBase || ghBase || (first && last ? `${first}.${last}` : first) || 'dev';
+  const root = seed.replace(/[._]/g, '').slice(0, 18) || 'dev';
+
+  const pool: string[] = [];
+  if (desiredBase) {
+    pool.push(
+      `${desiredBase}.dev`,
+      `${desiredBase}_dev`,
+      `${desiredBase}.hq`,
+      `${desiredBase}_codes`,
+      `the.${desiredBase}`,
+      `${desiredBase}.io`,
+      `${desiredBase}_builds`,
+      `${desiredBase}01`,
+      `${desiredBase}_99`
+    );
+  }
+  if (first && last) {
+    pool.push(`${first}.${last}`, `${first}_${last}`, `${first}.${last}.dev`, `${first[0]}.${last}`);
+  }
+  if (ghBase) {
+    pool.push(ghBase, `${ghBase}.dev`, `${ghBase}_gh`);
+  }
+  pool.push(`${root}.dev`, `${root}_oss`, `its.${root}`, `${root}.lab`, `${root}_dev`);
+
+  const excludeNorm = (params.exclude ?? '').trim().toLowerCase().replace(/^@+/, '');
+  const seen = new Set<string>();
+  const validList: string[] = [];
+  for (const candidate of pool) {
+    const trimmed = candidate.slice(0, 30).replace(/\.+$/, '');
+    const check = validateUsername(trimmed);
+    if (!check.valid) continue;
+    if (check.normalized === excludeNorm || seen.has(check.normalized)) continue;
+    seen.add(check.normalized);
+    validList.push(check.normalized);
+    if (validList.length >= 10) break;
+  }
+  return validList;
+}
+
+/**
+ * Generates up to 16 lowercase search tokens/prefixes (Pillar 5 bounded list)
+ * so GitiHub members can be found quickly by handle, name, or partial prefix.
+ */
+export function buildMemberSearchPrefixes(
+  slug: string,
+  displayName: string,
+  githubUsername?: string | null
+): string[] {
+  const tokens = new Set<string>();
+  const addPrefixes = (raw: string, maxPrefixes = 5) => {
+    const clean = raw.trim().toLowerCase().replace(/^@+/, '');
+    if (!clean) return;
+    tokens.add(clean.slice(0, 32));
+    for (let len = 2; len <= Math.min(clean.length, maxPrefixes + 1); len += 1) {
+      tokens.add(clean.slice(0, len));
+    }
+  };
+
+  const cleanSlug = slug.trim().toLowerCase();
+  addPrefixes(cleanSlug, 6);
+  for (const part of cleanSlug.split(/[._-]+/)) {
+    if (part.length >= 2) addPrefixes(part, 3);
+  }
+
+  const nameParts = displayName
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9\s._-]+/g, ' ')
+    .split(/\s+/)
+    .filter((p) => p.length >= 2);
+  for (const part of nameParts.slice(0, 2)) {
+    addPrefixes(part, 4);
+  }
+
+  if (githubUsername) {
+    addPrefixes(githubUsername, 3);
+  }
+
+  return Array.from(tokens)
+    .filter((t) => t.length >= 1 && t.length <= 32)
+    .slice(0, 16);
 }
 
 /**
@@ -312,7 +506,7 @@ export function parseAppRoute(pathname: string, search = ''): AppRouteView {
   // Homepage (preserving backward compatibility with ?curator=<slug>)
   if (cleanPath === '/') {
     const curator = params.get('curator')?.trim().toLowerCase();
-    if (curator && USERNAME_REGEX.test(curator)) {
+    if (curator && validateUsername(curator, { allowLegacyHyphen: true }).valid) {
       return { kind: 'public-profile', username: curator };
     }
     return { kind: 'store' };
@@ -487,12 +681,44 @@ export function parseAppRoute(pathname: string, search = ''): AppRouteView {
     }
   }
 
-  // /u/:username
-  const publicMatch = cleanPath.match(/^\/u\/([a-zA-Z0-9-]+)$/);
+  // Canonical /@username route (Instagram / X style)
+  const atProfileMatch = cleanPath.match(/^\/@([^/]+)$/);
+  if (atProfileMatch) {
+    try {
+      const decoded = decodeURIComponent(atProfileMatch[1]);
+      const check = validateUsername(decoded, { allowLegacyHyphen: true });
+      if (check.valid) {
+        return { kind: 'public-profile', username: check.normalized };
+      }
+    } catch {
+      // fall through to 404
+    }
+  }
+
+  // Legacy /u/:username route (kept for full backward compatibility)
+  const publicMatch = cleanPath.match(/^\/u\/([^/]+)$/);
   if (publicMatch) {
-    const check = validateUsername(publicMatch[1]);
-    if (check.valid) {
-      return { kind: 'public-profile', username: check.normalized };
+    try {
+      const decoded = decodeURIComponent(publicMatch[1]);
+      const check = validateUsername(decoded, { allowLegacyHyphen: true });
+      if (check.valid) {
+        return { kind: 'public-profile', username: check.normalized };
+      }
+    } catch {
+      // fall through to 404
+    }
+  }
+
+  // External GitHub developer profile route: /github/:login (read-only, non-followable)
+  const githubUserMatch = cleanPath.match(/^\/github\/([^/]+)$/);
+  if (githubUserMatch) {
+    try {
+      const login = decodeURIComponent(githubUserMatch[1]).trim().replace(/^@+/, '');
+      if (GITHUB_LOGIN_ROUTE_REGEX.test(login)) {
+        return { kind: 'github-user', login };
+      }
+    } catch {
+      // fall through to 404
     }
   }
 
@@ -505,7 +731,12 @@ export function buildRepoPath(owner: string, repo: string): string {
 
 export function buildPublicProfilePath(username: string): string {
   const clean = username.trim().toLowerCase().replace(/^@+/, '');
-  return `/u/${encodeURIComponent(clean)}`;
+  return `/@${encodeURIComponent(clean)}`;
+}
+
+export function buildGitHubUserPath(login: string): string {
+  const clean = login.trim().replace(/^@+/, '');
+  return `/github/${encodeURIComponent(clean)}`;
 }
 
 export function buildPublicProfileAbsoluteUrl(username: string): string {
@@ -561,6 +792,8 @@ export function getRouteDocumentTitle(route: AppRouteView): string {
       return `Community Members Directory · ${suffix}`;
     case 'public-profile':
       return `@${route.username} · ${suffix}`;
+    case 'github-user':
+      return `${route.login} on GitHub · ${suffix}`;
     case 'about':
       return `About GitiHub · Open-Source Software Platform`;
     case 'contact':

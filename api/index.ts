@@ -377,6 +377,70 @@ apiRouter.get('/github/search', async (req: Request, res: Response) => {
   res.status(result.status).json(result.data);
 });
 
+const USER_SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
+
+apiRouter.get('/github/search/users', async (req: Request, res: Response) => {
+  const rawQ = typeof req.query.q === 'string' ? req.query.q.trim().replace(/^@+/, '') : '';
+  if (!rawQ || rawQ.length < 2 || rawQ.length > 80) {
+    res.status(400).json({ error: 'Provide a GitHub user search query between 2 and 80 characters.' });
+    return;
+  }
+
+  const perPageNum = Math.min(Math.max(Number.parseInt(String(req.query.per_page ?? '6'), 10) || 6, 1), 10);
+  const cacheKey = `gh-user-search::${rawQ.toLowerCase()}::p=${perPageNum}`;
+  const cached = getCached(cacheKey);
+  if (cached) {
+    res.status(cached.status).json(cached.data);
+    return;
+  }
+
+  const params = new URLSearchParams({
+    q: rawQ,
+    per_page: String(perPageNum),
+    page: '1',
+  });
+
+  const result = await fetchGitHubJson(`/search/users?${params.toString()}`);
+  if (result.status !== 200 || !result.data || typeof result.data !== 'object') {
+    const message =
+      result.status === 403
+        ? 'GitHub API rate limit reached while searching users. Try again shortly.'
+        : 'Unable to search GitHub users right now.';
+    res.status(result.status).json({ error: message });
+    return;
+  }
+
+  const rawData = result.data as { total_count?: unknown; items?: Array<Record<string, unknown>> };
+  const rawItems = Array.isArray(rawData.items) ? rawData.items : [];
+  const items = rawItems
+    .filter((item) => typeof item.login === 'string' && GITHUB_ORG_LOGIN_REGEX.test(item.login))
+    .slice(0, perPageNum)
+    .map((item) => {
+      const login = String(item.login).trim();
+      const rawType = String(item.type ?? 'User');
+      return {
+        login,
+        id: Number(item.id ?? 0),
+        avatarUrl:
+          typeof item.avatar_url === 'string' && item.avatar_url.startsWith('https://')
+            ? item.avatar_url.slice(0, 500)
+            : '',
+        htmlUrl:
+          typeof item.html_url === 'string' && item.html_url.startsWith('https://github.com/')
+            ? item.html_url
+            : `https://github.com/${encodeURIComponent(login)}`,
+        type: rawType === 'Organization' ? 'Organization' : 'User',
+      };
+    });
+
+  const payload = {
+    totalCount: Math.max(0, Number(rawData.total_count ?? items.length)),
+    items,
+  };
+  setCached(cacheKey, 200, payload, null, USER_SEARCH_CACHE_TTL_MS);
+  res.json(payload);
+});
+
 apiRouter.get('/github/rankings', async (req: Request, res: Response) => {
   const rawType = typeof req.query.type === 'string' ? req.query.type.toLowerCase() : 'starred';
   if (rawType !== 'starred' && rawType !== 'popular') {
@@ -986,6 +1050,129 @@ apiRouter.get('/github/user/:username/starred', async (req: Request, res: Respon
     totalReturned: limitedRepos.length,
     truncated,
     fetchedAt: new Date().toISOString(),
+  };
+
+  setCached(cacheKey, 200, payload, null, USER_STARS_CACHE_TTL_MS);
+  res.json(payload);
+});
+
+apiRouter.get('/github/user/:username/profile', async (req: Request, res: Response) => {
+  const rawUsername = String(req.params.username ?? '').trim().replace(/^@+/, '');
+  if (!rawUsername || !GITHUB_ORG_LOGIN_REGEX.test(rawUsername)) {
+    res.status(400).json({
+      error: 'Invalid GitHub username. Use letters, numbers, and hyphens only.',
+    });
+    return;
+  }
+
+  const cacheKey = `gh-user-profile::${rawUsername.toLowerCase()}`;
+  const cached = getCached(cacheKey);
+  if (cached) {
+    res.status(cached.status).json(cached.data);
+    return;
+  }
+
+  const encodedUser = encodeURIComponent(rawUsername);
+  const [userRes, reposRes] = await Promise.all([
+    fetchGitHubJson(`/users/${encodedUser}`),
+    fetchGitHubJson(`/users/${encodedUser}/repos?type=owner&sort=updated&direction=desc&per_page=18&page=1`),
+  ]);
+
+  if (userRes.status === 404) {
+    res.status(404).json({
+      error: `GitHub developer "@${rawUsername}" was not found.`,
+    });
+    return;
+  }
+
+  if (userRes.status !== 200 || !userRes.data || typeof userRes.data !== 'object') {
+    const message =
+      userRes.status === 403
+        ? 'GitHub API rate limit reached while loading this developer profile. Try again shortly.'
+        : 'Unable to load this GitHub profile right now.';
+    res.status(userRes.status).json({ error: message });
+    return;
+  }
+
+  const u = userRes.data as Record<string, unknown>;
+  const login = typeof u.login === 'string' && u.login.trim() ? u.login.trim() : rawUsername;
+  const rawBlog = typeof u.blog === 'string' ? u.blog.trim() : '';
+  let safeBlog: string | null = null;
+  if (rawBlog) {
+    const candidate = /^https?:\/\//i.test(rawBlog) ? rawBlog : `https://${rawBlog}`;
+    if (isSafeHttpsServerUrl(candidate)) {
+      safeBlog = candidate;
+    }
+  }
+
+  const rawRepos = reposRes.status === 200 && Array.isArray(reposRes.data) ? reposRes.data : [];
+  const repos = (rawRepos as RawGitHubOrgRepo[])
+    .filter((item) => item && typeof item === 'object' && typeof item.name === 'string' && item.name.trim())
+    .map((item) => {
+      const repoName = String(item.name ?? '').trim();
+      const repoOwner =
+        typeof item.owner?.login === 'string' && item.owner.login.trim()
+          ? item.owner.login.trim()
+          : login;
+      return {
+        fullName: `${repoOwner}/${repoName}`,
+        owner: repoOwner,
+        repo: repoName,
+        description:
+          typeof item.description === 'string' ? item.description.trim().slice(0, 300) : '',
+        language:
+          typeof item.language === 'string' && item.language.trim()
+            ? item.language.trim().slice(0, 60)
+            : 'Multi-language',
+        stars: Math.max(0, Number(item.stargazers_count ?? 0)),
+        forks: Math.max(0, Number(item.forks_count ?? 0)),
+        defaultBranch:
+          typeof item.default_branch === 'string' && item.default_branch.trim()
+            ? item.default_branch.trim().slice(0, 100)
+            : 'main',
+        updatedAt:
+          typeof item.pushed_at === 'string' && item.pushed_at
+            ? item.pushed_at
+            : typeof item.updated_at === 'string' && item.updated_at
+              ? item.updated_at
+              : new Date().toISOString(),
+        htmlUrl:
+          typeof item.html_url === 'string' && item.html_url.startsWith('https://github.com/')
+            ? item.html_url
+            : `https://github.com/${encodeURIComponent(repoOwner)}/${encodeURIComponent(repoName)}`,
+        fork: item.fork === true,
+        archived: item.archived === true,
+      };
+    })
+    .sort((a, b) => Number(a.fork) - Number(b.fork) || b.stars - a.stars)
+    .slice(0, 12);
+
+  const payload = {
+    login,
+    name: typeof u.name === 'string' && u.name.trim() ? u.name.trim().slice(0, 120) : login,
+    avatarUrl:
+      typeof u.avatar_url === 'string' && u.avatar_url.startsWith('https://')
+        ? u.avatar_url.slice(0, 500)
+        : '',
+    htmlUrl:
+      typeof u.html_url === 'string' && u.html_url.startsWith('https://github.com/')
+        ? u.html_url
+        : `https://github.com/${encodeURIComponent(login)}`,
+    type: u.type === 'Organization' ? 'Organization' : 'User',
+    bio: typeof u.bio === 'string' && u.bio.trim() ? u.bio.trim().slice(0, 300) : null,
+    company: typeof u.company === 'string' && u.company.trim() ? u.company.trim().slice(0, 100) : null,
+    location:
+      typeof u.location === 'string' && u.location.trim() ? u.location.trim().slice(0, 100) : null,
+    blog: safeBlog,
+    twitterUsername:
+      typeof u.twitter_username === 'string' && /^[A-Za-z0-9_]{1,32}$/.test(u.twitter_username.trim())
+        ? u.twitter_username.trim()
+        : null,
+    followers: Math.max(0, Number(u.followers ?? 0)),
+    following: Math.max(0, Number(u.following ?? 0)),
+    publicRepos: Math.max(0, Number(u.public_repos ?? 0)),
+    createdAt: typeof u.created_at === 'string' ? u.created_at : null,
+    repos,
   };
 
   setCached(cacheKey, 200, payload, null, USER_STARS_CACHE_TTL_MS);
@@ -4421,7 +4608,7 @@ const SERVER_RESERVED_USERNAMES = new Set([
   'settings', 'share', 'signin', 'signup', 'staff', 'status', 'store', 'support', 'system',
   'terms', 'trending', 'u', 'undefined', 'user', 'users', 'verified',
 ]);
-const SERVER_USERNAME_REGEX = /^[a-z0-9](?:[a-z0-9-]{1,30}[a-z0-9])?$/;
+const SERVER_USERNAME_REGEX = /^[a-z0-9_][a-z0-9._-]{1,30}[a-z0-9_]$/;
 const SERVER_DATA_IMG_REGEX = /^data:image\/(webp|jpeg|png);base64,([A-Za-z0-9+/=]+)$/;
 
 function isSafeHttpsServerUrl(value: unknown): boolean {
@@ -4457,10 +4644,14 @@ apiRouter.post('/profile/validate', (req: Request, res: Response) => {
 
   const rawUsername = typeof body.username === 'string' ? body.username.trim().toLowerCase().replace(/^@+/, '') : '';
   if (rawUsername) {
-    if (rawUsername.length < 3 || rawUsername.length > 32 || !SERVER_USERNAME_REGEX.test(rawUsername)) {
-      errors.username = 'Username must be 3-32 lowercase letters, numbers, or hyphens.';
-    } else if (rawUsername.includes('--')) {
-      errors.username = 'Username cannot contain consecutive hyphens.';
+    if (rawUsername.length < 3 || rawUsername.length > 32) {
+      errors.username = 'Username must be between 3 and 30 characters.';
+    } else if (rawUsername.startsWith('.') || rawUsername.endsWith('.')) {
+      errors.username = 'Username cannot start or end with a dot.';
+    } else if (rawUsername.includes('..')) {
+      errors.username = 'Username cannot contain consecutive dots.';
+    } else if (!SERVER_USERNAME_REGEX.test(rawUsername)) {
+      errors.username = 'Use lowercase letters, numbers, underscores (_), and dots (.).';
     } else if (SERVER_RESERVED_USERNAMES.has(rawUsername)) {
       errors.username = `"@${rawUsername}" is reserved. Please pick another username.`;
     }

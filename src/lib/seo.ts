@@ -201,6 +201,22 @@ export function buildRouteSeo(route: AppRouteView, canonicalUrl: string): SeoDes
           },
         },
       };
+    case 'github-user':
+      return {
+        title,
+        description: `Inspect GitHub developer @${route.login}'s public open-source repositories and profile details on GitiHub.`,
+        ogType: 'profile',
+        noIndex: true,
+        jsonLd: {
+          '@context': 'https://schema.org',
+          '@type': 'ProfilePage',
+          mainEntity: {
+            '@type': 'Person',
+            alternateName: `@${route.login}`,
+            url: `https://github.com/${route.login}`,
+          },
+        },
+      };
     case 'trending':
       return {
         title,

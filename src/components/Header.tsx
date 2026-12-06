@@ -44,6 +44,7 @@ export type HeaderActiveView =
   | 'detail'
   | 'members'
   | 'public-profile'
+  | 'github-user'
   | 'about'
   | 'contact'
   | 'help'
@@ -76,6 +77,7 @@ export type HeaderActiveView =
 interface HeaderProps {
   libraryCount: number;
   isSignedIn: boolean;
+  pendingAlertsCount?: number;
   activeView: HeaderActiveView;
   isInspectingRepo?: boolean;
   inspectedRepoLabel?: string | null;
@@ -133,6 +135,7 @@ const ACCOUNT_VIEWS: HeaderActiveView[] = [
 export default function Header({
   libraryCount,
   isSignedIn,
+  pendingAlertsCount = 0,
   activeView,
   isInspectingRepo = false,
   inspectedRepoLabel = null,
@@ -431,6 +434,14 @@ export default function Header({
                   <>
                     <UserIcon className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Dashboard</span>
+                    {pendingAlertsCount > 0 && (
+                      <span
+                        title={`${pendingAlertsCount} pending notification or follow request`}
+                        className="ml-0.5 px-1.5 py-0.2 rounded-full bg-[#1D4ED8] dark:bg-[#3B82F6] text-white text-[10px] font-mono font-semibold tabular-nums leading-4"
+                      >
+                        {pendingAlertsCount > 9 ? '9+' : pendingAlertsCount}
+                      </span>
+                    )}
                   </>
                 ) : (
                   <>

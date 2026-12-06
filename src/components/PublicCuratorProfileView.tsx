@@ -14,26 +14,30 @@ import {
   FolderOpen,
   Globe,
   Link2,
-  Loader2,
+  Lock,
   MapPin,
   MessageSquare,
   ShieldAlert,
   Star,
   ThumbsUp,
-  UserCheck,
-  UserPlus,
   UserX,
   Users,
   X,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type {
+  AccountPrivacyMode,
+  FollowRequestRecord,
+  MemberFollowRecord,
   ModerationReportInput,
   PublicCuratorProfileData,
   PublicCuratorShowcaseRepo,
   StoreApp,
 } from '../types/store';
-import { fetchPublicCuratorProfile } from '../lib/firebase';
+import {
+  fetchProfileFollowList,
+  fetchPublicCuratorProfile,
+} from '../lib/firebase';
 import { buildPublicProfileAbsoluteUrl } from '../lib/profileRoutes';
 import { formatCompactNumber, formatRelativeDate } from '../lib/githubApi';
 import {
@@ -41,6 +45,9 @@ import {
   getLevelAccentClass,
   MemberAvatar,
 } from './ProfileCard';
+import { FollowActionButton } from './FollowActionButton';
+import { FollowListModal } from './FollowListModal';
+import { WhoToFollowCard } from './WhoToFollowCard';
 
 type PublicSectionId = 'overview' | 'collections' | 'reviews' | 'activity' | 'achievements';
 
@@ -51,12 +58,27 @@ interface PublicCuratorProfileViewProps {
   isFollowing?: boolean;
   isBlocked?: boolean;
   followingUids?: Set<string>;
+  followerUids?: Set<string>;
+  outgoingRequestUids?: Set<string>;
+  myFollowingList?: MemberFollowRecord[];
+  myFollowersList?: MemberFollowRecord[];
+  myOutgoingRequests?: FollowRequestRecord[];
+  preferredStack?: string[];
   blockedUids?: Set<string>;
   onBackToStore: () => void;
   onOpenMembers?: () => void;
+  onOpenProfile?: (username: string) => void;
   onInspectRepo: (owner: string, repo: string) => void;
   onToggleSave: (app: StoreApp) => void;
-  onToggleFollow?: (profile: PublicCuratorProfileData) => Promise<void>;
+  onToggleFollow?: (target: {
+    targetUid: string;
+    targetUsername: string;
+    targetDisplayName: string;
+    targetAvatarUrl?: string | null;
+    targetAccountPrivacy?: AccountPrivacyMode;
+  }) => Promise<void>;
+  onCancelFollowRequest?: (targetUid: string) => Promise<void>;
+  onRemoveFollower?: (follower: MemberFollowRecord) => Promise<void>;
   onBlockMember?: (profile: PublicCuratorProfileData) => Promise<void>;
   onReportMember?: (input: ModerationReportInput) => Promise<void>;
   onEditOwnProfile?: () => void;
@@ -103,6 +125,8 @@ function toStoreApp(repo: PublicCuratorShowcaseRepo): StoreApp {
   };
 }
 
+const EMPTY_UID_SET = new Set<string>();
+
 export default function PublicCuratorProfileView({
   slug,
   currentUser = null,
@@ -110,12 +134,21 @@ export default function PublicCuratorProfileView({
   isFollowing = false,
   isBlocked = false,
   followingUids,
+  followerUids = EMPTY_UID_SET,
+  outgoingRequestUids = EMPTY_UID_SET,
+  myFollowingList = [],
+  myFollowersList = [],
+  myOutgoingRequests = [],
+  preferredStack = [],
   blockedUids,
   onBackToStore,
   onOpenMembers,
+  onOpenProfile,
   onInspectRepo,
   onToggleSave,
   onToggleFollow,
+  onCancelFollowRequest,
+  onRemoveFollower,
   onBlockMember,
   onReportMember,
   onEditOwnProfile,
@@ -125,7 +158,13 @@ export default function PublicCuratorProfileView({
   const [error, setError] = useState<string | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [activeSection, setActiveSection] = useState<PublicSectionId>('overview');
-  const [followBusy, setFollowBusy] = useState(false);
+  const [followBusyUid, setFollowBusyUid] = useState<string | null>(null);
+
+  // Follow List Modal state
+  const [followModalTab, setFollowModalTab] = useState<'followers' | 'following' | null>(null);
+
+  // Mutual connections ("Followed by @maya and 2 others")
+  const [mutualFollowers, setMutualFollowers] = useState<MemberFollowRecord[]>([]);
 
   // Report modal state
   const [reportOpen, setReportOpen] = useState(false);
@@ -134,11 +173,17 @@ export default function PublicCuratorProfileView({
   const [reportSubmitting, setReportSubmitting] = useState(false);
   const [reportFeedback, setReportFeedback] = useState<string | null>(null);
 
+  const viewerUid = currentUser?.uid ?? null;
+  const profileOwnerUid = profile?.ownerUid ?? null;
+  const viewerFollowsLoadedProfile = Boolean(
+    profileOwnerUid && (followingUids ? followingUids.has(profileOwnerUid) : isFollowing)
+  );
+
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setError(null);
-    fetchPublicCuratorProfile(slug)
+    fetchPublicCuratorProfile(slug, viewerUid)
       .then((data) => {
         if (cancelled) return;
         setProfile(data);
@@ -152,21 +197,56 @@ export default function PublicCuratorProfileView({
     return () => {
       cancelled = true;
     };
-  }, [slug]);
+  }, [slug, viewerUid, viewerFollowsLoadedProfile]);
 
   const isOwnProfile = Boolean(currentUser && profile && currentUser.uid === profile.ownerUid);
   const effectiveFollowing = Boolean(
     profile && (followingUids ? followingUids.has(profile.ownerUid) : isFollowing)
   );
+  const effectiveRequested = Boolean(profile && outgoingRequestUids.has(profile.ownerUid));
+  const followsYou = Boolean(profile && !isOwnProfile && followerUids.has(profile.ownerUid));
   const effectiveBlocked = Boolean(
     profile && (blockedUids ? blockedUids.has(profile.ownerUid) : isBlocked)
   );
+
+  // Compute mutual connections for non-private profiles when signed in
+  useEffect(() => {
+    if (
+      !profile ||
+      isOwnProfile ||
+      !viewerUid ||
+      myFollowingList.length === 0 ||
+      profile.accountPrivacy === 'private'
+    ) {
+      setMutualFollowers([]);
+      return;
+    }
+
+    let cancelled = false;
+    const myFollowingSet = new Set(myFollowingList.map((f) => f.targetUid));
+    fetchProfileFollowList(profile.ownerUid, 'followers', {
+      isOwner: false,
+      targetAccountPrivacy: profile.accountPrivacy ?? 'public',
+    })
+      .then((list) => {
+        if (cancelled) return;
+        const mutuals = list.filter((f) => myFollowingSet.has(f.followerUid));
+        setMutualFollowers(mutuals);
+      })
+      .catch(() => {
+        if (!cancelled) setMutualFollowers([]);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [profile, isOwnProfile, viewerUid, myFollowingList]);
 
   // Dynamically determine which of the 5 sections have public content
   const availableSections = useMemo<
     Array<{ id: PublicSectionId; label: string; count?: number }>
   >(() => {
-    if (!profile) return [];
+    if (!profile || profile.privateContentLocked) return [];
     const list: Array<{ id: PublicSectionId; label: string; count?: number }> = [];
 
     const hasOverview = Boolean(
@@ -230,15 +310,53 @@ export default function PublicCuratorProfileView({
     }
   };
 
-  const handleFollowClick = async () => {
-    if (!profile || !onToggleFollow) return;
-    setFollowBusy(true);
+  const handleToggleFollowTarget = async (target: {
+    targetUid: string;
+    targetUsername: string;
+    targetDisplayName: string;
+    targetAvatarUrl?: string | null;
+    targetAccountPrivacy?: AccountPrivacyMode;
+  }) => {
+    if (!onToggleFollow) return;
+    setFollowBusyUid(target.targetUid);
+    const wasFollowingTarget = followingUids ? followingUids.has(target.targetUid) : false;
     try {
-      await onToggleFollow(profile);
+      await onToggleFollow(target);
+      // Optimistically adjust live follower counter on the currently viewed public profile
+      if (profile && target.targetUid === profile.ownerUid && profile.accountPrivacy !== 'private') {
+        setProfile((prev) =>
+          prev
+            ? {
+                ...prev,
+                followersCount: Math.max(
+                  0,
+                  (prev.followersCount ?? 0) + (wasFollowingTarget ? -1 : 1)
+                ),
+              }
+            : prev
+        );
+      }
     } finally {
-      setFollowBusy(false);
+      setFollowBusyUid(null);
     }
   };
+
+  const handleCancelRequestTarget = async (targetUid: string) => {
+    if (!onCancelFollowRequest) return;
+    setFollowBusyUid(targetUid);
+    try {
+      await onCancelFollowRequest(targetUid);
+    } finally {
+      setFollowBusyUid(null);
+    }
+  };
+
+  const liveFollowersCount = isOwnProfile
+    ? myFollowersList.length
+    : (profile?.followersCount ?? 0);
+  const liveFollowingCount = isOwnProfile
+    ? myFollowingList.length
+    : (profile?.followingCount ?? 0);
 
   const handleSubmitReport = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -385,7 +503,7 @@ export default function PublicCuratorProfileView({
           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-slate-300 cursor-pointer"
         >
           {copiedUrl ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-          <span>{copiedUrl ? 'Copied /u/' + profile.slug : 'Copy Profile URL'}</span>
+          <span>{copiedUrl ? 'Copied /@' + profile.slug : 'Copy Profile URL'}</span>
         </button>
       </div>
 
@@ -412,6 +530,14 @@ export default function PublicCuratorProfileView({
                       <BadgeCheck className="w-4 h-4 shrink-0" />
                     </span>
                   )}
+                  {profile.accountPrivacy === 'private' && (
+                    <span
+                      title="Private GitiHub account"
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400"
+                    >
+                      <Lock className="w-3.5 h-3.5 shrink-0" />
+                    </span>
+                  )}
                   <span
                     className={`text-[11px] font-mono px-2 py-0.5 rounded border leading-none ${getLevelAccentClass(
                       profile.membershipLevel
@@ -422,6 +548,11 @@ export default function PublicCuratorProfileView({
                 </div>
                 <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-mono text-slate-500 dark:text-slate-400">
                   <span>@{profile.slug}</span>
+                  {followsYou && (
+                    <span className="font-sans text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 leading-none">
+                      Follows you
+                    </span>
+                  )}
                   {memberSinceLabel && (
                     <>
                       <span aria-hidden="true">·</span>
@@ -456,25 +587,24 @@ export default function PublicCuratorProfileView({
               ) : (
                 <>
                   {onToggleFollow && (
-                    <button
-                      type="button"
-                      disabled={followBusy}
-                      onClick={() => void handleFollowClick()}
-                      className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-medium transition-colors cursor-pointer disabled:opacity-60 ${
-                        effectiveFollowing
-                          ? 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-slate-700 dark:text-slate-200'
-                          : 'border-[#111318] dark:border-slate-100 bg-[#111318] dark:bg-slate-100 text-white dark:text-[#0B0E14] hover:bg-[#1D4ED8] hover:border-[#1D4ED8]'
-                      }`}
-                    >
-                      {followBusy ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : effectiveFollowing ? (
-                        <UserCheck className="w-3.5 h-3.5" />
-                      ) : (
-                        <UserPlus className="w-3.5 h-3.5" />
-                      )}
-                      <span>{effectiveFollowing ? 'Following' : 'Follow'}</span>
-                    </button>
+                    <FollowActionButton
+                      size="md"
+                      isFollowing={effectiveFollowing}
+                      isRequested={effectiveRequested}
+                      followsYou={followsYou}
+                      targetAccountPrivacy={profile.accountPrivacy}
+                      busy={followBusyUid === profile.ownerUid}
+                      onFollowToggle={() =>
+                        void handleToggleFollowTarget({
+                          targetUid: profile.ownerUid,
+                          targetUsername: profile.slug,
+                          targetDisplayName: profile.displayName,
+                          targetAvatarUrl: profile.avatarUrl,
+                          targetAccountPrivacy: profile.accountPrivacy,
+                        })
+                      }
+                      onCancelRequest={() => void handleCancelRequestTarget(profile.ownerUid)}
+                    />
                   )}
 
                   {currentUser && onBlockMember && !effectiveBlocked && (
@@ -564,40 +694,110 @@ export default function PublicCuratorProfileView({
             </div>
           )}
 
-          {/* Statistics Bar (only shown if permitted by privacy) */}
-          {(profile.showStatistics !== false || profile.showFollowLists) && (
-            <div className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-              {typeof profile.savedReposCount === 'number' && (
-                <span>
-                  <strong className="text-[#111318] dark:text-slate-100">{profile.savedReposCount}</strong> saved apps
-                </span>
-              )}
-              {typeof profile.collectionsCount === 'number' && (
-                <span>
-                  <strong className="text-[#111318] dark:text-slate-100">{profile.collectionsCount}</strong> public collections
-                </span>
-              )}
-              {typeof profile.reviewsCount === 'number' && (
-                <span>
-                  <strong className="text-[#111318] dark:text-slate-100">{profile.reviewsCount}</strong> reviews
-                </span>
-              )}
-              {typeof profile.upvotesCount === 'number' && (
-                <span>
-                  <strong className="text-[#111318] dark:text-slate-100">{profile.upvotesCount}</strong> upvotes
-                </span>
-              )}
-              {profile.showFollowLists && typeof profile.followersCount === 'number' && (
-                <span>
-                  <strong className="text-[#111318] dark:text-slate-100">{profile.followersCount}</strong> followers
-                </span>
-              )}
-              {profile.showFollowLists && typeof profile.followingCount === 'number' && (
-                <span>
-                  <strong className="text-[#111318] dark:text-slate-100">{profile.followingCount}</strong> following
-                </span>
-              )}
-            </div>
+          {/* Live Clickable Social Counts + Portfolio Statistics Bar */}
+          <div className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+            <button
+              type="button"
+              onClick={() => setFollowModalTab('followers')}
+              className="hover:text-[#111318] dark:hover:text-white transition-colors cursor-pointer"
+            >
+              <strong className="text-[#111318] dark:text-slate-100">
+                {liveFollowersCount.toLocaleString()}
+              </strong>{' '}
+              {liveFollowersCount === 1 ? 'follower' : 'followers'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setFollowModalTab('following')}
+              className="hover:text-[#111318] dark:hover:text-white transition-colors cursor-pointer"
+            >
+              <strong className="text-[#111318] dark:text-slate-100">
+                {liveFollowingCount.toLocaleString()}
+              </strong>{' '}
+              following
+            </button>
+
+            {profile.showStatistics !== false && !profile.privateContentLocked && (
+              <>
+                {typeof profile.savedReposCount === 'number' && (
+                  <span>
+                    <strong className="text-[#111318] dark:text-slate-100">{profile.savedReposCount}</strong> saved apps
+                  </span>
+                )}
+                {typeof profile.collectionsCount === 'number' && (
+                  <span>
+                    <strong className="text-[#111318] dark:text-slate-100">{profile.collectionsCount}</strong> public collections
+                  </span>
+                )}
+                {typeof profile.reviewsCount === 'number' && (
+                  <span>
+                    <strong className="text-[#111318] dark:text-slate-100">{profile.reviewsCount}</strong> reviews
+                  </span>
+                )}
+                {typeof profile.upvotesCount === 'number' && (
+                  <span>
+                    <strong className="text-[#111318] dark:text-slate-100">{profile.upvotesCount}</strong> upvotes
+                  </span>
+                )}
+              </>
+            )}
+          </div>
+
+          {/* Mutual Connections ("Followed by @maya and 2 others") */}
+          {mutualFollowers.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setFollowModalTab('followers')}
+              className="mt-3 inline-flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 transition-colors cursor-pointer"
+            >
+              <span className="flex -space-x-1.5">
+                {mutualFollowers.slice(0, 3).map((mf) =>
+                  mf.followerAvatarUrl ? (
+                    <img
+                      key={mf.id}
+                      src={mf.followerAvatarUrl}
+                      alt=""
+                      className="w-5 h-5 rounded-full object-cover ring-2 ring-white dark:ring-[#121620]"
+                    />
+                  ) : (
+                    <span
+                      key={mf.id}
+                      className="w-5 h-5 rounded-full bg-slate-200 dark:bg-slate-700 ring-2 ring-white dark:ring-[#121620] text-[9px] font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center"
+                    >
+                      {(mf.followerDisplayName || mf.followerUsername || 'U')
+                        .slice(0, 1)
+                        .toUpperCase()}
+                    </span>
+                  )
+                )}
+              </span>
+              <span>
+                Followed by{' '}
+                <strong className="font-semibold text-slate-700 dark:text-slate-200">
+                  {mutualFollowers[0].followerUsername
+                    ? `@${mutualFollowers[0].followerUsername}`
+                    : mutualFollowers[0].followerDisplayName}
+                </strong>
+                {mutualFollowers.length === 2 && (
+                  <>
+                    {' '}and{' '}
+                    <strong className="font-semibold text-slate-700 dark:text-slate-200">
+                      {mutualFollowers[1].followerUsername
+                        ? `@${mutualFollowers[1].followerUsername}`
+                        : mutualFollowers[1].followerDisplayName}
+                    </strong>
+                  </>
+                )}
+                {mutualFollowers.length > 2 && (
+                  <>
+                    {' '}and{' '}
+                    <strong className="font-semibold text-slate-700 dark:text-slate-200">
+                      {mutualFollowers.length - 1} others you follow
+                    </strong>
+                  </>
+                )}
+              </span>
+            </button>
           )}
         </div>
 
@@ -636,7 +836,41 @@ export default function PublicCuratorProfileView({
 
       {/* Section Content */}
       <div className="mt-6">
-        {availableSections.length === 0 ? (
+        {profile.privateContentLocked ? (
+          <div className="bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 p-10 text-center">
+            <div className="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-slate-800/80 mx-auto mb-4 flex items-center justify-center text-slate-500 dark:text-slate-400">
+              <Lock className="w-5 h-5" />
+            </div>
+            <h2 className="font-display text-base font-bold text-[#111318] dark:text-slate-100">
+              This account is private
+            </h2>
+            <p className="mt-1.5 text-xs sm:text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto leading-relaxed">
+              Follow <span className="font-mono text-slate-700 dark:text-slate-300">@{profile.slug}</span> to see their curated open-source showcase, collections, reviews, and activity once your request is approved.
+            </p>
+            {onToggleFollow && !isOwnProfile && (
+              <div className="mt-5 flex justify-center">
+                <FollowActionButton
+                  size="md"
+                  isFollowing={effectiveFollowing}
+                  isRequested={effectiveRequested}
+                  followsYou={followsYou}
+                  targetAccountPrivacy={profile.accountPrivacy}
+                  busy={followBusyUid === profile.ownerUid}
+                  onFollowToggle={() =>
+                    void handleToggleFollowTarget({
+                      targetUid: profile.ownerUid,
+                      targetUsername: profile.slug,
+                      targetDisplayName: profile.displayName,
+                      targetAvatarUrl: profile.avatarUrl,
+                      targetAccountPrivacy: profile.accountPrivacy,
+                    })
+                  }
+                  onCancelRequest={() => void handleCancelRequestTarget(profile.ownerUid)}
+                />
+              </div>
+            )}
+          </div>
+        ) : availableSections.length === 0 ? (
           <div className="bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 p-8 text-center text-sm text-slate-500 dark:text-slate-400">
             This member keeps their software portfolio and activity private.
           </div>
@@ -920,6 +1154,54 @@ export default function PublicCuratorProfileView({
           </div>
         )}
       </div>
+
+      {/* Who to follow suggestions */}
+      {!isOwnProfile && onToggleFollow && onOpenProfile && (
+        <div className="mt-8">
+          <WhoToFollowCard
+            currentUserUid={viewerUid}
+            preferredStack={preferredStack}
+            myFollowingList={myFollowingList}
+            myFollowersList={myFollowersList}
+            myOutgoingRequests={myOutgoingRequests}
+            busyUid={followBusyUid}
+            excludeUids={[profile.ownerUid]}
+            maxItems={4}
+            title="More GitiHub curators to follow"
+            onOpenMemberProfile={onOpenProfile}
+            onOpenDirectory={onOpenMembers}
+            onToggleFollow={handleToggleFollowTarget}
+            onCancelFollowRequest={handleCancelRequestTarget}
+          />
+        </div>
+      )}
+
+      {/* Live Followers / Following Modal */}
+      {followModalTab && (
+        <FollowListModal
+          isOpen={Boolean(followModalTab)}
+          initialTab={followModalTab}
+          targetUid={profile.ownerUid}
+          targetUsername={profile.slug}
+          targetDisplayName={profile.displayName}
+          targetAccountPrivacy={profile.accountPrivacy}
+          followersCount={liveFollowersCount}
+          followingCount={liveFollowingCount}
+          currentUserUid={viewerUid}
+          myFollowingList={myFollowingList}
+          myFollowersList={myFollowersList}
+          myOutgoingRequests={myOutgoingRequests}
+          busyUid={followBusyUid}
+          onClose={() => setFollowModalTab(null)}
+          onOpenMemberProfile={(username) => {
+            setFollowModalTab(null);
+            onOpenProfile?.(username);
+          }}
+          onToggleFollow={handleToggleFollowTarget}
+          onCancelFollowRequest={handleCancelRequestTarget}
+          onRemoveFollower={isOwnProfile ? onRemoveFollower : undefined}
+        />
+      )}
 
       {/* Report Member Modal */}
       {reportOpen && (

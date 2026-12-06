@@ -15,9 +15,16 @@ import {
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type { UserDeveloperProfile } from '../../types/store';
-import { checkPublicProfileSlugAvailable } from '../../lib/firebase';
-import { isValidCuratorSlug, sanitizeCuratorSlugInput } from '../../lib/libraryShare';
-import { buildPublicProfileAbsoluteUrl } from '../../lib/profileRoutes';
+import {
+  checkPublicProfileSlugAvailable,
+  findAvailableUsernameSuggestions,
+} from '../../lib/firebase';
+import { sanitizeCuratorSlugInput } from '../../lib/libraryShare';
+import {
+  buildPublicProfileAbsoluteUrl,
+  getUsernameCooldownStatus,
+  validateUsername,
+} from '../../lib/profileRoutes';
 import { toSafeExternalUrl } from '../../lib/githubApi';
 
 const SUGGESTED_STACK = [
@@ -97,12 +104,27 @@ export default function ProfileManagement({
   const [slugCheckState, setSlugCheckState] = useState<
     'idle' | 'checking' | 'available' | 'owned' | 'taken' | 'invalid'
   >('idle');
+  const [slugValidationReason, setSlugValidationReason] = useState<string | null>(null);
+  const [handleSuggestions, setHandleSuggestions] = useState<string[]>([]);
   const [publishingPublic, setPublishingPublic] = useState(false);
   const [unpublishingPublic, setUnpublishingPublic] = useState(false);
   const [confirmUnpublish, setConfirmUnpublish] = useState(false);
   const [publicError, setPublicError] = useState<string | null>(null);
   const [publicNotice, setPublicNotice] = useState<string | null>(null);
   const [copiedProfileUrl, setCopiedProfileUrl] = useState(false);
+
+  const cooldown = useMemo(
+    () => getUsernameCooldownStatus(userProfile.usernameChangedAt),
+    [userProfile.usernameChangedAt]
+  );
+  const isAttemptingRename = Boolean(
+    userProfile.publicProfileSlug &&
+      slugInput &&
+      slugInput !== userProfile.publicProfileSlug
+  );
+  const renameLocked = Boolean(
+    userProfile.publicProfileSlug && cooldown.locked && isAttemptingRename
+  );
 
   useEffect(() => {
     if (userProfile.publicProfileSlug) {
@@ -178,11 +200,17 @@ export default function ProfileManagement({
     setSlugInput(cleaned);
     setPublicError(null);
     setPublicNotice(null);
+    setHandleSuggestions([]);
 
-    if (!isValidCuratorSlug(cleaned)) {
+    const validation = validateUsername(cleaned, {
+      allowLegacyHyphen: cleaned === userProfile.publicProfileSlug,
+    });
+    if (!validation.valid) {
       setSlugCheckState('invalid');
+      setSlugValidationReason(validation.error ?? null);
       return;
     }
+    setSlugValidationReason(null);
 
     setSlugCheckState('checking');
     try {
@@ -193,6 +221,17 @@ export default function ProfileManagement({
         setSlugCheckState('available');
       } else {
         setSlugCheckState('taken');
+        const alts = await findAvailableUsernameSuggestions(
+          {
+            desired: cleaned,
+            displayName: userProfile.displayName,
+            githubUsername: userProfile.githubUsername,
+            exclude: cleaned,
+          },
+          user.uid,
+          4
+        );
+        setHandleSuggestions(alts);
       }
     } catch (err) {
       setSlugCheckState('idle');
@@ -206,9 +245,27 @@ export default function ProfileManagement({
     setPublicError(null);
     setPublicNotice(null);
 
-    if (!isValidCuratorSlug(cleaned)) {
+    const validation = validateUsername(cleaned, {
+      allowLegacyHyphen: cleaned === userProfile.publicProfileSlug,
+    });
+    if (!validation.valid) {
       setSlugCheckState('invalid');
-      setPublicError('Choose a handle with 3–32 lowercase letters, numbers, or hyphens.');
+      setSlugValidationReason(validation.error ?? null);
+      setPublicError(
+        validation.error ||
+          'Use 3–30 lowercase letters, numbers, underscores, or dots.'
+      );
+      return;
+    }
+
+    if (
+      userProfile.publicProfileSlug &&
+      cleaned !== userProfile.publicProfileSlug &&
+      cooldown.locked
+    ) {
+      setPublicError(
+        `You can change your @username again in ${cooldown.daysRemaining} ${cooldown.daysRemaining === 1 ? 'day' : 'days'} (14-day cooldown).`
+      );
       return;
     }
 
@@ -217,7 +274,8 @@ export default function ProfileManagement({
       const publishedSlug = await onPublishPublicProfile(cleaned);
       setSlugInput(publishedSlug);
       setSlugCheckState('owned');
-      setPublicNotice(`Public showcase published at /u/${publishedSlug}`);
+      setHandleSuggestions([]);
+      setPublicNotice(`Public showcase published at /@${publishedSlug}`);
     } catch (err) {
       setPublicError(err instanceof Error ? err.message : 'Unable to publish public showcase.');
     } finally {
@@ -521,7 +579,7 @@ export default function ProfileManagement({
                   Public Curator Showcase
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Claim a permanent <span className="font-mono">/u/username</span> page for your public collections and reviews.
+                  Claim a unique <span className="font-mono">/@username</span> handle for your public collections and reviews.
                 </p>
               </div>
               {userProfile.publicProfileEnabled ? (
@@ -594,23 +652,24 @@ export default function ProfileManagement({
                 htmlFor="dash-public-slug"
                 className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
               >
-                Public Curator Handle
+                Unique GitiHub Handle
               </label>
               <div className="flex items-center gap-2">
                 <div className="flex-1 min-w-0 flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D111A] overflow-hidden focus-within:ring-2 focus-within:ring-blue-600/30 focus-within:border-blue-600">
                   <span className="pl-3 pr-1 text-xs font-mono text-slate-400 select-none">
-                    /u/
+                    /@
                   </span>
                   <input
                     id="dash-public-slug"
                     type="text"
-                    maxLength={32}
+                    maxLength={30}
                     value={slugInput}
                     onChange={(e) => {
                       setSlugInput(sanitizeCuratorSlugInput(e.target.value));
                       setSlugCheckState('idle');
+                      setSlugValidationReason(null);
                     }}
-                    placeholder="your-handle"
+                    placeholder="your.handle"
                     className="w-full bg-transparent py-2 pr-3 text-sm font-mono text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none"
                   />
                 </div>
@@ -628,6 +687,16 @@ export default function ProfileManagement({
                 </button>
               </div>
 
+              {userProfile.publicProfileSlug && cooldown.locked && (
+                <p className="mt-1.5 text-[11px] text-amber-700 dark:text-amber-400">
+                  Handle rename cooldown active — you can rename again in{' '}
+                  <span className="font-mono font-semibold tabular-nums">
+                    {cooldown.daysRemaining} {cooldown.daysRemaining === 1 ? 'day' : 'days'}
+                  </span>
+                  .
+                </p>
+              )}
+
               {slugCheckState === 'available' && (
                 <p className="mt-1.5 text-xs text-emerald-700 dark:text-emerald-400">
                   Handle @{slugInput} is available.
@@ -635,17 +704,39 @@ export default function ProfileManagement({
               )}
               {slugCheckState === 'owned' && (
                 <p className="mt-1.5 text-xs text-blue-700 dark:text-blue-400">
-                  Handle @{slugInput} is already linked to your account.
+                  Handle @{slugInput} is linked to your account.
                 </p>
               )}
               {slugCheckState === 'taken' && (
-                <p className="mt-1.5 text-xs text-rose-600 dark:text-rose-400">
-                  Handle @{slugInput} is already taken. Try another name.
-                </p>
+                <div className="mt-1.5 space-y-1.5">
+                  <p className="text-xs text-rose-600 dark:text-rose-400">
+                    Handle @{slugInput} is already taken.
+                  </p>
+                  {handleSuggestions.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] text-slate-500">Available:</span>
+                      {handleSuggestions.map((alt) => (
+                        <button
+                          key={alt}
+                          type="button"
+                          onClick={() => {
+                            setSlugInput(alt);
+                            setSlugCheckState('available');
+                            setHandleSuggestions([]);
+                          }}
+                          className="text-[11px] font-mono font-medium px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-blue-700 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-500/10 cursor-pointer transition-colors"
+                        >
+                          @{alt}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
               )}
               {slugCheckState === 'invalid' && (
                 <p className="mt-1.5 text-xs text-rose-600 dark:text-rose-400">
-                  Use 3–32 lowercase letters, numbers, and single hyphens.
+                  {slugValidationReason ||
+                    'Use 3–30 lowercase letters, numbers, underscores, or dots.'}
                 </p>
               )}
             </div>
@@ -665,7 +756,7 @@ export default function ProfileManagement({
           <div className="pt-3 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
             <button
               type="button"
-              disabled={!canCloudWrite || publishingPublic || !slugInput}
+              disabled={!canCloudWrite || publishingPublic || !slugInput || renameLocked}
               onClick={() => void handlePublishPublic()}
               className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] rounded-lg bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white text-xs font-semibold disabled:opacity-45 transition-colors cursor-pointer"
             >

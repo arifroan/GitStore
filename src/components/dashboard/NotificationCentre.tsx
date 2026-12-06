@@ -1,10 +1,14 @@
 import { useMemo, useState } from 'react';
 import { Bell, Check, CheckCheck, Trash2 } from 'lucide-react';
-import type { UserNotification } from '../../types/store';
+import type { FollowRequestRecord, UserNotification } from '../../types/store';
 import { formatRelativeDate } from '../../lib/githubApi';
+import { FollowRequestsPanel } from '../FollowRequestsPanel';
 
 interface NotificationCentreProps {
   notifications: UserNotification[];
+  incomingFollowRequests?: FollowRequestRecord[];
+  onApproveFollowRequest?: (request: FollowRequestRecord) => Promise<void>;
+  onDeclineFollowRequest?: (requesterUid: string) => Promise<void>;
   onMarkNotificationRead: (notificationId: string) => Promise<void>;
   onDeleteNotification: (notificationId: string) => Promise<void>;
   onPreviewPublicProfile: (slug: string) => void;
@@ -12,6 +16,9 @@ interface NotificationCentreProps {
 
 export default function NotificationCentre({
   notifications,
+  incomingFollowRequests = [],
+  onApproveFollowRequest,
+  onDeclineFollowRequest,
   onMarkNotificationRead,
   onDeleteNotification,
   onPreviewPublicProfile,
@@ -58,6 +65,16 @@ export default function NotificationCentre({
 
   return (
     <div className="space-y-4">
+      {incomingFollowRequests.length > 0 && onApproveFollowRequest && onDeclineFollowRequest && (
+        <FollowRequestsPanel
+          requests={incomingFollowRequests}
+          onApprove={onApproveFollowRequest}
+          onDecline={onDeclineFollowRequest}
+          onOpenMemberProfile={onPreviewPublicProfile}
+          title="Incoming Follow Requests"
+        />
+      )}
+
       {/* Toolbar */}
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-1.5">

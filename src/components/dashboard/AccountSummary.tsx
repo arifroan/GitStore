@@ -25,6 +25,7 @@ interface AccountSummaryProps {
   onNavigate: (path: string) => void;
   onPreviewPublicProfile: (slug: string) => void;
   onOpenProfileEditor: () => void;
+  onOpenFollowList?: (tab: 'followers' | 'following') => void;
 }
 
 export default function AccountSummary({
@@ -38,12 +39,14 @@ export default function AccountSummary({
   onNavigate,
   onPreviewPublicProfile,
   onOpenProfileEditor,
+  onOpenFollowList,
 }: AccountSummaryProps) {
   const [copiedUrl, setCopiedUrl] = useState(false);
 
   const displayName = userProfile.displayName || user.displayName || 'Developer';
   const activeGh = userProfile.githubUsername || githubUsername;
   const publicSlug = userProfile.publicProfileEnabled ? userProfile.publicProfileSlug : null;
+  const isPrivateAccount = userProfile.privacy?.accountPrivacy === 'private';
 
   const handleCopyPublicUrl = async () => {
     if (!publicSlug) return;
@@ -120,27 +123,59 @@ export default function AccountSummary({
                 {userProfile.role && <span aria-hidden="true">·</span>}
                 {publicSlug ? (
                   <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-mono">
-                    <Globe className="h-3 w-3 shrink-0" />
-                    /u/{publicSlug}
+                    {isPrivateAccount ? (
+                      <Lock className="h-3 w-3 shrink-0 text-amber-600 dark:text-amber-400" />
+                    ) : (
+                      <Globe className="h-3 w-3 shrink-0" />
+                    )}
+                    /@{publicSlug}
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400">
                     <Lock className="h-3 w-3 shrink-0" />
-                    Private profile
+                    Unpublished profile
                   </span>
                 )}
                 {activeGh && (
                   <>
                     <span aria-hidden="true">·</span>
                     <span className="font-mono text-slate-600 dark:text-slate-300">
-                      @{activeGh}
+                      gh/{activeGh}
                     </span>
                   </>
                 )}
                 <span aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums">
-                  {followersCount} {followersCount === 1 ? 'follower' : 'followers'} ·{' '}
-                  {followingCount} following
+                <span className="inline-flex items-center gap-1.5 font-mono tabular-nums">
+                  {onOpenFollowList ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => onOpenFollowList('followers')}
+                        className="hover:text-blue-600 dark:hover:text-blue-400 hover:underline cursor-pointer transition-colors"
+                      >
+                        <strong className="font-semibold text-slate-800 dark:text-slate-200">
+                          {followersCount}
+                        </strong>{' '}
+                        {followersCount === 1 ? 'follower' : 'followers'}
+                      </button>
+                      <span aria-hidden="true">·</span>
+                      <button
+                        type="button"
+                        onClick={() => onOpenFollowList('following')}
+                        className="hover:text-blue-600 dark:hover:text-blue-400 hover:underline cursor-pointer transition-colors"
+                      >
+                        <strong className="font-semibold text-slate-800 dark:text-slate-200">
+                          {followingCount}
+                        </strong>{' '}
+                        following
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      {followersCount} {followersCount === 1 ? 'follower' : 'followers'} ·{' '}
+                      {followingCount} following
+                    </>
+                  )}
                 </span>
                 <span aria-hidden="true" className="hidden sm:inline">
                   ·

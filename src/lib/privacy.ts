@@ -23,6 +23,7 @@ import type {
  */
 export const DEFAULT_PRIVACY_SETTINGS: ProfilePrivacySettings = {
   publicProfile: false,
+  accountPrivacy: 'public',
   showDisplayName: true,
   showAvatar: true,
   showBio: true,
@@ -34,7 +35,7 @@ export const DEFAULT_PRIVACY_SETTINGS: ProfilePrivacySettings = {
   showReviews: true,
   showActivityHistory: false,
   showAchievements: true,
-  showFollowLists: false,
+  showFollowLists: true,
   showStatistics: true,
   directoryListed: false,
 };
@@ -57,6 +58,7 @@ export function normalizePrivacySettings(
       typeof src.publicProfile === 'boolean'
         ? src.publicProfile
         : Boolean(fallbackPublicEnabled),
+    accountPrivacy: src.accountPrivacy === 'private' ? 'private' : 'public',
     showDisplayName: typeof src.showDisplayName === 'boolean' ? src.showDisplayName : true,
     showAvatar: typeof src.showAvatar === 'boolean' ? src.showAvatar : true,
     showBio: typeof src.showBio === 'boolean' ? src.showBio : true,
@@ -69,7 +71,7 @@ export function normalizePrivacySettings(
     showActivityHistory:
       typeof src.showActivityHistory === 'boolean' ? src.showActivityHistory : false,
     showAchievements: typeof src.showAchievements === 'boolean' ? src.showAchievements : true,
-    showFollowLists: typeof src.showFollowLists === 'boolean' ? src.showFollowLists : false,
+    showFollowLists: typeof src.showFollowLists === 'boolean' ? src.showFollowLists : true,
     showStatistics: typeof src.showStatistics === 'boolean' ? src.showStatistics : true,
     directoryListed: typeof src.directoryListed === 'boolean' ? src.directoryListed : false,
   };
@@ -279,9 +281,11 @@ export function projectPublicProfile(params: {
       privacy.showStatistics && privacy.showCollections ? publicCollections.length : undefined,
     reviewsCount: privacy.showStatistics && privacy.showReviews ? reviewsCount : undefined,
     upvotesCount: privacy.showStatistics ? upvotesCount : undefined,
-    followersCount: privacy.showFollowLists ? followersCount : undefined,
-    followingCount: privacy.showFollowLists ? followingCount : undefined,
+    followersCount,
+    followingCount,
     directoryListed: Boolean(privacy.publicProfile && privacy.directoryListed),
+    isDiscoverable: Boolean(privacy.publicProfile),
+    accountPrivacy: privacy.accountPrivacy === 'private' ? 'private' : 'public',
     showStatistics: privacy.showStatistics,
     showFollowLists: privacy.showFollowLists,
     updatedAt: new Date().toISOString(),

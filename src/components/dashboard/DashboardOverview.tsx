@@ -16,10 +16,13 @@ import {
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type {
+  AccountPrivacyMode,
   ConnectedOrganization,
+  FollowRequestRecord,
   GitHubStarsSyncConfig,
   LibraryCollection,
   LibraryItem,
+  MemberFollowRecord,
   ReputationSummary,
   StarsSyncOutcome,
   UserCommunityActivityItem,
@@ -28,6 +31,8 @@ import type {
 } from '../../types/store';
 import { formatCompactNumber, formatRelativeDate } from '../../lib/githubApi';
 import { isPlainLeftClick } from '../../lib/profileRoutes';
+import { FollowRequestsPanel } from '../FollowRequestsPanel';
+import { WhoToFollowCard } from '../WhoToFollowCard';
 import AccountSummary from './AccountSummary';
 import DashboardStatistics from './DashboardStatistics';
 import RecentActivity from './RecentActivity';
@@ -50,6 +55,23 @@ interface DashboardOverviewProps {
   notifications: UserNotification[];
   followersCount: number;
   followingCount: number;
+  myFollowingList?: MemberFollowRecord[];
+  myFollowersList?: MemberFollowRecord[];
+  incomingFollowRequests?: FollowRequestRecord[];
+  outgoingFollowRequests?: FollowRequestRecord[];
+  followBusyUid?: string | null;
+  onToggleFollowMember?: (target: {
+    targetUid: string;
+    targetUsername: string;
+    targetDisplayName: string;
+    targetAvatarUrl?: string | null;
+    targetAccountPrivacy?: AccountPrivacyMode;
+  }) => Promise<void>;
+  onCancelFollowRequest?: (targetUid: string) => Promise<void>;
+  onApproveFollowRequest?: (request: FollowRequestRecord) => Promise<void>;
+  onDeclineFollowRequest?: (requesterUid: string) => Promise<void>;
+  onOpenFollowList?: (tab: 'followers' | 'following') => void;
+  onOpenMemberDirectory?: () => void;
   onNavigate: (path: string) => void;
   onGoStorefront: () => void;
   onOpenLibraryWorkspace: () => void;
@@ -76,6 +98,17 @@ export default function DashboardOverview({
   notifications,
   followersCount,
   followingCount,
+  myFollowingList = [],
+  myFollowersList = [],
+  incomingFollowRequests = [],
+  outgoingFollowRequests = [],
+  followBusyUid = null,
+  onToggleFollowMember,
+  onCancelFollowRequest,
+  onApproveFollowRequest,
+  onDeclineFollowRequest,
+  onOpenFollowList,
+  onOpenMemberDirectory,
   onNavigate,
   onGoStorefront,
   onOpenLibraryWorkspace,
@@ -144,7 +177,7 @@ export default function DashboardOverview({
     },
     {
       label: 'Edit Developer Profile',
-      description: 'Bio, stack & /u/ showcase',
+      description: 'Bio, stack & /@ showcase',
       icon: Pencil,
       path: '/dashboard/profile',
     },
@@ -176,7 +209,19 @@ export default function DashboardOverview({
         onNavigate={onNavigate}
         onPreviewPublicProfile={onPreviewPublicProfile}
         onOpenProfileEditor={onOpenProfileEditor}
+        onOpenFollowList={onOpenFollowList}
       />
+
+      {incomingFollowRequests.length > 0 && onApproveFollowRequest && onDeclineFollowRequest && (
+        <FollowRequestsPanel
+          requests={incomingFollowRequests}
+          onApprove={onApproveFollowRequest}
+          onDecline={onDeclineFollowRequest}
+          onOpenMemberProfile={onPreviewPublicProfile}
+          compact
+          title="Pending Follow Requests"
+        />
+      )}
 
       {/* 3, 4, 5 & 6. Saved Software, Collections, Reviews & Reputation Statistics */}
       <DashboardStatistics
@@ -458,6 +503,23 @@ export default function DashboardOverview({
           onPreviewPublicProfile={onPreviewPublicProfile}
         />
       </div>
+
+      {onToggleFollowMember && (
+        <WhoToFollowCard
+          currentUserUid={user.uid}
+          preferredStack={userProfile.preferredStack}
+          myFollowingList={myFollowingList}
+          myFollowersList={myFollowersList}
+          myOutgoingRequests={outgoingFollowRequests}
+          busyUid={followBusyUid}
+          maxItems={4}
+          title="Who to follow on GitiHub"
+          onOpenMemberProfile={onPreviewPublicProfile}
+          onOpenDirectory={onOpenMemberDirectory}
+          onToggleFollow={onToggleFollowMember}
+          onCancelFollowRequest={onCancelFollowRequest}
+        />
+      )}
 
       {/* 12. GitHub Connection Status */}
       <section

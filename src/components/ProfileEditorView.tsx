@@ -5,20 +5,25 @@ import {
   Camera,
   Check,
   CheckCircle2,
+  Clock,
   Eye,
   FolderOpen,
+  Globe,
   Image as ImageIcon,
   Loader2,
+  Lock,
   Plus,
   RotateCcw,
   Save,
   Shield,
+  Sparkles,
   Star,
   Trash2,
   X,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type {
+  AccountPrivacyMode,
   LibraryCollection,
   LibraryItem,
   MemberCardProfile,
@@ -28,9 +33,11 @@ import type {
 } from '../types/store';
 import {
   checkPublicProfileSlugAvailable,
+  findAvailableUsernameSuggestions,
 } from '../lib/firebase';
 import {
   COVER_PRESETS,
+  getUsernameCooldownStatus,
   validateUsername,
 } from '../lib/profileRoutes';
 import ProfileCard, { CoverBanner, MemberAvatar } from './ProfileCard';
@@ -48,6 +55,7 @@ interface ProfileEditorViewProps {
   onSaveProfile: (patch: {
     displayName: string;
     username: string | null;
+    accountPrivacy: AccountPrivacyMode;
     photoUrl: string | null;
     coverUrl: string | null;
     headline: string;
@@ -119,12 +127,24 @@ export default function ProfileEditorView({
   const [featuredCollectionIds, setFeaturedCollectionIds] = useState<string[]>(
     profile.featuredCollectionIds || []
   );
+  const [accountPrivacy, setAccountPrivacy] = useState<AccountPrivacyMode>(
+    profile.privacy?.accountPrivacy === 'private' ? 'private' : 'public'
+  );
 
-  // Username live availability state
+  // 14-day username rename cooldown
+  const cooldownStatus = useMemo(
+    () => getUsernameCooldownStatus(profile.usernameChangedAt),
+    [profile.usernameChangedAt]
+  );
+  const usernameRenameLocked = Boolean(profile.publicProfileSlug && cooldownStatus.locked);
+
+  // Username live availability & smart suggestions state
   const [usernameStatus, setUsernameStatus] = useState<
-    'idle' | 'checking' | 'available' | 'taken' | 'invalid'
+    'idle' | 'checking' | 'available' | 'current' | 'taken' | 'invalid'
   >('idle');
   const [usernameError, setUsernameError] = useState<string | null>(null);
+  const [handleSuggestions, setHandleSuggestions] = useState<string[]>([]);
+  const [loadingSuggestions, setLoadingSuggestions] = useState(false);
 
   // Media upload state
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
@@ -163,6 +183,7 @@ export default function ProfileEditorView({
         },
         featuredRepoIds: profile.featuredRepoIds || [],
         featuredCollectionIds: profile.featuredCollectionIds || [],
+        accountPrivacy: profile.privacy?.accountPrivacy === 'private' ? 'private' : 'public',
       }),
     [profile]
   );
@@ -184,6 +205,7 @@ export default function ProfileEditorView({
         socialLinks,
         featuredRepoIds,
         featuredCollectionIds,
+        accountPrivacy,
       }),
     [
       displayName,
@@ -200,6 +222,7 @@ export default function ProfileEditorView({
       socialLinks,
       featuredRepoIds,
       featuredCollectionIds,
+      accountPrivacy,
     ]
   );
 
@@ -216,14 +239,23 @@ export default function ProfileEditorView({
     return () => window.removeEventListener('beforeunload', handler);
   }, [isDirty]);
 
-  // Debounced username uniqueness check
+  // Debounced username uniqueness check + smart available suggestions
   useEffect(() => {
     const trimmed = username.trim().toLowerCase().replace(/^@+/, '');
+    const currentSlug = (profile.publicProfileSlug || '').toLowerCase();
+
     if (!trimmed) {
       setUsernameStatus('idle');
       setUsernameError(null);
       return;
     }
+    if (currentSlug && trimmed === currentSlug) {
+      setUsernameStatus('current');
+      setUsernameError(null);
+      setHandleSuggestions([]);
+      return;
+    }
+
     const validation = validateUsername(trimmed);
     if (!validation.valid) {
       setUsernameStatus('invalid');
@@ -247,22 +279,63 @@ export default function ProfileEditorView({
         if (res.available) {
           setUsernameStatus('available');
           setUsernameError(null);
+          setHandleSuggestions([]);
         } else {
           setUsernameStatus('taken');
           setUsernameError(`"@${validation.normalized}" is already claimed by another member.`);
+          setLoadingSuggestions(true);
+          const alts = await findAvailableUsernameSuggestions(
+            {
+              desired: validation.normalized,
+              displayName,
+              githubUsername,
+            },
+            user.uid,
+            4
+          );
+          if (!cancelled) {
+            setHandleSuggestions(alts);
+            setLoadingSuggestions(false);
+          }
         }
       } catch {
         if (!cancelled) {
           setUsernameStatus('idle');
+          setLoadingSuggestions(false);
         }
       }
-    }, 360);
+    }, 320);
 
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [username, user]);
+  }, [username, user, profile.publicProfileSlug, displayName, githubUsername]);
+
+  // Auto-suggest available handles when claiming first username
+  useEffect(() => {
+    if (!user || profile.publicProfileSlug || username.trim().length > 0) return;
+    let cancelled = false;
+    setLoadingSuggestions(true);
+    findAvailableUsernameSuggestions(
+      {
+        displayName: displayName || user.displayName || '',
+        githubUsername,
+      },
+      user.uid,
+      4
+    )
+      .then((alts) => {
+        if (!cancelled) setHandleSuggestions(alts);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoadingSuggestions(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user, profile.publicProfileSlug, username, displayName, githubUsername]);
 
   const handleReset = () => {
     setDisplayName(profile.displayName || '');
@@ -285,6 +358,7 @@ export default function ProfileEditorView({
     });
     setFeaturedRepoIds(profile.featuredRepoIds || []);
     setFeaturedCollectionIds(profile.featuredCollectionIds || []);
+    setAccountPrivacy(profile.privacy?.accountPrivacy === 'private' ? 'private' : 'public');
     setFieldErrors({});
     setSaveBanner(null);
     setLeaveConfirmOpen(false);
@@ -413,7 +487,8 @@ export default function ProfileEditorView({
 
       await onSaveProfile({
         displayName: displayName.trim(),
-        username: cleanUsername || null,
+        username: usernameRenameLocked ? profile.publicProfileSlug || null : cleanUsername || null,
+        accountPrivacy,
         photoUrl,
         coverUrl,
         headline: headline.trim(),
@@ -736,43 +811,131 @@ export default function ProfileEditorView({
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  Unique Username (/u/handle)
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Unique Username (/@handle)
+                  </label>
+                  {usernameRenameLocked && (
+                    <span className="inline-flex items-center gap-1 text-[10px] font-mono text-amber-700 dark:text-amber-400">
+                      <Clock className="w-3 h-3" />
+                      <span>{cooldownStatus.daysRemaining}d cooldown</span>
+                    </span>
+                  )}
+                </div>
                 <div className="relative">
                   <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm font-mono text-slate-400">
                     @
                   </span>
                   <input
                     type="text"
-                    maxLength={32}
+                    maxLength={30}
+                    disabled={usernameRenameLocked}
                     value={username}
                     onChange={(e) =>
-                      setUsername(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''))
+                      setUsername(e.target.value.toLowerCase().replace(/[^a-z0-9._]/g, ''))
                     }
-                    placeholder="your-handle"
-                    className="w-full pl-7 pr-8 py-2 text-sm font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-[#F8F9FB] dark:bg-[#0E121B] text-[#111318] dark:text-slate-100 focus:border-[#1D4ED8] focus:outline-none"
+                    placeholder="your.handle"
+                    className="w-full pl-7 pr-8 py-2 text-sm font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-[#F8F9FB] dark:bg-[#0E121B] text-[#111318] dark:text-slate-100 focus:border-[#1D4ED8] focus:outline-none disabled:opacity-60 disabled:cursor-not-allowed"
                   />
                   <div className="absolute right-2.5 top-1/2 -translate-y-1/2">
                     {usernameStatus === 'checking' && (
                       <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-400" />
                     )}
-                    {usernameStatus === 'available' && (
+                    {(usernameStatus === 'available' || usernameStatus === 'current') && (
                       <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                     )}
                   </div>
                 </div>
-                {(usernameError || fieldErrors.username) && (
+                {usernameRenameLocked && cooldownStatus.nextChangeLabel && (
+                  <p className="mt-1 text-[11px] text-amber-700 dark:text-amber-400">
+                    Handles can be changed once every 14 days. Next rename unlocks{' '}
+                    {cooldownStatus.nextChangeLabel}.
+                  </p>
+                )}
+                {(usernameError || fieldErrors.username) && !usernameRenameLocked && (
                   <p className="mt-1 text-xs text-rose-600 dark:text-rose-400">
                     {usernameError || fieldErrors.username}
                   </p>
                 )}
-                {usernameStatus === 'available' && username.trim() && (
+                {usernameStatus === 'available' && username.trim() && !usernameRenameLocked && (
                   <p className="mt-1 text-[11px] font-mono text-emerald-600 dark:text-emerald-400">
-                    Available at /u/{username.trim().toLowerCase()}
+                    Available at /@{username.trim().toLowerCase()}
                   </p>
                 )}
+                {usernameStatus === 'current' && username.trim() && !usernameRenameLocked && (
+                  <p className="mt-1 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                    Active profile URL: /@{username.trim().toLowerCase()}
+                  </p>
+                )}
+                {!usernameRenameLocked &&
+                  (handleSuggestions.length > 0 || loadingSuggestions) &&
+                  (usernameStatus === 'taken' || !profile.publicProfileSlug) && (
+                    <div className="mt-2">
+                      <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 mb-1.5">
+                        <Sparkles className="w-3 h-3 text-[#1D4ED8] dark:text-[#60A5FA]" />
+                        <span>
+                          {loadingSuggestions
+                            ? 'Checking available handles...'
+                            : 'Available suggestions:'}
+                        </span>
+                      </div>
+                      {handleSuggestions.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {handleSuggestions.map((cand) => (
+                            <button
+                              key={cand}
+                              type="button"
+                              onClick={() => setUsername(cand)}
+                              className="px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#151A26] text-[11px] font-mono text-slate-700 dark:text-slate-200 hover:border-[#1D4ED8] dark:hover:border-[#60A5FA] hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] transition-colors cursor-pointer"
+                            >
+                              @{cand}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
               </div>
+            </div>
+
+            {/* Account Privacy Mode (Public vs Private with Follow Requests) */}
+            <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-[#F8F9FB] dark:bg-[#0E121B] p-3.5 flex items-start justify-between gap-4">
+              <div className="flex items-start gap-2.5 min-w-0">
+                {accountPrivacy === 'private' ? (
+                  <Lock className="w-4 h-4 text-[#1D4ED8] dark:text-[#60A5FA] shrink-0 mt-0.5" />
+                ) : (
+                  <Globe className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                )}
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-[#111318] dark:text-slate-100">
+                    Private Account (Approve Follow Requests)
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                    {accountPrivacy === 'private'
+                      ? 'Only approved GitiHub followers can view your curated showcase, collections, reviews, and activity. New followers must send a request.'
+                      : 'Anyone on GitiHub can follow you immediately and view your enabled public sections.'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={accountPrivacy === 'private'}
+                onClick={() =>
+                  setAccountPrivacy((prev) => (prev === 'private' ? 'public' : 'private'))
+                }
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
+                  accountPrivacy === 'private'
+                    ? 'bg-[#1D4ED8] border-[#1D4ED8] dark:bg-[#2563EB] dark:border-[#2563EB]'
+                    : 'bg-slate-200 border-slate-300 dark:bg-slate-800 dark:border-slate-700'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                    accountPrivacy === 'private' ? 'translate-x-5.5' : 'translate-x-1'
+                  }`}
+                />
+              </button>
             </div>
 
             <div>

@@ -247,8 +247,11 @@ export interface ProfileSocialLinks {
   customUrl?: string;
 }
 
+export type AccountPrivacyMode = 'public' | 'private';
+
 export interface ProfilePrivacySettings {
   publicProfile: boolean;
+  accountPrivacy?: AccountPrivacyMode;
   showDisplayName: boolean;
   showAvatar: boolean;
   showBio: boolean;
@@ -352,6 +355,8 @@ export interface UserDeveloperProfile {
   verificationLabel?: string | null;
   publicProfileEnabled: boolean;
   publicProfileSlug: string | null;
+  usernameChangedAt?: string | null;
+  accountPrivacy?: AccountPrivacyMode;
   createdAt?: string | null;
   updatedAt?: string | null;
 }
@@ -448,6 +453,8 @@ export interface MemberCardProfile {
   savedReposCount?: number;
   collectionsCount?: number;
   followersCount?: number;
+  followingCount?: number;
+  accountPrivacy?: AccountPrivacyMode;
   showStatistics?: boolean;
   achievements?: Array<{ id: string; title: string; tier: AchievementBadge['tier'] }>;
   featuredRepos?: Array<{
@@ -486,6 +493,9 @@ export interface PublicCuratorProfileData {
   followersCount?: number;
   followingCount?: number;
   directoryListed?: boolean;
+  isDiscoverable?: boolean;
+  accountPrivacy?: AccountPrivacyMode;
+  privateContentLocked?: boolean;
   showStatistics?: boolean;
   showFollowLists?: boolean;
   updatedAt: string;
@@ -501,10 +511,67 @@ export interface MemberFollowRecord {
   followerUid: string;
   followerUsername?: string;
   followerDisplayName?: string;
+  followerAvatarUrl?: string;
   targetUid: string;
   targetUsername: string;
   targetDisplayName: string;
+  targetAvatarUrl?: string;
+  targetAccountPrivacy?: AccountPrivacyMode;
   createdAt: string;
+}
+
+export interface FollowRequestRecord {
+  id: string;
+  requesterUid: string;
+  requesterUsername?: string;
+  requesterDisplayName: string;
+  requesterAvatarUrl?: string;
+  targetUid: string;
+  targetUsername: string;
+  targetDisplayName: string;
+  targetAvatarUrl?: string;
+  createdAt: string;
+}
+
+export interface GitHubUserSearchItem {
+  id: number;
+  login: string;
+  avatarUrl: string;
+  htmlUrl: string;
+  type: 'User' | 'Organization';
+}
+
+export interface GitHubUserProfileDetail {
+  login: string;
+  name: string;
+  avatarUrl: string;
+  htmlUrl: string;
+  type: 'User' | 'Organization';
+  bio: string;
+  company: string | null;
+  blog: string | null;
+  location: string | null;
+  twitterUsername: string | null;
+  followers: number;
+  following: number;
+  publicRepos: number;
+  publicGists: number;
+  createdAt: string;
+  repos: Array<{
+    fullName: string;
+    owner: string;
+    repo: string;
+    name: string;
+    description: string;
+    language: string;
+    stars: number;
+    forks: number;
+    defaultBranch: string;
+    updatedAt: string;
+    htmlUrl: string;
+    fork?: boolean;
+    archived?: boolean;
+  }>;
 }
 
 export interface UserNotification {
@@ -513,7 +580,13 @@ export interface UserNotification {
   actorUid?: string;
   actorName: string;
   actorUsername?: string;
-  kind: 'follow' | 'helpful_review' | 'achievement' | 'system';
+  kind:
+    | 'follow'
+    | 'follow_request'
+    | 'follow_approved'
+    | 'helpful_review'
+    | 'achievement'
+    | 'system';
   title: string;
   message: string;
   targetPath?: string;

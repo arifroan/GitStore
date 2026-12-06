@@ -1,6 +1,11 @@
 import { useEffect, useMemo } from 'react';
 import { X } from 'lucide-react';
-import type { LatestReleaseSummary, RepoVisitRecord, StoreApp } from '../types/store';
+import type {
+  AccountPrivacyMode,
+  LatestReleaseSummary,
+  RepoVisitRecord,
+  StoreApp,
+} from '../types/store';
 import SearchAutocomplete from './SearchAutocomplete';
 
 interface QuickSearchModalProps {
@@ -10,6 +15,8 @@ interface QuickSearchModalProps {
   onChange: (next: string) => void;
   onSubmitSearch: (query: string) => void;
   onSelectRepo: (owner: string, repo: string, initialApp?: StoreApp | null) => void;
+  onSelectGitiHubUser?: (username: string) => void;
+  onSelectGitHubUser?: (login: string) => void;
   onClear: () => void;
   history: string[];
   onRemoveHistoryItem: (term: string) => void;
@@ -18,6 +25,19 @@ interface QuickSearchModalProps {
   repoVisits: Record<string, RepoVisitRecord>;
   latestReleases: Record<string, LatestReleaseSummary | null>;
   onCheckRepoReleases?: (slugs: string[]) => void;
+  currentUserUid?: string | null;
+  myFollowingUids?: Set<string>;
+  myFollowerUids?: Set<string>;
+  myOutgoingRequestUids?: Set<string>;
+  followBusyUid?: string | null;
+  onToggleFollowMember?: (target: {
+    targetUid: string;
+    targetUsername: string;
+    targetDisplayName: string;
+    targetAvatarUrl?: string | null;
+    targetAccountPrivacy?: AccountPrivacyMode;
+  }) => Promise<void> | void;
+  onCancelFollowRequest?: (targetUid: string) => Promise<void> | void;
   isOffline?: boolean;
 }
 
@@ -28,6 +48,8 @@ export default function QuickSearchModal({
   onChange,
   onSubmitSearch,
   onSelectRepo,
+  onSelectGitiHubUser,
+  onSelectGitHubUser,
   onClear,
   history,
   onRemoveHistoryItem,
@@ -36,6 +58,13 @@ export default function QuickSearchModal({
   repoVisits,
   latestReleases,
   onCheckRepoReleases,
+  currentUserUid = null,
+  myFollowingUids,
+  myFollowerUids,
+  myOutgoingRequestUids,
+  followBusyUid = null,
+  onToggleFollowMember,
+  onCancelFollowRequest,
   isOffline = false,
 }: QuickSearchModalProps) {
   const isMac = useMemo(() => {
@@ -88,7 +117,7 @@ export default function QuickSearchModal({
               Quick Search
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-              Find curated apps, live GitHub repositories, or jump directly to owner/repo
+              Find GitiHub users (@handle), GitHub developers, curated apps, or live repositories
             </p>
           </div>
           <button
@@ -101,7 +130,7 @@ export default function QuickSearchModal({
           </button>
         </div>
 
-        {/* Embedded Main Search Bar & Live Autocomplete */}
+        {/* Embedded Unified Search Bar & Live Autocomplete */}
         <div className="px-4 sm:px-5 pt-4 pb-2">
           <SearchAutocomplete
             value={value}
@@ -114,6 +143,22 @@ export default function QuickSearchModal({
               onClose();
               onSelectRepo(owner, repo, initialApp);
             }}
+            onSelectGitiHubUser={
+              onSelectGitiHubUser
+                ? (username) => {
+                    onClose();
+                    onSelectGitiHubUser(username);
+                  }
+                : undefined
+            }
+            onSelectGitHubUser={
+              onSelectGitHubUser
+                ? (login) => {
+                    onClose();
+                    onSelectGitHubUser(login);
+                  }
+                : undefined
+            }
             onClear={onClear}
             history={history}
             onRemoveHistoryItem={onRemoveHistoryItem}
@@ -122,6 +167,13 @@ export default function QuickSearchModal({
             repoVisits={repoVisits}
             latestReleases={latestReleases}
             onCheckRepoReleases={onCheckRepoReleases}
+            currentUserUid={currentUserUid}
+            myFollowingUids={myFollowingUids}
+            myFollowerUids={myFollowerUids}
+            myOutgoingRequestUids={myOutgoingRequestUids}
+            followBusyUid={followBusyUid}
+            onToggleFollowMember={onToggleFollowMember}
+            onCancelFollowRequest={onCancelFollowRequest}
             isOffline={isOffline}
             autoFocus
             defaultOpen
@@ -133,6 +185,8 @@ export default function QuickSearchModal({
         {/* Quiet Keyboard Shortcut Legend */}
         <div className="px-4 sm:px-5 py-2.5 border-t border-slate-100 dark:border-slate-800/80 bg-[#F8F9FB] dark:bg-[#0B0E14] flex items-center justify-between gap-4 text-[11px] text-slate-500 dark:text-slate-400 font-mono">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span>@ Users</span>
+            <span aria-hidden="true">·</span>
             <span>↑↓ Navigate</span>
             <span aria-hidden="true">·</span>
             <span>↵ Select</span>

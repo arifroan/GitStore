@@ -434,28 +434,37 @@ export function parseRepoShareRouteFromSearch(search: string): ActiveRepoShareRo
   return null;
 }
 
-const VALID_CURATOR_SLUG_REGEX = /^[a-z0-9-]{3,32}$/;
+const VALID_CURATOR_SLUG_REGEX = /^[a-z0-9_][a-z0-9._-]{1,30}[a-z0-9_]$/;
 
 export function isValidCuratorSlug(value: string | null | undefined): value is string {
-  return typeof value === 'string' && VALID_CURATOR_SLUG_REGEX.test(value.trim());
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim().toLowerCase();
+  return (
+    trimmed.length >= 3 &&
+    trimmed.length <= 32 &&
+    VALID_CURATOR_SLUG_REGEX.test(trimmed) &&
+    !trimmed.includes('..')
+  );
 }
 
 export function sanitizeCuratorSlugInput(raw: string): string {
   return raw
     .trim()
     .toLowerCase()
-    .replace(/[^a-z0-9-]+/g, '-')
-    .replace(/-{2,}/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 32);
+    .replace(/^@+/, '')
+    .replace(/[^a-z0-9._]+/g, '.')
+    .replace(/\.{2,}/g, '.')
+    .replace(/^\.+|\.+$/g, '')
+    .slice(0, 30);
 }
 
 export function buildPublicCuratorProfileUrl(slug: string): string {
-  const base = getPublicShareOrigin();
-  const clean = slug.trim().toLowerCase();
-  if (!isValidCuratorSlug(clean)) return base;
-  const params = new URLSearchParams({ curator: clean });
-  return `${base}?${params.toString()}`;
+  const clean = slug.trim().toLowerCase().replace(/^@+/, '');
+  if (typeof window === 'undefined') {
+    return isValidCuratorSlug(clean) ? `/@${encodeURIComponent(clean)}` : '/';
+  }
+  if (!isValidCuratorSlug(clean)) return window.location.origin;
+  return `${window.location.origin}/@${encodeURIComponent(clean)}`;
 }
 
 export function parseCuratorSlugFromSearch(search: string): string | null {

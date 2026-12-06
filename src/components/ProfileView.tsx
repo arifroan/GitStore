@@ -1,7 +1,8 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { ArrowLeft, Compass, Lock } from 'lucide-react';
 import type { DashboardSectionId } from '../lib/profileRoutes';
 import { buildDashboardPath } from '../lib/profileRoutes';
+import { FollowListModal } from './FollowListModal';
 import DashboardLayout from './dashboard/DashboardLayout';
 import DashboardOverview from './dashboard/DashboardOverview';
 import ProfileManagement from './dashboard/ProfileManagement';
@@ -60,12 +61,22 @@ export default function ProfileView({
   notifications,
   followersCount,
   followingCount,
+  myFollowingList = [],
+  myFollowersList = [],
+  incomingFollowRequests = [],
+  outgoingFollowRequests = [],
+  followBusyUid = null,
+  onToggleFollowMember,
+  onCancelFollowRequest,
+  onApproveFollowRequest,
+  onDeclineFollowRequest,
+  onRemoveFollower,
   onNavigate,
   onGoStorefront,
   onOpenLibraryWorkspace,
   onOpenProfileEditor,
   onOpenPrivacyCentre,
-  onOpenMemberDirectory: _onOpenMemberDirectory,
+  onOpenMemberDirectory,
   onMarkNotificationRead,
   onDeleteNotification,
   onOpenAuth,
@@ -93,6 +104,7 @@ export default function ProfileView({
   onDisableAutoImportStars,
   onSyncGitHubStars,
 }: ProfileViewProps) {
+  const [followModalTab, setFollowModalTab] = useState<'followers' | 'following' | null>(null);
   const resolvedSection: DashboardSectionId = activeSection ?? mapLegacyTabToSection(initialTab);
   const canCloudWrite = Boolean(user && user.emailVerified);
 
@@ -112,7 +124,8 @@ export default function ProfileView({
 
   const counts = useMemo(() => {
     const reviewsCount = communityActivity.filter((a) => a.kind === 'review').length;
-    const unreadNotifications = notifications.filter((n) => !n.read).length;
+    const unreadNotifications =
+      notifications.filter((n) => !n.read).length + incomingFollowRequests.length;
     const connectionsCount =
       connectedOrganizations.length + (starsSyncConfig.enabled ? 1 : 0);
     return {
@@ -125,6 +138,7 @@ export default function ProfileView({
   }, [
     communityActivity,
     notifications,
+    incomingFollowRequests.length,
     connectedOrganizations.length,
     starsSyncConfig.enabled,
     items.length,
@@ -228,6 +242,17 @@ export default function ProfileView({
           notifications={notifications}
           followersCount={followersCount}
           followingCount={followingCount}
+          myFollowingList={myFollowingList}
+          myFollowersList={myFollowersList}
+          incomingFollowRequests={incomingFollowRequests}
+          outgoingFollowRequests={outgoingFollowRequests}
+          followBusyUid={followBusyUid}
+          onToggleFollowMember={onToggleFollowMember}
+          onCancelFollowRequest={onCancelFollowRequest}
+          onApproveFollowRequest={onApproveFollowRequest}
+          onDeclineFollowRequest={onDeclineFollowRequest}
+          onOpenFollowList={(tab) => setFollowModalTab(tab)}
+          onOpenMemberDirectory={onOpenMemberDirectory}
           onNavigate={handleNavigate}
           onGoStorefront={onGoStorefront}
           onOpenLibraryWorkspace={onOpenLibraryWorkspace}
@@ -294,6 +319,9 @@ export default function ProfileView({
       {resolvedSection === 'notifications' && (
         <NotificationCentre
           notifications={notifications}
+          incomingFollowRequests={incomingFollowRequests}
+          onApproveFollowRequest={onApproveFollowRequest}
+          onDeclineFollowRequest={onDeclineFollowRequest}
           onMarkNotificationRead={onMarkNotificationRead}
           onDeleteNotification={onDeleteNotification}
           onPreviewPublicProfile={onPreviewPublicProfile}
@@ -327,6 +355,29 @@ export default function ProfileView({
           onConnectOrganization={onConnectOrganization}
           onSyncOrganization={onSyncOrganization}
           onDisconnectOrganization={onDisconnectOrganization}
+        />
+      )}
+
+      {onToggleFollowMember && (
+        <FollowListModal
+          isOpen={followModalTab !== null}
+          initialTab={followModalTab ?? 'followers'}
+          targetUid={user.uid}
+          targetUsername={userProfile.publicProfileSlug || githubUsername || 'me'}
+          targetDisplayName={userProfile.displayName || user.displayName || 'Developer'}
+          targetAccountPrivacy={userProfile.privacy?.accountPrivacy ?? 'public'}
+          followersCount={followersCount}
+          followingCount={followingCount}
+          currentUserUid={user.uid}
+          myFollowingList={myFollowingList}
+          myFollowersList={myFollowersList}
+          myOutgoingRequests={outgoingFollowRequests}
+          busyUid={followBusyUid}
+          onClose={() => setFollowModalTab(null)}
+          onOpenMemberProfile={onPreviewPublicProfile}
+          onToggleFollow={onToggleFollowMember}
+          onCancelFollowRequest={onCancelFollowRequest}
+          onRemoveFollower={onRemoveFollower}
         />
       )}
     </DashboardLayout>

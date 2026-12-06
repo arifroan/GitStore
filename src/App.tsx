@@ -32,9 +32,11 @@ import {
   searchGitHubRepos,
 } from './lib/githubApi';
 import type {
+  AccountPrivacyMode,
   BlockedUserRecord,
   CollectionColor,
   ConnectedOrganization,
+  FollowRequestRecord,
   GitHubStarsSyncConfig,
   LatestReleaseSummary,
   LibraryCollection,
@@ -62,6 +64,7 @@ import LibraryDrawer from './components/LibraryDrawer';
 import LibraryWorkspaceView from './components/LibraryWorkspaceView';
 import ProfileView, { type ProfileTabId } from './components/ProfileView';
 import PublicCuratorProfileView from './components/PublicCuratorProfileView';
+import { GitHubUserProfileView } from './components/GitHubUserProfileView';
 import ProfileEditorView from './components/ProfileEditorView';
 import PrivacyCentreView from './components/PrivacyCentreView';
 import MemberDirectoryView from './components/MemberDirectoryView';
@@ -91,6 +94,7 @@ import { useNetworkStatus } from './hooks/useNetworkStatus';
 import {
   parseRepoShareRouteFromSearch,
   parseShareRouteFromSearch,
+  sanitizeCuratorSlugInput,
   type ActiveRepoShareRoute,
   type ActiveShareRoute,
   type SharedLibrarySnapshot,
@@ -98,6 +102,7 @@ import {
 } from './lib/libraryShare';
 import {
   buildDashboardPath,
+  buildGitHubUserPath,
   buildLoginRedirectPath,
   buildPublicProfilePath,
   buildRepoPath,
@@ -170,10 +175,13 @@ import { triggerFileDownload } from './lib/libraryExport';
 import { useFirebaseAuth } from './contexts/FirebaseAuthContext';
 import { StoreQuickActionsProvider } from './context/StoreQuickActionsContext';
 import {
+  approveFollowRequest,
   batchDeleteSavedRepositories,
   batchUpdateSavedRepositoriesCuration,
   blockMemberAccount,
+  cancelFollowRequest,
   clearSavedRepositories,
+  declineFollowRequest,
   deleteConnectedOrganization,
   deleteLibraryCollection,
   deleteNotification,
@@ -186,6 +194,7 @@ import {
   generateCollectionId,
   markNotificationRead,
   publishPublicCuratorProfile,
+  removeFollower,
   sanitizeCollectionColor,
   sanitizeCollectionDescription,
   sanitizeCollectionId,
@@ -195,6 +204,7 @@ import {
   subscribeBlockedUsers,
   subscribeUserCollections,
   subscribeUserCommunityActivity,
+  subscribeUserFollowRequests,
   subscribeUserFollows,
   subscribeUserLibrary,
   subscribeUserNotifications,
@@ -516,7 +526,11 @@ export default function App() {
   const [userProfile, setUserProfile] = useState<UserDeveloperProfile>(DEFAULT_DEVELOPER_PROFILE);
   const [communityActivity, setCommunityActivity] = useState<UserCommunityActivityItem[]>([]);
   const [followingRecords, setFollowingRecords] = useState<MemberFollowRecord[]>([]);
+  const [followerRecords, setFollowerRecords] = useState<MemberFollowRecord[]>([]);
   const [followersCount, setFollowersCount] = useState(0);
+  const [incomingFollowRequests, setIncomingFollowRequests] = useState<FollowRequestRecord[]>([]);
+  const [outgoingFollowRequests, setOutgoingFollowRequests] = useState<FollowRequestRecord[]>([]);
+  const [followBusyUid, setFollowBusyUid] = useState<string | null>(null);
   const [notifications, setNotifications] = useState<UserNotification[]>([]);
   const [blockedUsers, setBlockedUsers] = useState<BlockedUserRecord[]>([]);
 
@@ -963,7 +977,10 @@ export default function App() {
       setUserProfile(DEFAULT_DEVELOPER_PROFILE);
       setCommunityActivity([]);
       setFollowingRecords([]);
+      setFollowerRecords([]);
       setFollowersCount(0);
+      setIncomingFollowRequests([]);
+      setOutgoingFollowRequests([]);
       setNotifications([]);
       setBlockedUsers([]);
       return;
@@ -980,7 +997,10 @@ export default function App() {
       });
       setCommunityActivity([]);
       setFollowingRecords([]);
+      setFollowerRecords([]);
       setFollowersCount(0);
+      setIncomingFollowRequests([]);
+      setOutgoingFollowRequests([]);
       setNotifications([]);
       setBlockedUsers([]);
       return;
@@ -992,6 +1012,7 @@ export default function App() {
     let unsubscribeOrgs: (() => void) | null = null;
     let unsubscribeActivity: (() => void) | null = null;
     let unsubscribeFollows: (() => void) | null = null;
+    let unsubscribeFollowRequests: (() => void) | null = null;
     let unsubscribeNotifications: (() => void) | null = null;
     let unsubscribeBlocked: (() => void) | null = null;
 
@@ -1155,7 +1176,15 @@ export default function App() {
         unsubscribeFollows = subscribeUserFollows(user, ({ following, followers }) => {
           if (!cancelled) {
             setFollowingRecords(following);
+            setFollowerRecords(followers);
             setFollowersCount(followers.length);
+          }
+        });
+
+        unsubscribeFollowRequests = subscribeUserFollowRequests(user, ({ incoming, outgoing }) => {
+          if (!cancelled) {
+            setIncomingFollowRequests(incoming);
+            setOutgoingFollowRequests(outgoing);
           }
         });
 
@@ -1189,6 +1218,7 @@ export default function App() {
       if (unsubscribeOrgs) unsubscribeOrgs();
       if (unsubscribeActivity) unsubscribeActivity();
       if (unsubscribeFollows) unsubscribeFollows();
+      if (unsubscribeFollowRequests) unsubscribeFollowRequests();
       if (unsubscribeNotifications) unsubscribeNotifications();
       if (unsubscribeBlocked) unsubscribeBlocked();
     };
@@ -1198,6 +1228,18 @@ export default function App() {
   const followingUids = useMemo(
     () => new Set(followingRecords.map((f) => f.targetUid)),
     [followingRecords]
+  );
+  const followerUids = useMemo(
+    () => new Set(followerRecords.map((f) => f.followerUid)),
+    [followerRecords]
+  );
+  const outgoingRequestUids = useMemo(
+    () => new Set(outgoingFollowRequests.map((r) => r.targetUid)),
+    [outgoingFollowRequests]
+  );
+  const pendingAlertsCount = useMemo(
+    () => notifications.filter((n) => !n.read).length + incomingFollowRequests.length,
+    [notifications, incomingFollowRequests.length]
   );
   const blockedUids = useMemo(
     () => new Set(blockedUsers.map((b) => b.blockedUid)),
@@ -1577,7 +1619,7 @@ export default function App() {
     nextProfile: UserDeveloperProfile,
     nextPrivacy?: ProfilePrivacySettings
   ) => {
-    if (!canSyncCloud || !user) return;
+    if (!canSyncCloud || !user) return null;
     const effectivePrivacy = normalizePrivacySettings(
       nextPrivacy ?? nextProfile.privacy,
       nextProfile.publicProfileEnabled
@@ -1588,13 +1630,13 @@ export default function App() {
       if (userProfile.publicProfileSlug) {
         await unpublishPublicCuratorProfile(user, userProfile.publicProfileSlug);
       }
-      return;
+      return null;
     }
 
     const reviewsCount = communityActivity.filter((a) => a.kind === 'review').length;
     const upvotesCount = communityActivity.filter((a) => a.kind === 'upvote').length;
 
-    await publishPublicCuratorProfile(user, {
+    const result = await publishPublicCuratorProfile(user, {
       slug,
       previousSlug: userProfile.publicProfileSlug,
       profile: {
@@ -1615,6 +1657,14 @@ export default function App() {
         upvotesCount,
       },
     });
+    if (result.renamed && result.usernameChangedAt) {
+      setUserProfile((prev) => ({
+        ...prev,
+        publicProfileSlug: result.slug,
+        usernameChangedAt: result.usernameChangedAt,
+      }));
+    }
+    return result;
   };
 
   const handleSaveUserProfile = async (patch: {
@@ -1654,6 +1704,7 @@ export default function App() {
   const handleSaveFullProfile = async (patch: {
     displayName: string;
     username: string | null;
+    accountPrivacy: AccountPrivacyMode;
     photoUrl: string | null;
     coverUrl: string | null;
     headline: string;
@@ -1671,23 +1722,16 @@ export default function App() {
       throw new Error('Sign in with a verified account to edit your profile.');
     }
     await ensureUserProfile(user, patch.githubUsername ?? githubUsername);
-    await updateUserDeveloperProfile(user, {
-      displayName: patch.displayName,
-      githubUsername: patch.githubUsername,
-      photoUrl: patch.photoUrl,
-      coverUrl: patch.coverUrl,
-      headline: patch.headline,
-      bio: patch.bio,
-      location: patch.location,
-      role: patch.role,
-      preferredStack: patch.preferredStack,
-      websiteUrl: patch.websiteUrl,
-      socialLinks: patch.socialLinks,
-      featuredRepoIds: patch.featuredRepoIds,
-      featuredCollectionIds: patch.featuredCollectionIds,
-      publicProfileSlug: patch.username,
-    });
-    const nextProfile: UserDeveloperProfile = {
+    const shouldPublish = Boolean(
+      patch.username && (userProfile.publicProfileEnabled || patch.username !== userProfile.publicProfileSlug)
+    );
+    const nextPrivacy: ProfilePrivacySettings = {
+      ...normalizePrivacySettings(userProfile.privacy, shouldPublish || userProfile.publicProfileEnabled),
+      publicProfile: shouldPublish || userProfile.publicProfileEnabled,
+      accountPrivacy: patch.accountPrivacy,
+    };
+
+    const nextProfileDraft: UserDeveloperProfile = {
       ...userProfile,
       displayName: patch.displayName,
       githubUsername: patch.githubUsername,
@@ -1703,14 +1747,50 @@ export default function App() {
       featuredRepoIds: patch.featuredRepoIds,
       featuredCollectionIds: patch.featuredCollectionIds,
       publicProfileSlug: patch.username,
+      publicProfileEnabled: nextPrivacy.publicProfile && Boolean(patch.username),
+      privacy: nextPrivacy,
       updatedAt: new Date().toISOString(),
     };
-    setUserProfile(nextProfile);
+
+    // If claiming or renaming a @username, run the atomic claim & 14-day cooldown transaction FIRST
+    let publishResult: { slug: string; renamed: boolean; usernameChangedAt: string | null } | null = null;
+    if (nextProfileDraft.publicProfileEnabled && nextProfileDraft.publicProfileSlug) {
+      publishResult = await syncPublicProjectionIfEnabled(nextProfileDraft, nextPrivacy);
+    }
+
+    const resolvedChangedAt =
+      publishResult?.renamed && publishResult.usernameChangedAt
+        ? publishResult.usernameChangedAt
+        : userProfile.usernameChangedAt ?? null;
+    const resolvedSlug = publishResult?.slug ?? patch.username;
+
+    await updateUserDeveloperProfile(user, {
+      displayName: patch.displayName,
+      githubUsername: patch.githubUsername,
+      photoUrl: patch.photoUrl,
+      coverUrl: patch.coverUrl,
+      headline: patch.headline,
+      bio: patch.bio,
+      location: patch.location,
+      role: patch.role,
+      preferredStack: patch.preferredStack,
+      websiteUrl: patch.websiteUrl,
+      socialLinks: patch.socialLinks,
+      featuredRepoIds: patch.featuredRepoIds,
+      featuredCollectionIds: patch.featuredCollectionIds,
+      publicProfileSlug: resolvedSlug,
+      publicProfileEnabled: nextProfileDraft.publicProfileEnabled,
+      privacy: nextPrivacy,
+      accountPrivacy: patch.accountPrivacy,
+    });
+
+    setUserProfile({
+      ...nextProfileDraft,
+      publicProfileSlug: resolvedSlug,
+      usernameChangedAt: resolvedChangedAt,
+    });
     if (patch.githubUsername) {
       setSyncedGitHubUsername(patch.githubUsername);
-    }
-    if (nextProfile.publicProfileEnabled && nextProfile.publicProfileSlug) {
-      await syncPublicProjectionIfEnabled(nextProfile);
     }
   };
 
@@ -1720,10 +1800,10 @@ export default function App() {
     }
     const effectiveSlug =
       userProfile.publicProfileSlug ||
-      (userProfile.githubUsername || githubUsername || '').toLowerCase().replace(/[^a-z0-9-]/g, '') ||
+      sanitizeCuratorSlugInput(userProfile.githubUsername || githubUsername || '') ||
       null;
     if (nextPrivacy.publicProfile && !effectiveSlug) {
-      throw new Error('Choose a public username in Profile Editor before making your profile public.');
+      throw new Error('Choose a unique @username in Profile Editor before making your profile discoverable.');
     }
 
     await ensureUserProfile(user, userProfile.githubUsername ?? githubUsername);
@@ -1771,7 +1851,10 @@ export default function App() {
     setConnectedOrgs([]);
     setCommunityActivity([]);
     setFollowingRecords([]);
+    setFollowerRecords([]);
     setFollowersCount(0);
+    setIncomingFollowRequests([]);
+    setOutgoingFollowRequests([]);
     setNotifications([]);
     setBlockedUsers([]);
     setUserProfile(DEFAULT_DEVELOPER_PROFILE);
@@ -1791,34 +1874,38 @@ export default function App() {
       publicProfile: true,
     };
 
-    const publishedSlug = await publishPublicCuratorProfile(user, {
-      slug,
-      previousSlug: userProfile.publicProfileSlug,
-      profile: {
-        ...userProfile,
-        displayName: userProfile.displayName || user.displayName || githubUsername || 'Curator',
-        githubUsername: userProfile.githubUsername ?? githubUsername,
-        photoUrl: userProfile.photoUrl ?? user.photoURL,
-        privacy: nextPrivacy,
-      },
-      showcaseItems: library,
-      collections,
-      communityActivity,
-      followersCount,
-      followingCount: followingRecords.length,
-      stats: {
-        savedReposCount: library.length,
-        collectionsCount: collections.length,
-        reviewsCount,
-        upvotesCount,
-      },
-    });
+    const { slug: publishedSlug, renamed, usernameChangedAt } = await publishPublicCuratorProfile(
+      user,
+      {
+        slug,
+        previousSlug: userProfile.publicProfileSlug,
+        profile: {
+          ...userProfile,
+          displayName: userProfile.displayName || user.displayName || githubUsername || 'Curator',
+          githubUsername: userProfile.githubUsername ?? githubUsername,
+          photoUrl: userProfile.photoUrl ?? user.photoURL,
+          privacy: nextPrivacy,
+        },
+        showcaseItems: library,
+        collections,
+        communityActivity,
+        followersCount,
+        followingCount: followingRecords.length,
+        stats: {
+          savedReposCount: library.length,
+          collectionsCount: collections.length,
+          reviewsCount,
+          upvotesCount,
+        },
+      }
+    );
 
     setUserProfile((prev) => ({
       ...prev,
       privacy: nextPrivacy,
       publicProfileEnabled: true,
       publicProfileSlug: publishedSlug,
+      usernameChangedAt: renamed && usernameChangedAt ? usernameChangedAt : prev.usernameChangedAt,
       updatedAt: new Date().toISOString(),
     }));
     return publishedSlug;
@@ -1838,24 +1925,71 @@ export default function App() {
     }));
   };
 
-  const handleToggleFollowMember = async (target: PublicCuratorProfileData) => {
+  const handleToggleFollowMember = async (target: {
+    targetUid: string;
+    targetUsername: string;
+    targetDisplayName: string;
+    targetAvatarUrl?: string | null;
+    targetAccountPrivacy?: AccountPrivacyMode;
+  }) => {
     if (!user || !user.emailVerified) {
       setAuthModalOpen(true);
       return;
     }
-    const currentlyFollowing = followingUids.has(target.ownerUid);
-    await toggleMemberFollow(
-      user,
-      {
-        targetUid: target.ownerUid,
-        targetUsername: target.slug,
-        targetDisplayName: target.displayName,
-        followerUsername: userProfile.publicProfileSlug,
-        followerDisplayName:
-          userProfile.displayName || user.displayName || githubUsername || 'Community Member',
-      },
-      currentlyFollowing
-    );
+    if (!target.targetUid || target.targetUid === user.uid) return;
+    setFollowBusyUid(target.targetUid);
+    try {
+      const currentlyFollowing = followingUids.has(target.targetUid);
+      await toggleMemberFollow(
+        user,
+        {
+          targetUid: target.targetUid,
+          targetUsername: target.targetUsername,
+          targetDisplayName: target.targetDisplayName,
+          targetAvatarUrl: target.targetAvatarUrl ?? null,
+          targetAccountPrivacy: target.targetAccountPrivacy ?? 'public',
+          followerUsername: userProfile.publicProfileSlug,
+          followerDisplayName:
+            userProfile.displayName || user.displayName || githubUsername || 'Community Member',
+          followerAvatarUrl: userProfile.photoUrl ?? user.photoURL ?? null,
+        },
+        currentlyFollowing
+      );
+    } finally {
+      setFollowBusyUid(null);
+    }
+  };
+
+  const handleCancelFollowRequest = async (targetUid: string) => {
+    if (!user || !user.emailVerified) {
+      setAuthModalOpen(true);
+      return;
+    }
+    setFollowBusyUid(targetUid);
+    try {
+      await cancelFollowRequest(user, targetUid);
+    } finally {
+      setFollowBusyUid(null);
+    }
+  };
+
+  const handleApproveFollowRequest = async (request: FollowRequestRecord) => {
+    if (!user || !user.emailVerified) return;
+    await approveFollowRequest(user, request, {
+      slug: userProfile.publicProfileSlug || githubUsername || null,
+      displayName: userProfile.displayName || user.displayName || 'Developer',
+      avatarUrl: userProfile.photoUrl ?? user.photoURL ?? null,
+    });
+  };
+
+  const handleDeclineFollowRequest = async (requesterUid: string) => {
+    if (!user || !user.emailVerified) return;
+    await declineFollowRequest(user, requesterUid);
+  };
+
+  const handleRemoveFollower = async (follower: MemberFollowRecord) => {
+    if (!user || !user.emailVerified) return;
+    await removeFollower(user, follower);
   };
 
   const handleBlockMember = async (target: {
@@ -3038,6 +3172,24 @@ export default function App() {
     [checkIsOffline, notifyOfflineBlocked]
   );
 
+  const handleOpenGitHubUser = useCallback(
+    (login: string) => {
+      if (checkIsOffline()) {
+        notifyOfflineBlocked('Viewing GitHub developer profiles requires an internet connection.');
+        return;
+      }
+      setSelectedRepo(null);
+      setActiveShareRoute(null);
+      setActiveRepoShareRoute(null);
+      setSharedRepoFinding(null);
+      setSharedRepoError(null);
+      setActiveRoute({ kind: 'github-user', login });
+      pushAppPath(buildGitHubUserPath(login));
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [checkIsOffline, notifyOfflineBlocked]
+  );
+
   const handleOpenLibraryWorkspace = useCallback(() => {
     setSelectedRepo(null);
     setActiveShareRoute(null);
@@ -3342,6 +3494,7 @@ export default function App() {
 
       <Header
         libraryCount={library.length}
+        pendingAlertsCount={pendingAlertsCount}
         isSignedIn={Boolean(user)}
         activeView={headerActiveView}
         isInspectingRepo={isInspectingRepo}
@@ -3504,12 +3657,21 @@ export default function App() {
             currentUser={user}
             savedFullNames={savedSet}
             followingUids={followingUids}
+            followerUids={followerUids}
+            outgoingRequestUids={outgoingRequestUids}
+            myFollowingList={followingRecords}
+            myFollowersList={followerRecords}
+            myOutgoingRequests={outgoingFollowRequests}
+            preferredStack={userProfile.preferredStack}
             blockedUids={blockedUids}
             onBackToStore={handleCloseSharedRoute}
             onOpenMembers={handleOpenMemberDirectory}
+            onOpenProfile={handleOpenPublicProfile}
             onInspectRepo={(owner, repo) => openRepository(owner, repo)}
             onToggleSave={handleToggleSave}
             onToggleFollow={handleToggleFollowMember}
+            onCancelFollowRequest={handleCancelFollowRequest}
+            onRemoveFollower={handleRemoveFollower}
             onBlockMember={(profile) =>
               handleBlockMember({
                 ownerUid: profile.ownerUid,
@@ -3519,6 +3681,12 @@ export default function App() {
             }
             onReportMember={handleSubmitModerationReport}
             onEditOwnProfile={handleOpenProfileEditor}
+          />
+        ) : activeRoute.kind === 'github-user' ? (
+          <GitHubUserProfileView
+            login={activeRoute.login}
+            onBack={() => navigateToPath('/')}
+            onOpenRepo={(app) => openRepository(app.owner, app.repo, app)}
           />
         ) : isProtectedRoute(activeRoute) && (!authReady || !user) ? (
           pageLoadingFallback
@@ -3687,11 +3855,18 @@ export default function App() {
           <MemberDirectoryView
             currentUser={user}
             followingUids={followingUids}
+            followerUids={followerUids}
+            outgoingRequestUids={outgoingRequestUids}
+            myFollowingList={followingRecords}
+            myFollowersList={followerRecords}
+            myOutgoingRequests={outgoingFollowRequests}
+            preferredStack={userProfile.preferredStack}
             blockedUids={blockedUids}
             onBackToStore={() => navigateToPath('/')}
             onOpenProfile={handleOpenPublicProfile}
             onInspectRepo={(owner, repo) => openRepository(owner, repo)}
             onToggleFollow={handleToggleFollowMember}
+            onCancelFollowRequest={handleCancelFollowRequest}
             onOpenPrivacySettings={handleOpenPrivacyCentre}
           />
         ) : getDashboardSectionFromRoute(activeRoute) !== null ? (
@@ -3715,6 +3890,16 @@ export default function App() {
             notifications={notifications}
             followersCount={followersCount}
             followingCount={followingRecords.length}
+            myFollowingList={followingRecords}
+            myFollowersList={followerRecords}
+            incomingFollowRequests={incomingFollowRequests}
+            outgoingFollowRequests={outgoingFollowRequests}
+            followBusyUid={followBusyUid}
+            onToggleFollowMember={handleToggleFollowMember}
+            onCancelFollowRequest={handleCancelFollowRequest}
+            onApproveFollowRequest={handleApproveFollowRequest}
+            onDeclineFollowRequest={handleDeclineFollowRequest}
+            onRemoveFollower={handleRemoveFollower}
             onNavigate={navigateToPath}
             onGoStorefront={() => navigateToPath('/')}
             onOpenLibraryWorkspace={handleOpenLibraryWorkspace}
@@ -3924,6 +4109,8 @@ export default function App() {
                   onChange={setSearchInput}
                   onSubmitSearch={handleExecuteSearch}
                   onSelectRepo={handleSelectSuggestedRepo}
+                  onSelectGitiHubUser={handleOpenPublicProfile}
+                  onSelectGitHubUser={handleOpenGitHubUser}
                   onClear={clearSearch}
                   history={searchHistory}
                   onRemoveHistoryItem={handleRemoveSearchHistoryItem}
@@ -3932,6 +4119,13 @@ export default function App() {
                   repoVisits={repoVisits}
                   latestReleases={latestReleases}
                   onCheckRepoReleases={checkRepoReleases}
+                  currentUserUid={user?.uid ?? null}
+                  myFollowingUids={followingUids}
+                  myFollowerUids={followerUids}
+                  myOutgoingRequestUids={outgoingRequestUids}
+                  followBusyUid={followBusyUid}
+                  onToggleFollowMember={handleToggleFollowMember}
+                  onCancelFollowRequest={handleCancelFollowRequest}
                   isOffline={isOffline}
                 />
               </div>
@@ -4216,6 +4410,8 @@ export default function App() {
                         onChange={setSearchInput}
                         onSubmitSearch={handleExecuteSearch}
                         onSelectRepo={handleSelectSuggestedRepo}
+                        onSelectGitiHubUser={handleOpenPublicProfile}
+                        onSelectGitHubUser={handleOpenGitHubUser}
                         onClear={clearSearch}
                         history={searchHistory}
                         onRemoveHistoryItem={handleRemoveSearchHistoryItem}
@@ -4224,6 +4420,13 @@ export default function App() {
                         repoVisits={repoVisits}
                         latestReleases={latestReleases}
                         onCheckRepoReleases={checkRepoReleases}
+                        currentUserUid={user?.uid ?? null}
+                        myFollowingUids={followingUids}
+                        myFollowerUids={followerUids}
+                        myOutgoingRequestUids={outgoingRequestUids}
+                        followBusyUid={followBusyUid}
+                        onToggleFollowMember={handleToggleFollowMember}
+                        onCancelFollowRequest={handleCancelFollowRequest}
                         isOffline={isOffline}
                       />
 
@@ -4614,15 +4817,34 @@ export default function App() {
                   </div>
 
                   <div className="mt-6 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-                    {featuredCurators.map((member) => (
-                      <ProfileCard
-                        key={member.slug}
-                        variant="detailed"
-                        profile={toMemberCardProfile(member)}
-                        onOpenProfile={handleOpenPublicProfile}
-                        onInspectRepo={(owner, repo) => openRepository(owner, repo)}
-                      />
-                    ))}
+                    {featuredCurators.map((member) => {
+                      const isSelf = Boolean(user && user.uid === member.ownerUid);
+                      return (
+                        <ProfileCard
+                          key={member.slug}
+                          variant="detailed"
+                          profile={toMemberCardProfile(member)}
+                          canFollow={!isSelf && Boolean(member.ownerUid)}
+                          isFollowing={followingUids.has(member.ownerUid)}
+                          isRequested={outgoingRequestUids.has(member.ownerUid)}
+                          followsYou={followerUids.has(member.ownerUid)}
+                          accountPrivacy={member.accountPrivacy}
+                          followBusy={followBusyUid === member.ownerUid}
+                          onOpenProfile={handleOpenPublicProfile}
+                          onInspectRepo={(owner, repo) => openRepository(owner, repo)}
+                          onToggleFollow={() =>
+                            void handleToggleFollowMember({
+                              targetUid: member.ownerUid,
+                              targetUsername: member.slug,
+                              targetDisplayName: member.displayName,
+                              targetAvatarUrl: member.avatarUrl,
+                              targetAccountPrivacy: member.accountPrivacy,
+                            })
+                          }
+                          onCancelRequest={() => void handleCancelFollowRequest(member.ownerUid)}
+                        />
+                      );
+                    })}
                   </div>
                 </div>
               </section>
@@ -4698,6 +4920,8 @@ export default function App() {
         onChange={setSearchInput}
         onSubmitSearch={handleExecuteSearch}
         onSelectRepo={handleSelectSuggestedRepo}
+        onSelectGitiHubUser={handleOpenPublicProfile}
+        onSelectGitHubUser={handleOpenGitHubUser}
         onClear={clearSearch}
         history={searchHistory}
         onRemoveHistoryItem={handleRemoveSearchHistoryItem}
@@ -4706,6 +4930,13 @@ export default function App() {
         repoVisits={repoVisits}
         latestReleases={latestReleases}
         onCheckRepoReleases={checkRepoReleases}
+        currentUserUid={user?.uid ?? null}
+        myFollowingUids={followingUids}
+        myFollowerUids={followerUids}
+        myOutgoingRequestUids={outgoingRequestUids}
+        followBusyUid={followBusyUid}
+        onToggleFollowMember={handleToggleFollowMember}
+        onCancelFollowRequest={handleCancelFollowRequest}
         isOffline={isOffline}
       />
 

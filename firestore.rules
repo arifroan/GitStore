@@ -44,7 +44,41 @@ service cloud.firestore {
     }
 
     function isValidSlug(slug) {
-      return slug is string && slug.size() >= 3 && slug.size() <= 32 && slug.matches('^[a-z0-9-]+$');
+      return slug is string
+        && slug.size() >= 3
+        && slug.size() <= 32
+        && slug.matches('^[a-z0-9_][a-z0-9._\\-]{1,30}[a-z0-9_]$')
+        && !slug.matches('.*\\.\\..*');
+    }
+
+    function isValidSearchPrefix(token) {
+      return token is string && token.size() >= 1 && token.size() <= 32;
+    }
+
+    // Pillar 5: Total Array Guarding for bounded searchPrefixes list (max 16 items)
+    function isValidSearchPrefixList(prefixes) {
+      return prefixes is list
+        && prefixes.size() <= 16
+        && (prefixes.size() < 1 || isValidSearchPrefix(prefixes[0]))
+        && (prefixes.size() < 2 || isValidSearchPrefix(prefixes[1]))
+        && (prefixes.size() < 3 || isValidSearchPrefix(prefixes[2]))
+        && (prefixes.size() < 4 || isValidSearchPrefix(prefixes[3]))
+        && (prefixes.size() < 5 || isValidSearchPrefix(prefixes[4]))
+        && (prefixes.size() < 6 || isValidSearchPrefix(prefixes[5]))
+        && (prefixes.size() < 7 || isValidSearchPrefix(prefixes[6]))
+        && (prefixes.size() < 8 || isValidSearchPrefix(prefixes[7]))
+        && (prefixes.size() < 9 || isValidSearchPrefix(prefixes[8]))
+        && (prefixes.size() < 10 || isValidSearchPrefix(prefixes[9]))
+        && (prefixes.size() < 11 || isValidSearchPrefix(prefixes[10]))
+        && (prefixes.size() < 12 || isValidSearchPrefix(prefixes[11]))
+        && (prefixes.size() < 13 || isValidSearchPrefix(prefixes[12]))
+        && (prefixes.size() < 14 || isValidSearchPrefix(prefixes[13]))
+        && (prefixes.size() < 15 || isValidSearchPrefix(prefixes[14]))
+        && (prefixes.size() < 16 || isValidSearchPrefix(prefixes[15]));
+    }
+
+    function isValidAccountPrivacy(val) {
+      return val is string && val in ['public', 'private'];
     }
 
     function isValidRepoKey(key) {
@@ -157,6 +191,8 @@ service cloud.firestore {
           'privacyJson',
           'publicProfileEnabled',
           'publicProfileSlug',
+          'usernameChangedAt',
+          'accountPrivacy',
           'createdAt',
           'updatedAt'
         ])
@@ -205,6 +241,8 @@ service cloud.firestore {
         && (!('privacyJson' in data) || (data.privacyJson is string && data.privacyJson.size() <= 4000))
         && (!('publicProfileEnabled' in data) || data.publicProfileEnabled is bool)
         && (!('publicProfileSlug' in data) || isValidSlug(data.publicProfileSlug))
+        && (!('usernameChangedAt' in data) || data.usernameChangedAt is timestamp)
+        && (!('accountPrivacy' in data) || isValidAccountPrivacy(data.accountPrivacy))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -688,6 +726,18 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    // --- Validation Blueprint: UsernameClaim ---
+    function isValidUsernameClaim(data, handle) {
+      return data.keys().hasAll(['handle', 'ownerUid', 'claimedAt', 'updatedAt'])
+        && data.keys().hasOnly(['handle', 'ownerUid', 'claimedAt', 'updatedAt'])
+        && isValidSlug(data.handle)
+        && data.handle == handle
+        && isValidId(data.ownerUid)
+        && data.ownerUid == request.auth.uid
+        && data.claimedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // --- Validation Blueprint: PublicCuratorProfile ---
     function isValidPublicCuratorProfile(data, slug) {
       return data.keys().hasAll([
@@ -701,6 +751,11 @@ service cloud.firestore {
           'slug',
           'ownerUid',
           'displayName',
+          'handleLower',
+          'displayNameLower',
+          'searchPrefixes',
+          'accountPrivacy',
+          'isDiscoverable',
           'githubUsername',
           'avatarUrl',
           'coverUrl',
@@ -736,10 +791,14 @@ service cloud.firestore {
         && data.ownerUid.size() >= 1
         && data.ownerUid.size() <= 128
         && data.ownerUid.matches('^[a-zA-Z0-9_\\-]+$')
-        && data.ownerUid == request.auth.uid
         && data.displayName is string
         && data.displayName.size() >= 1
         && data.displayName.size() <= 80
+        && (!('handleLower' in data) || (isValidSlug(data.handleLower) && data.handleLower == slug))
+        && (!('displayNameLower' in data) || (data.displayNameLower is string && data.displayNameLower.size() >= 1 && data.displayNameLower.size() <= 80))
+        && (!('searchPrefixes' in data) || isValidSearchPrefixList(data.searchPrefixes))
+        && (!('accountPrivacy' in data) || isValidAccountPrivacy(data.accountPrivacy))
+        && (!('isDiscoverable' in data) || data.isDiscoverable is bool)
         && (!('githubUsername' in data) || (
           data.githubUsername is string
           && data.githubUsername.size() >= 1
@@ -784,11 +843,6 @@ service cloud.firestore {
           && !('reviewsCount' in data)
           && !('upvotesCount' in data)
         ))
-        // Enforce follow-list privacy at the database layer
-        && (!('showFollowLists' in data) || data.showFollowLists == true || (
-          !('followersCount' in data)
-          && !('followingCount' in data)
-        ))
         // Enforce reputation-to-membershipLevel threshold consistency when points are published
         && (!('reputationPoints' in data) || !('membershipLevel' in data) || (
           (data.reputationPoints < 100 && data.membershipLevel == 'Explorer')
@@ -802,6 +856,51 @@ service cloud.firestore {
         && (!('publicReviewsJson' in data) || (data.publicReviewsJson is string && data.publicReviewsJson.size() <= 24000))
         && (!('publicActivityJson' in data) || (data.publicActivityJson is string && data.publicActivityJson.size() <= 12000))
         && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Validation Blueprint: PrivateProfileBundle ---
+    function isValidPrivateProfileBundle(data, slug) {
+      return data.keys().hasAll(['slug', 'ownerUid', 'updatedAt'])
+        && data.keys().hasOnly([
+          'slug',
+          'ownerUid',
+          'githubUsername',
+          'location',
+          'websiteUrl',
+          'socialLinksJson',
+          'preferredStack',
+          'showcaseJson',
+          'publicCollectionsJson',
+          'publicReviewsJson',
+          'publicActivityJson',
+          'achievementsJson',
+          'updatedAt'
+        ])
+        && isValidSlug(data.slug)
+        && data.slug == slug
+        && isValidId(data.ownerUid)
+        && data.ownerUid == request.auth.uid
+        && (!('githubUsername' in data) || (
+          data.githubUsername is string
+          && data.githubUsername.size() >= 1
+          && data.githubUsername.size() <= 39
+          && data.githubUsername.matches('^[A-Za-z0-9-]+$')
+        ))
+        && (!('location' in data) || (data.location is string && data.location.size() <= 80))
+        && (!('websiteUrl' in data) || (
+          data.websiteUrl is string
+          && data.websiteUrl.size() >= 9
+          && data.websiteUrl.size() <= 240
+          && data.websiteUrl.matches('^https://[^\\s]+$')
+        ))
+        && (!('socialLinksJson' in data) || (data.socialLinksJson is string && data.socialLinksJson.size() <= 1500))
+        && (!('preferredStack' in data) || isValidStackList(data.preferredStack))
+        && (!('showcaseJson' in data) || (data.showcaseJson is string && data.showcaseJson.size() <= 32000))
+        && (!('publicCollectionsJson' in data) || (data.publicCollectionsJson is string && data.publicCollectionsJson.size() <= 20000))
+        && (!('publicReviewsJson' in data) || (data.publicReviewsJson is string && data.publicReviewsJson.size() <= 24000))
+        && (!('publicActivityJson' in data) || (data.publicActivityJson is string && data.publicActivityJson.size() <= 12000))
+        && (!('achievementsJson' in data) || (data.achievementsJson is string && data.achievementsJson.size() <= 4000))
         && data.updatedAt is timestamp;
     }
 
@@ -889,6 +988,7 @@ service cloud.firestore {
           'targetUid',
           'targetUsername',
           'targetDisplayName',
+          'targetAccountPrivacy',
           'createdAt'
         ])
         && data.keys().hasOnly([
@@ -896,24 +996,72 @@ service cloud.firestore {
           'followerUid',
           'followerUsername',
           'followerDisplayName',
+          'followerAvatarUrl',
           'targetUid',
           'targetUsername',
           'targetDisplayName',
+          'targetAvatarUrl',
+          'targetAccountPrivacy',
           'createdAt'
         ])
         && isValidFollowId(data.id)
         && data.id == followId
         && isValidId(data.followerUid)
-        && data.followerUid == request.auth.uid
         && isValidId(data.targetUid)
         && data.followerUid != data.targetUid
         && data.id == data.followerUid + '__' + data.targetUid
         && (!('followerUsername' in data) || isValidSlug(data.followerUsername))
         && (!('followerDisplayName' in data) || (data.followerDisplayName is string && data.followerDisplayName.size() <= 80))
+        && (!('followerAvatarUrl' in data) || isValidAvatarValue(data.followerAvatarUrl))
         && isValidSlug(data.targetUsername)
         && data.targetDisplayName is string
         && data.targetDisplayName.size() >= 1
         && data.targetDisplayName.size() <= 80
+        && (!('targetAvatarUrl' in data) || isValidAvatarValue(data.targetAvatarUrl))
+        && isValidAccountPrivacy(data.targetAccountPrivacy)
+        && data.createdAt is timestamp;
+    }
+
+    // --- Validation Blueprint: FollowRequest ---
+    function isValidFollowRequest(data, requestId) {
+      return data.keys().hasAll([
+          'id',
+          'requesterUid',
+          'requesterDisplayName',
+          'targetUid',
+          'targetUsername',
+          'targetDisplayName',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'requesterUid',
+          'requesterUsername',
+          'requesterDisplayName',
+          'requesterAvatarUrl',
+          'targetUid',
+          'targetUsername',
+          'targetDisplayName',
+          'targetAvatarUrl',
+          'createdAt'
+        ])
+        && isValidFollowId(data.id)
+        && data.id == requestId
+        && isValidId(data.requesterUid)
+        && data.requesterUid == request.auth.uid
+        && isValidId(data.targetUid)
+        && data.requesterUid != data.targetUid
+        && data.id == data.requesterUid + '__' + data.targetUid
+        && (!('requesterUsername' in data) || isValidSlug(data.requesterUsername))
+        && data.requesterDisplayName is string
+        && data.requesterDisplayName.size() >= 1
+        && data.requesterDisplayName.size() <= 80
+        && (!('requesterAvatarUrl' in data) || isValidAvatarValue(data.requesterAvatarUrl))
+        && isValidSlug(data.targetUsername)
+        && data.targetDisplayName is string
+        && data.targetDisplayName.size() >= 1
+        && data.targetDisplayName.size() <= 80
+        && (!('targetAvatarUrl' in data) || isValidAvatarValue(data.targetAvatarUrl))
         && data.createdAt is timestamp;
     }
 
@@ -953,7 +1101,7 @@ service cloud.firestore {
         && data.actorName.size() <= 80
         && (!('actorUsername' in data) || isValidSlug(data.actorUsername))
         && data.kind is string
-        && data.kind in ['follow', 'helpful_review', 'achievement', 'system']
+        && data.kind in ['follow', 'follow_request', 'follow_approved', 'helpful_review', 'achievement', 'system']
         && data.title is string
         && data.title.size() >= 1
         && data.title.size() <= 100
@@ -1020,17 +1168,41 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    // --- Collection: /usernames/{handle} ---
+    match /usernames/{handle} {
+      allow get: if isValidSlug(handle);
+
+      // Pillar 8: Secure List Query — owners can list their own claimed handles
+      allow list: if isSignedIn()
+        && resource.data.ownerUid == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidSlug(handle)
+        && isValidUsernameClaim(incoming(), handle)
+        && incoming().claimedAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow update: if false;
+
+      allow delete: if isVerifiedUser()
+        && isValidSlug(handle)
+        && existing().ownerUid == request.auth.uid;
+    }
+
     // --- Collection: /publicProfiles/{slug} ---
     match /publicProfiles/{slug} {
       allow get: if isValidSlug(slug);
 
-      // Pillar 8: Secure List Query — only profiles explicitly opted into Member Directory OR owned by caller
+      // Pillar 8: Secure List Query — directory-listed, discoverable handles, or owner
       allow list: if resource.data.directoryListed == true
+        || resource.data.isDiscoverable == true
         || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
 
       allow create: if isVerifiedUser()
         && isValidSlug(slug)
         && isValidPublicCuratorProfile(incoming(), slug)
+        && incoming().ownerUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && exists(/databases/$(database)/documents/users/$(request.auth.uid));
@@ -1038,42 +1210,92 @@ service cloud.firestore {
       allow update: if isVerifiedUser()
         && isValidSlug(slug)
         && isValidPublicCuratorProfile(incoming(), slug)
-        && existing().ownerUid == request.auth.uid
         && incoming().slug == existing().slug
         && incoming().ownerUid == existing().ownerUid
         && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'displayName',
-          'githubUsername',
-          'avatarUrl',
-          'coverUrl',
-          'headline',
-          'bio',
-          'role',
-          'location',
-          'websiteUrl',
-          'socialLinksJson',
-          'preferredStack',
-          'memberSince',
-          'membershipLevel',
-          'reputationPoints',
-          'savedReposCount',
-          'collectionsCount',
-          'reviewsCount',
-          'upvotesCount',
-          'followersCount',
-          'followingCount',
-          'directoryListed',
-          'showStatistics',
-          'showFollowLists',
-          'achievementsJson',
-          'publicCollectionsJson',
-          'publicReviewsJson',
-          'publicActivityJson',
-          'updatedAt'
-        ])
-        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+        && (
+          // Tier 1: Owner full profile & privacy projection update
+          (
+            existing().ownerUid == request.auth.uid
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName',
+              'handleLower',
+              'displayNameLower',
+              'searchPrefixes',
+              'accountPrivacy',
+              'isDiscoverable',
+              'githubUsername',
+              'avatarUrl',
+              'coverUrl',
+              'headline',
+              'bio',
+              'role',
+              'location',
+              'websiteUrl',
+              'socialLinksJson',
+              'preferredStack',
+              'memberSince',
+              'membershipLevel',
+              'reputationPoints',
+              'savedReposCount',
+              'collectionsCount',
+              'reviewsCount',
+              'upvotesCount',
+              'followersCount',
+              'followingCount',
+              'directoryListed',
+              'showStatistics',
+              'showFollowLists',
+              'achievementsJson',
+              'publicCollectionsJson',
+              'publicReviewsJson',
+              'publicActivityJson',
+              'updatedAt'
+            ])
+            && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          )
+          // Tier 2A: Follower atomically increments/decrements target's followersCount (+1 / -1)
+          || (
+            existing().ownerUid != request.auth.uid
+            && incoming().updatedAt == existing().updatedAt
+            && incoming().diff(existing()).affectedKeys().hasOnly(['followersCount'])
+            && incoming().followersCount is int
+            && incoming().followersCount >= 0
+            && (
+              (
+                incoming().followersCount == existing().get('followersCount', 0) + 1
+                && !exists(/databases/$(database)/documents/memberFollows/$(request.auth.uid + '__' + existing().ownerUid))
+                && existsAfter(/databases/$(database)/documents/memberFollows/$(request.auth.uid + '__' + existing().ownerUid))
+              )
+              || (
+                incoming().followersCount == existing().get('followersCount', 0) - 1
+                && exists(/databases/$(database)/documents/memberFollows/$(request.auth.uid + '__' + existing().ownerUid))
+                && !existsAfter(/databases/$(database)/documents/memberFollows/$(request.auth.uid + '__' + existing().ownerUid))
+              )
+            )
+          )
+          // Tier 2B: Target owner atomically increments/decrements requester's followingCount on approve/remove follower
+          || (
+            existing().ownerUid != request.auth.uid
+            && incoming().updatedAt == existing().updatedAt
+            && incoming().diff(existing()).affectedKeys().hasOnly(['followingCount'])
+            && incoming().followingCount is int
+            && incoming().followingCount >= 0
+            && (
+              (
+                incoming().followingCount == existing().get('followingCount', 0) + 1
+                && !exists(/databases/$(database)/documents/memberFollows/$(existing().ownerUid + '__' + request.auth.uid))
+                && existsAfter(/databases/$(database)/documents/memberFollows/$(existing().ownerUid + '__' + request.auth.uid))
+              )
+              || (
+                incoming().followingCount == existing().get('followingCount', 0) - 1
+                && exists(/databases/$(database)/documents/memberFollows/$(existing().ownerUid + '__' + request.auth.uid))
+                && !existsAfter(/databases/$(database)/documents/memberFollows/$(existing().ownerUid + '__' + request.auth.uid))
+              )
+            )
+          )
+        );
 
       allow delete: if isVerifiedUser()
         && isValidSlug(slug)
@@ -1103,27 +1325,113 @@ service cloud.firestore {
           && isValidId(itemId)
           && existing().ownerUid == request.auth.uid;
       }
+
+      // --- Subcollection: /publicProfiles/{slug}/privateContent/{docId} ---
+      match /privateContent/{docId} {
+        // Follower-gated single-document bundle for Private Accounts (owner or approved follower only)
+        allow get: if isValidSlug(slug)
+          && docId == 'bundle'
+          && isSignedIn()
+          && (
+            resource.data.ownerUid == request.auth.uid
+            || exists(/databases/$(database)/documents/memberFollows/$(request.auth.uid + '__' + resource.data.ownerUid))
+          );
+
+        allow list: if false;
+
+        allow create: if isVerifiedUser()
+          && isValidSlug(slug)
+          && docId == 'bundle'
+          && isValidPrivateProfileBundle(incoming(), slug)
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/publicProfiles/$(slug))
+          && getAfter(/databases/$(database)/documents/publicProfiles/$(slug)).data.ownerUid == request.auth.uid;
+
+        allow update: if isVerifiedUser()
+          && isValidSlug(slug)
+          && docId == 'bundle'
+          && isValidPrivateProfileBundle(incoming(), slug)
+          && existing().ownerUid == request.auth.uid
+          && incoming().slug == existing().slug
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().updatedAt == request.time;
+
+        allow delete: if isVerifiedUser()
+          && isValidSlug(slug)
+          && docId == 'bundle'
+          && existing().ownerUid == request.auth.uid;
+      }
     }
 
     // --- Collection: /memberFollows/{followId} ---
     match /memberFollows/{followId} {
-      allow get: if isSignedIn() && isValidFollowId(followId);
+      allow get: if isValidFollowId(followId)
+        && (
+          resource.data.get('targetAccountPrivacy', 'public') == 'public'
+          || (
+            isSignedIn()
+            && (resource.data.followerUid == request.auth.uid || resource.data.targetUid == request.auth.uid)
+          )
+        );
 
-      // Pillar 8: Secure List Query — signed-in members can query their own following/followers
-      allow list: if isSignedIn()
-        && (resource.data.followerUid == request.auth.uid || resource.data.targetUid == request.auth.uid);
+      // Pillar 8: Secure List Query — public profile follow edges OR caller's own follow edges
+      allow list: if resource.data.targetAccountPrivacy == 'public'
+        || (
+          isSignedIn()
+          && (resource.data.followerUid == request.auth.uid || resource.data.targetUid == request.auth.uid)
+        );
 
       allow create: if isVerifiedUser()
         && isValidFollowId(followId)
         && isValidMemberFollow(incoming(), followId)
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && (
+          // Case A: Follower follows a public account directly
+          (
+            incoming().followerUid == request.auth.uid
+            && incoming().targetAccountPrivacy == 'public'
+            && (
+              !exists(/databases/$(database)/documents/publicProfiles/$(incoming().targetUsername))
+              || get(/databases/$(database)/documents/publicProfiles/$(incoming().targetUsername)).data.get('accountPrivacy', 'public') == 'public'
+            )
+          )
+          // Case B: Private account owner approves an existing follow request atomically
+          || (
+            incoming().targetUid == request.auth.uid
+            && exists(/databases/$(database)/documents/followRequests/$(followId))
+            && !existsAfter(/databases/$(database)/documents/followRequests/$(followId))
+          )
+        );
+
+      allow update: if false;
+
+      allow delete: if isVerifiedUser()
+        && isValidFollowId(followId)
+        && (existing().followerUid == request.auth.uid || existing().targetUid == request.auth.uid);
+    }
+
+    // --- Collection: /followRequests/{requestId} ---
+    match /followRequests/{requestId} {
+      allow get: if isSignedIn()
+        && isValidFollowId(requestId)
+        && (existing().requesterUid == request.auth.uid || existing().targetUid == request.auth.uid);
+
+      // Pillar 8: Secure List Query — strictly requester or target owner
+      allow list: if isSignedIn()
+        && (resource.data.requesterUid == request.auth.uid || resource.data.targetUid == request.auth.uid);
+
+      allow create: if isVerifiedUser()
+        && isValidFollowId(requestId)
+        && isValidFollowRequest(incoming(), requestId)
         && incoming().createdAt == request.time
         && exists(/databases/$(database)/documents/users/$(request.auth.uid));
 
       allow update: if false;
 
       allow delete: if isVerifiedUser()
-        && isValidFollowId(followId)
-        && existing().followerUid == request.auth.uid;
+        && isValidFollowId(requestId)
+        && (existing().requesterUid == request.auth.uid || existing().targetUid == request.auth.uid);
     }
 
     // --- Collection: /moderationReports/{reportId} ---
@@ -1355,26 +1663,45 @@ service cloud.firestore {
               || incoming().starsLastSyncedAt == request.time
             )
           )
-          // Action 3: Edit developer profile, media, featured portfolio & privacy settings
-          || incoming().diff(existing()).affectedKeys().hasOnly([
-            'displayName',
-            'githubUsername',
-            'photoUrl',
-            'coverUrl',
-            'headline',
-            'bio',
-            'role',
-            'location',
-            'websiteUrl',
-            'socialLinksJson',
-            'preferredStack',
-            'featuredRepoIds',
-            'featuredCollectionIds',
-            'privacyJson',
-            'publicProfileEnabled',
-            'publicProfileSlug',
-            'updatedAt'
-          ])
+          // Action 3: Edit developer profile, media, featured portfolio, username & privacy settings
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName',
+              'githubUsername',
+              'photoUrl',
+              'coverUrl',
+              'headline',
+              'bio',
+              'role',
+              'location',
+              'websiteUrl',
+              'socialLinksJson',
+              'preferredStack',
+              'featuredRepoIds',
+              'featuredCollectionIds',
+              'privacyJson',
+              'publicProfileEnabled',
+              'publicProfileSlug',
+              'usernameChangedAt',
+              'accountPrivacy',
+              'updatedAt'
+            ])
+            // Enforce 14-day username rename cooldown when modifying an already-claimed handle
+            && (
+              !('publicProfileSlug' in incoming().diff(existing()).affectedKeys())
+              || !('publicProfileSlug' in existing())
+              || (
+                'publicProfileSlug' in incoming()
+                && incoming().publicProfileSlug != existing().publicProfileSlug
+                && (!('usernameChangedAt' in existing()) || request.time >= existing().usernameChangedAt + duration.value(14, 'd'))
+                && incoming().usernameChangedAt == request.time
+              )
+            )
+            && (
+              !('usernameChangedAt' in incoming().diff(existing()).affectedKeys())
+              || incoming().usernameChangedAt == request.time
+            )
+          )
         );
 
       allow delete: if isVerifiedUser()

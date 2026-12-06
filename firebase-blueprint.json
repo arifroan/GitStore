@@ -91,8 +91,18 @@
           "type": "string",
           "maxLength": 32,
           "minLength": 3,
-          "pattern": "^[a-z0-9-]+$",
-          "description": "Optional custom public curator profile URL slug."
+          "pattern": "^[a-z0-9_][a-z0-9._\\-]{1,30}[a-z0-9_]$",
+          "description": "Unique lowercase GitiHub @username handle supporting letters, numbers, underscores, and dots."
+        },
+        "usernameChangedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last username rename used to enforce the 14-day rename cooldown."
+        },
+        "accountPrivacy": {
+          "type": "string",
+          "enum": ["public", "private"],
+          "description": "Controls whether anyone can follow immediately (public) or must send a follow request for approval (private)."
         },
         "createdAt": {
           "type": "string",
@@ -810,8 +820,8 @@
           "type": "string",
           "maxLength": 32,
           "minLength": 3,
-          "pattern": "^[a-z0-9-]+$",
-          "description": "Unique lowercase public profile handle matching the document ID."
+          "pattern": "^[a-z0-9_][a-z0-9._\\-]{1,30}[a-z0-9_]$",
+          "description": "Unique lowercase GitiHub @username handle matching the document ID."
         },
         "ownerUid": {
           "type": "string",
@@ -826,6 +836,31 @@
           "minLength": 1,
           "description": "Public curator display name (emails stripped)."
         },
+        "handleLower": {
+          "type": "string",
+          "maxLength": 32,
+          "minLength": 3,
+          "description": "Lowercase normalized handle for prefix search."
+        },
+        "displayNameLower": {
+          "type": "string",
+          "maxLength": 80,
+          "minLength": 1,
+          "description": "Lowercase normalized display name for prefix search."
+        },
+        "searchPrefixes": {
+          "type": "array",
+          "description": "Bounded array of up to 16 lowercase search tokens/prefixes for fast member search."
+        },
+        "accountPrivacy": {
+          "type": "string",
+          "enum": ["public", "private"],
+          "description": "Public or private account mode governing follow approval and gated content."
+        },
+        "isDiscoverable": {
+          "type": "boolean",
+          "description": "Whether this member can be found in unified GitiHub handle/name search."
+        },
         "githubUsername": {
           "type": "string",
           "maxLength": 39,
@@ -835,8 +870,8 @@
         },
         "avatarUrl": {
           "type": "string",
-          "maxLength": 500,
-          "description": "Optional public avatar image URL."
+          "maxLength": 75000,
+          "description": "Optional public avatar image URL or optimized WebP/JPEG/PNG data URI."
         },
         "bio": {
           "type": "string",
@@ -879,6 +914,14 @@
           "type": "number",
           "description": "Summary count of community upvotes."
         },
+        "followersCount": {
+          "type": "number",
+          "description": "Live follower count synchronized atomically with /memberFollows."
+        },
+        "followingCount": {
+          "type": "number",
+          "description": "Live following count synchronized atomically with /memberFollows."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -894,10 +937,6 @@
         "slug",
         "ownerUid",
         "displayName",
-        "savedReposCount",
-        "collectionsCount",
-        "reviewsCount",
-        "upvotesCount",
         "createdAt",
         "updatedAt"
       ]
@@ -911,7 +950,7 @@
           "type": "string",
           "maxLength": 32,
           "minLength": 3,
-          "pattern": "^[a-z0-9-]+$",
+          "pattern": "^[a-z0-9_][a-z0-9._\\-]{1,30}[a-z0-9_]$",
           "description": "Parent PublicCuratorProfile slug."
         },
         "ownerUid": {
@@ -1021,6 +1060,49 @@
       },
       "required": ["repoKey", "authorUid", "voterUid", "createdAt"]
     },
+    "UsernameClaim": {
+      "title": "UsernameClaim",
+      "description": "Atomic global lock reserving a unique GitiHub @username handle across public and private accounts.",
+      "type": "object",
+      "properties": {
+        "handle": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32,
+          "pattern": "^[a-z0-9_][a-z0-9._\\-]{1,30}[a-z0-9_]$"
+        },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "claimedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["handle", "ownerUid", "claimedAt", "updatedAt"]
+    },
+    "PrivateProfileBundle": {
+      "title": "PrivateProfileBundle",
+      "description": "Follower-gated profile showcase, collections, reviews, and activity payload for private GitiHub accounts.",
+      "type": "object",
+      "properties": {
+        "slug": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32,
+          "pattern": "^[a-z0-9_][a-z0-9._\\-]{1,30}[a-z0-9_]$"
+        },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "githubUsername": { "type": "string", "maxLength": 39 },
+        "location": { "type": "string", "maxLength": 80 },
+        "websiteUrl": { "type": "string", "maxLength": 240 },
+        "socialLinksJson": { "type": "string", "maxLength": 1500 },
+        "preferredStack": { "type": "array" },
+        "showcaseJson": { "type": "string", "maxLength": 32000 },
+        "publicCollectionsJson": { "type": "string", "maxLength": 20000 },
+        "publicReviewsJson": { "type": "string", "maxLength": 24000 },
+        "publicActivityJson": { "type": "string", "maxLength": 12000 },
+        "achievementsJson": { "type": "string", "maxLength": 4000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["slug", "ownerUid", "updatedAt"]
+    },
     "MemberFollow": {
       "title": "MemberFollow",
       "description": "Directed follow relationship between two verified GitiHub members.",
@@ -1030,12 +1112,33 @@
         "followerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "followerUsername": { "type": "string", "minLength": 3, "maxLength": 32 },
         "followerDisplayName": { "type": "string", "maxLength": 80 },
+        "followerAvatarUrl": { "type": "string", "maxLength": 75000 },
         "targetUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "targetUsername": { "type": "string", "minLength": 3, "maxLength": 32 },
         "targetDisplayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "targetAvatarUrl": { "type": "string", "maxLength": 75000 },
+        "targetAccountPrivacy": { "type": "string", "enum": ["public", "private"] },
         "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["id", "followerUid", "targetUid", "targetUsername", "targetDisplayName", "createdAt"]
+      "required": ["id", "followerUid", "targetUid", "targetUsername", "targetDisplayName", "targetAccountPrivacy", "createdAt"]
+    },
+    "FollowRequest": {
+      "title": "FollowRequest",
+      "description": "Pending follow request sent to a private GitiHub account awaiting Approve or Decline.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 4, "maxLength": 260 },
+        "requesterUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "requesterUsername": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "requesterDisplayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "requesterAvatarUrl": { "type": "string", "maxLength": 75000 },
+        "targetUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "targetUsername": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "targetDisplayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "targetAvatarUrl": { "type": "string", "maxLength": 75000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "requesterUid", "requesterDisplayName", "targetUid", "targetUsername", "targetDisplayName", "createdAt"]
     },
     "UserNotification": {
       "title": "UserNotification",
@@ -1047,7 +1150,7 @@
         "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "actorName": { "type": "string", "minLength": 1, "maxLength": 80 },
         "actorUsername": { "type": "string", "minLength": 3, "maxLength": 32 },
-        "kind": { "type": "string", "enum": ["follow", "helpful_review", "achievement", "system"] },
+        "kind": { "type": "string", "enum": ["follow", "follow_request", "follow_approved", "helpful_review", "achievement", "system"] },
         "title": { "type": "string", "minLength": 1, "maxLength": 100 },
         "message": { "type": "string", "minLength": 1, "maxLength": 240 },
         "targetPath": { "type": "string", "maxLength": 160 },
@@ -1088,9 +1191,13 @@
     }
   },
   "firestore": {
+    "/usernames/{handle}": {
+      "schema": { "$ref": "#/entities/UsernameClaim" },
+      "description": "Atomic unique @username reservation locks across all GitiHub accounts."
+    },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Private user profile root document with identity, media, featured portfolio, and privacy configuration."
+      "description": "Private user profile root document with identity, media, featured portfolio, cooldown timestamp, and privacy configuration."
     },
     "/users/{userId}/collections/{collectionId}": {
       "schema": { "$ref": "#/entities/LibraryCollection" },
@@ -1110,7 +1217,7 @@
     },
     "/users/{userId}/notifications/{notificationId}": {
       "schema": { "$ref": "#/entities/UserNotification" },
-      "description": "Per-user private notifications for follows, helpful reviews, and achievements."
+      "description": "Per-user private notifications for follows, follow requests, approvals, helpful reviews, and achievements."
     },
     "/users/{userId}/blockedUsers/{blockedUid}": {
       "schema": { "$ref": "#/entities/BlockedUser" },
@@ -1142,15 +1249,23 @@
     },
     "/publicProfiles/{slug}": {
       "schema": { "$ref": "#/entities/PublicCuratorProfile" },
-      "description": "Privacy-filtered public member profile documents keyed by unique username."
+      "description": "Privacy-filtered member profile header & searchable identity documents keyed by unique @username."
     },
     "/publicProfiles/{slug}/showcase/{itemId}": {
       "schema": { "$ref": "#/entities/PublicCuratorShowcaseItem" },
       "description": "Featured repositories displayed on a public member profile page."
     },
+    "/publicProfiles/{slug}/privateContent/{docId}": {
+      "schema": { "$ref": "#/entities/PrivateProfileBundle" },
+      "description": "Follower-gated showcase, collections, reviews, and activity payload for private accounts."
+    },
     "/memberFollows/{followId}": {
       "schema": { "$ref": "#/entities/MemberFollow" },
-      "description": "Directed follow relationships between verified members."
+      "description": "Directed follow relationships between verified GitiHub members."
+    },
+    "/followRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/FollowRequest" },
+      "description": "Pending follow requests for private GitiHub accounts."
     },
     "/moderationReports/{reportId}": {
       "schema": { "$ref": "#/entities/ModerationReport" },
