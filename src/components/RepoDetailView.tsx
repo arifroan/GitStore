@@ -93,10 +93,17 @@ import AnalyticsTab from './AnalyticsTab';
 import LicenseBadgeTooltip from './LicenseBadgeTooltip';
 import ReadmeTab from './ReadmeTab';
 import ShareRepoModal from './ShareRepoModal';
+import ContributorsModal from './ContributorsModal';
 import RepoHealthCard from './RepoHealthCard';
 import RepoCommunityPanel from './RepoCommunityPanel';
 import RepoAlternativesSection from './RepoAlternativesSection';
 import { computeRepoHealth } from '../lib/repoHealth';
+import {
+  buildInstallSuggestions,
+  detectUserOS,
+  OS_LABELS,
+  type DetectedOS,
+} from '../lib/installSuggestions';
 import { assessMaintenanceRisk } from '../lib/repoAlternatives';
 import {
   deleteRepoReview,
@@ -310,6 +317,7 @@ export default function RepoDetailView({
     [activeTab]
   );
   const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [contributorsModalOpen, setContributorsModalOpen] = useState(false);
   const [repoData, setRepoData] = useState<GitHubRepoResponse | null>(null);
   const [releases, setReleases] = useState<GitHubRelease[]>([]);
   const [readme, setReadme] = useState<string>('');
@@ -338,12 +346,16 @@ export default function RepoDetailView({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Download selector state
-  const [selectedPlatform, setSelectedPlatform] = useState<AssetPlatform>('macOS');
+  // Download & smart install selector state
+  const detectedOS = useMemo<DetectedOS>(() => detectUserOS(), []);
+  const [selectedPlatform, setSelectedPlatform] = useState<AssetPlatform>(() => {
+    if (detectedOS === 'windows') return 'Windows';
+    if (detectedOS === 'linux') return 'Linux';
+    return 'macOS';
+  });
   const [selectedAssetId, setSelectedAssetId] = useState<number | 'source-zip' | 'source-tar'>('source-zip');
-  const [installMethod, setInstallMethod] = useState<'hint' | 'git' | 'gh'>(
-    initialApp?.installHint ? 'hint' : 'git'
-  );
+  const [targetInstallOS, setTargetInstallOS] = useState<DetectedOS>(detectedOS);
+  const [installMethodId, setInstallMethodId] = useState<string>('');
   const [copiedCmd, setCopiedCmd] = useState(false);
   const [cloneCopied, setCloneCopied] = useState(false);
   const [copyLinkStatus, setCopyLinkStatus] = useState<'idle' | 'generating' | 'copied'>('idle');
@@ -431,8 +443,10 @@ export default function RepoDetailView({
       window.clearTimeout(copyLinkTimerRef.current);
       copyLinkTimerRef.current = null;
     }
-    setInstallMethod(initialApp?.installHint ? 'hint' : 'git');
+    setInstallMethodId('');
+    setTargetInstallOS(detectedOS);
     setFailedHeaderContributorAvatars({});
+    setContributorsModalOpen(false);
     setFilesFilterTerm(readPersistedFilesFilter(owner, repo));
     setIsHeaderPinned(typeof window !== 'undefined' ? window.scrollY > 96 : false);
 
@@ -811,15 +825,47 @@ export default function RepoDetailView({
     return 'Download Source (.zip)';
   }, [selectedAsset, selectedAssetId, selectedPlatform]);
 
-  const activeInstallCommand = useMemo(() => {
-    if (installMethod === 'hint' && initialApp?.installHint) {
-      return initialApp.installHint.command;
+  const installSuggestions = useMemo(
+    () =>
+      buildInstallSuggestions({
+        owner,
+        repo,
+        os: targetInstallOS,
+        primaryLanguage: repoData?.language || initialApp?.language,
+        languages,
+        topics: repoData?.topics ?? [],
+        category: initialApp?.category,
+        platforms: initialApp?.platforms,
+        readme,
+        installHint: initialApp?.installHint,
+        latestReleaseAssets: latestRelease?.assets ?? [],
+      }),
+    [
+      owner,
+      repo,
+      targetInstallOS,
+      repoData?.language,
+      repoData?.topics,
+      initialApp?.language,
+      initialApp?.category,
+      initialApp?.platforms,
+      initialApp?.installHint,
+      languages,
+      readme,
+      latestRelease?.assets,
+    ]
+  );
+
+  const activeInstallSuggestion = useMemo(() => {
+    if (installMethodId) {
+      const matched = installSuggestions.find((s) => s.id === installMethodId);
+      if (matched) return matched;
     }
-    if (installMethod === 'gh') {
-      return `gh repo clone ${owner}/${repo}`;
-    }
-    return `git clone https://github.com/${owner}/${repo}.git`;
-  }, [installMethod, initialApp, owner, repo]);
+    return installSuggestions[0];
+  }, [installSuggestions, installMethodId]);
+
+  const activeInstallCommand =
+    activeInstallSuggestion?.command || `git clone https://github.com/${owner}/${repo}.git`;
 
   useEffect(() => {
     return () => {
@@ -1763,7 +1809,7 @@ export default function RepoDetailView({
               </div>
             </div>
 
-            {/* Top Contributors Horizontal Avatar Strip */}
+            {/* Top Contributors Horizontal Avatar Strip (clickable to open full contributors modal) */}
             {((contributorsLoading && !contributors?.topContributors?.length) ||
               (contributors?.topContributors && contributors.topContributors.length > 0)) && (
               <div
@@ -1784,70 +1830,70 @@ export default function RepoDetailView({
                     ))}
                   </div>
                 ) : (
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 min-w-0">
-                    <ul className="flex items-center -space-x-2">
-                      {(contributors?.topContributors ?? []).map((contributor) => {
-                        const safeProfileUrl =
-                          toSafeExternalUrl(contributor.htmlUrl) ||
-                          `https://github.com/${encodeURIComponent(contributor.login)}`;
-                        const safeAvatarUrl = toSafeExternalUrl(contributor.avatarUrl);
-                        const showImage = Boolean(
-                          safeAvatarUrl && !failedHeaderContributorAvatars[contributor.login]
-                        );
-                        const tooltipText =
-                          contributor.contributions > 0
-                            ? `@${contributor.login} · ${contributor.contributions.toLocaleString('en-US')} contributions`
-                            : `@${contributor.login}`;
+                  (() => {
+                    const allTop = contributors?.topContributors ?? [];
+                    const previewAvatars = allTop.slice(0, 8);
+                    const totalKnownCount =
+                      typeof contributors?.count === 'number' ? contributors.count : allTop.length;
+                    const remainingCount = Math.max(0, totalKnownCount - previewAvatars.length);
 
-                        return (
-                          <li key={contributor.login} className="relative">
-                            <a
-                              href={safeProfileUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              title={tooltipText}
-                              aria-label={tooltipText}
-                              className="block w-7 h-7 rounded-full ring-2 ring-white dark:ring-[#0B0E14] bg-slate-100 dark:bg-slate-800 overflow-hidden transition-transform duration-150 ease-out hover:z-10 hover:scale-110 focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8] dark:focus-visible:ring-[#60A5FA] motion-reduce:transform-none"
-                            >
-                              {showImage ? (
-                                <img
-                                  src={safeAvatarUrl!}
-                                  alt={`${contributor.login} avatar`}
-                                  referrerPolicy="no-referrer"
-                                  loading="lazy"
-                                  onError={() =>
-                                    setFailedHeaderContributorAvatars((prev) => ({
-                                      ...prev,
-                                      [contributor.login]: true,
-                                    }))
-                                  }
-                                  className="w-full h-full object-cover"
-                                />
-                              ) : (
-                                <span className="w-full h-full flex items-center justify-center text-[11px] font-mono font-semibold uppercase text-slate-600 dark:text-slate-300">
-                                  {contributor.login.slice(0, 1)}
-                                </span>
-                              )}
-                            </a>
-                          </li>
-                        );
-                      })}
-                    </ul>
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => setContributorsModalOpen(true)}
+                        aria-label={`View top contributors for ${owner}/${repo}`}
+                        title="View top contributors"
+                        className="group inline-flex flex-wrap items-center gap-x-2.5 gap-y-1.5 min-w-0 rounded-lg py-0.5 pr-1.5 -ml-0.5 pl-0.5 text-left transition-colors hover:bg-slate-100/80 dark:hover:bg-slate-800/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8] dark:focus-visible:ring-[#60A5FA] cursor-pointer"
+                      >
+                        <span className="flex items-center -space-x-2">
+                          {previewAvatars.map((contributor) => {
+                            const safeAvatarUrl = toSafeExternalUrl(contributor.avatarUrl);
+                            const showImage = Boolean(
+                              safeAvatarUrl && !failedHeaderContributorAvatars[contributor.login]
+                            );
 
-                    {contributors?.topContributors &&
-                      typeof contributors.count === 'number' &&
-                      contributors.count > contributors.topContributors.length && (
-                        <a
-                          href={safeContributorsUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] hover:underline underline-offset-2 transition-colors whitespace-nowrap"
-                        >
-                          +{(contributors.count - contributors.topContributors.length).toLocaleString('en-US')}
-                          {contributors.isApproximate ? '+' : ''} more
-                        </a>
-                      )}
-                  </div>
+                            return (
+                              <span
+                                key={contributor.login}
+                                title={
+                                  contributor.contributions > 0
+                                    ? `@${contributor.login} · ${contributor.contributions.toLocaleString('en-US')} contributions`
+                                    : `@${contributor.login}`
+                                }
+                                className="relative block w-7 h-7 rounded-full ring-2 ring-white dark:ring-[#0B0E14] bg-slate-100 dark:bg-slate-800 overflow-hidden transition-transform duration-150 ease-out group-hover:first:translate-x-0 hover:z-10 hover:scale-110 motion-reduce:transform-none"
+                              >
+                                {showImage ? (
+                                  <img
+                                    src={safeAvatarUrl!}
+                                    alt={`${contributor.login} avatar`}
+                                    referrerPolicy="no-referrer"
+                                    loading="lazy"
+                                    onError={() =>
+                                      setFailedHeaderContributorAvatars((prev) => ({
+                                        ...prev,
+                                        [contributor.login]: true,
+                                      }))
+                                    }
+                                    className="w-full h-full object-cover"
+                                  />
+                                ) : (
+                                  <span className="w-full h-full flex items-center justify-center text-[11px] font-mono font-semibold uppercase text-slate-600 dark:text-slate-300">
+                                    {contributor.login.slice(0, 1)}
+                                  </span>
+                                )}
+                              </span>
+                            );
+                          })}
+                        </span>
+
+                        <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 group-hover:text-[#1D4ED8] dark:group-hover:text-[#60A5FA] group-hover:underline underline-offset-2 transition-colors whitespace-nowrap">
+                          {remainingCount > 0
+                            ? `+${remainingCount.toLocaleString('en-US')}${contributors?.isApproximate ? '+' : ''} more`
+                            : `View all (${allTop.length})`}
+                        </span>
+                      </button>
+                    );
+                  })()
                 )}
               </div>
             )}
@@ -2767,47 +2813,80 @@ export default function RepoDetailView({
                 </div>
               )}
 
-              {/* Quick CLI Install / Clone Block */}
+              {/* Smart CLI Install / Clone Block */}
               <div className="mt-6 pt-6 border-t border-slate-100 dark:border-slate-800/80">
-                <div className="flex items-center justify-between gap-2 mb-2.5">
-                  <span className="text-xs font-medium text-slate-700 dark:text-slate-300">Install via Terminal</span>
-                  <div className="flex items-center gap-2 text-xs">
-                    {initialApp?.installHint && (
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <span className="text-xs font-medium text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                    Install via Terminal
+                  </span>
+                  <div
+                    role="group"
+                    aria-label="Target operating system"
+                    className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#0E121B] border border-slate-200/80 dark:border-slate-800"
+                  >
+                    {(['macos', 'windows', 'linux'] as DetectedOS[]).map((osKey) => {
+                      const active = targetInstallOS === osKey;
+                      return (
+                        <button
+                          key={osKey}
+                          type="button"
+                          onClick={() => {
+                            setTargetInstallOS(osKey);
+                            setInstallMethodId('');
+                            setCopiedCmd(false);
+                          }}
+                          aria-pressed={active}
+                          className={`px-2 py-0.5 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                            active
+                              ? 'bg-white dark:bg-[#1B2232] text-[#111318] dark:text-slate-100 shadow-2xs'
+                              : 'text-slate-500 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-200'
+                          }`}
+                        >
+                          {OS_LABELS[osKey]}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {activeInstallSuggestion && (
+                  <p className="mb-2.5 text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    {activeInstallSuggestion.recommended
+                      ? `Recommended for ${OS_LABELS[targetInstallOS]}`
+                      : OS_LABELS[targetInstallOS]}
+                    {targetInstallOS === detectedOS ? ' (detected)' : ''}
+                    <span aria-hidden="true"> · </span>
+                    {activeInstallSuggestion.reason}
+                  </p>
+                )}
+
+                <div
+                  role="tablist"
+                  aria-label="Installation package managers"
+                  className="flex flex-wrap items-center gap-x-3 gap-y-1.5 mb-2.5 text-xs"
+                >
+                  {installSuggestions.map((option) => {
+                    const isSelected = activeInstallSuggestion?.id === option.id;
+                    return (
                       <button
+                        key={option.id}
                         type="button"
-                        onClick={() => setInstallMethod('hint')}
-                        className={`cursor-pointer transition-colors ${
-                          installMethod === 'hint'
-                            ? 'text-[#1D4ED8] dark:text-[#60A5FA] font-medium'
-                            : 'text-slate-500 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100'
+                        role="tab"
+                        aria-selected={isSelected}
+                        onClick={() => {
+                          setInstallMethodId(option.id);
+                          setCopiedCmd(false);
+                        }}
+                        className={`cursor-pointer transition-colors whitespace-nowrap pb-0.5 border-b-2 ${
+                          isSelected
+                            ? 'border-[#1D4ED8] dark:border-[#60A5FA] text-[#1D4ED8] dark:text-[#60A5FA] font-medium'
+                            : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100'
                         }`}
                       >
-                        {initialApp.installHint.label}
+                        {option.label}
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setInstallMethod('git')}
-                      className={`cursor-pointer transition-colors ${
-                        installMethod === 'git'
-                          ? 'text-[#1D4ED8] dark:text-[#60A5FA] font-medium'
-                          : 'text-slate-500 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100'
-                      }`}
-                    >
-                      Git
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setInstallMethod('gh')}
-                      className={`cursor-pointer transition-colors ${
-                        installMethod === 'gh'
-                          ? 'text-[#1D4ED8] dark:text-[#60A5FA] font-medium'
-                          : 'text-slate-500 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100'
-                      }`}
-                    >
-                      GitHub CLI
-                    </button>
-                  </div>
+                    );
+                  })}
                 </div>
 
                 <div className="flex items-stretch gap-2">
@@ -3089,6 +3168,18 @@ export default function RepoDetailView({
           setShareStatus('copied');
           showToastFeedback(label, detail);
         }}
+      />
+
+      <ContributorsModal
+        open={contributorsModalOpen}
+        owner={owner}
+        repo={repo}
+        displayName={displayName}
+        contributors={contributors?.topContributors ?? []}
+        totalCount={contributors?.count ?? null}
+        isApproximate={contributors?.isApproximate}
+        contributorsGraphUrl={safeContributorsUrl}
+        onClose={() => setContributorsModalOpen(false)}
       />
 
       {toastFeedback && (

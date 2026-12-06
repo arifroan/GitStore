@@ -1903,7 +1903,7 @@ apiRouter.get('/github/repo/:owner/:repo/contributors', async (req: Request, res
     return;
   }
 
-  const cacheKey = `contributors-v2:${owner.toLowerCase()}/${repo.toLowerCase()}`;
+  const cacheKey = `contributors-v3:${owner.toLowerCase()}/${repo.toLowerCase()}`;
   const cached = getCached(cacheKey);
   if (cached) {
     res.status(cached.status).json(cached.data);
@@ -1912,7 +1912,7 @@ apiRouter.get('/github/repo/:owner/:repo/contributors', async (req: Request, res
 
   const htmlUrl = `${GITHUB_WEB_ORIGIN}/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/graphs/contributors`;
   const result = await fetchGitHubResponse(
-    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contributors?per_page=12&anon=false`
+    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contributors?per_page=30&anon=false`
   );
 
   if (result.status === 204) {
@@ -1948,13 +1948,13 @@ apiRouter.get('/github/repo/:owner/:repo/contributors', async (req: Request, res
       }));
 
     const humanOnly = mapped.filter((c) => !c.isBot);
-    const chosen = (humanOnly.length > 0 ? humanOnly : mapped).slice(0, 8).map(({ isBot: _isBot, ...rest }) => rest);
+    const chosen = (humanOnly.length > 0 ? humanOnly : mapped).slice(0, 30).map(({ isBot: _isBot, ...rest }) => rest);
 
-    const lastPageOf12 = parseLastPageFromLink(result.linkHeader);
+    const lastPageOf30 = parseLastPageFromLink(result.linkHeader);
     let count: number = rawItems.length;
     let isApproximate = false;
 
-    if (lastPageOf12 && lastPageOf12 > 1) {
+    if (lastPageOf30 && lastPageOf30 > 1) {
       const exactCountRes = await fetchGitHubResponse(
         `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contributors?per_page=1&anon=false`
       );
@@ -1963,7 +1963,7 @@ apiRouter.get('/github/repo/:owner/:repo/contributors', async (req: Request, res
         if (exactLastPage) {
           count = exactLastPage;
         } else {
-          count = lastPageOf12 * 12;
+          count = lastPageOf30 * 30;
           isApproximate = true;
         }
       } else {
@@ -1972,7 +1972,7 @@ apiRouter.get('/github/repo/:owner/:repo/contributors', async (req: Request, res
           count = htmlFallback.count;
           isApproximate = htmlFallback.isApproximate;
         } else {
-          count = lastPageOf12 * 12;
+          count = lastPageOf30 * 30;
           isApproximate = true;
         }
       }
