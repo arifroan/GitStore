@@ -1883,6 +1883,8 @@ export default function App() {
       publicProfile: true,
     };
 
+    await ensureUserProfile(user, userProfile.githubUsername ?? githubUsername);
+
     const { slug: publishedSlug, renamed, usernameChangedAt } = await publishPublicCuratorProfile(
       user,
       {

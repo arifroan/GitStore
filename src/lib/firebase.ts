@@ -24,6 +24,7 @@ import {
   where,
   writeBatch,
   type Unsubscribe,
+  type WriteBatch,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import type {
@@ -260,6 +261,23 @@ async function withFreshTokenRetry<T>(user: User, operation: () => Promise<T>): 
 }
 
 /**
+ * Commits a Firestore WriteBatch with a single fresh-token retry on permission-denied.
+ * Always creates a brand-new WriteBatch per attempt because Firestore seals a WriteBatch
+ * the moment commit() is invoked (reusing it throws
+ * "A write batch can no longer be used after commit() has been called.").
+ */
+async function commitWriteBatchWithRetry(
+  user: User,
+  populate: (batch: WriteBatch) => void
+): Promise<void> {
+  await withFreshTokenRetry(user, () => {
+    const freshBatch = writeBatch(db);
+    populate(freshBatch);
+    return freshBatch.commit();
+  });
+}
+
+/**
  * Converts raw Firestore errors (including serialized FirestoreErrorInfo JSON)
  * into clean, actionable user-facing messages without exposing UIDs, emails,
  * provider metadata, or raw JSON in UI banners.
@@ -317,6 +335,10 @@ export function formatUserFacingFirestoreError(
 
   if (/exceeds the maximum|invalid[-_ ]argument/i.test(underlyingError)) {
     return 'Some profile fields exceed the allowed size or format. Please review your inputs and try again.';
+  }
+
+  if (/write batch can no longer be used/i.test(underlyingError)) {
+    return 'Profile sync encountered an interrupted save request. Please try saving again.';
   }
 
   // Never render raw JSON objects directly into UI banners
@@ -470,6 +492,147 @@ function getProviderLabel(user: User): 'github.com' | 'google.com' | 'other' {
   if (id === 'github.com') return 'github.com';
   if (id === 'google.com') return 'google.com';
   return 'other';
+}
+
+const LEGACY_REMOVABLE_USER_KEYS = ['coverUrl', 'isVerified', 'verificationLabel'] as const;
+const LEGACY_REMOVABLE_PUBLIC_KEYS = ['coverUrl', 'isVerified', 'verificationLabel'] as const;
+
+/**
+ * Inspects an existing /users/{uid} snapshot and returns deleteField() patches
+ * for any legacy or malformed optional fields that would cause isValidUserProfile()
+ * to reject an otherwise valid update.
+ */
+function collectUserProfileSelfHealFields(
+  existingData: Record<string, unknown> | null | undefined
+): Record<string, unknown> {
+  if (!existingData) return {};
+  const heal: Record<string, unknown> = {};
+
+  for (const legacyKey of LEGACY_REMOVABLE_USER_KEYS) {
+    if (legacyKey in existingData) {
+      heal[legacyKey] = deleteField();
+    }
+  }
+
+  if (
+    'photoUrl' in existingData &&
+    (typeof existingData.photoUrl !== 'string' ||
+      !validateProfileImageValue(existingData.photoUrl).valid)
+  ) {
+    heal.photoUrl = deleteField();
+  }
+
+  if (
+    'githubUsername' in existingData &&
+    (typeof existingData.githubUsername !== 'string' ||
+      !sanitizeGitHubUsername(existingData.githubUsername))
+  ) {
+    heal.githubUsername = deleteField();
+  }
+
+  if (
+    'websiteUrl' in existingData &&
+    (typeof existingData.websiteUrl !== 'string' ||
+      !sanitizeHttpsWebsiteUrl(existingData.websiteUrl))
+  ) {
+    heal.websiteUrl = deleteField();
+  }
+
+  if (
+    'starsUsername' in existingData &&
+    (typeof existingData.starsUsername !== 'string' ||
+      !sanitizeGitHubUsername(existingData.starsUsername))
+  ) {
+    heal.starsUsername = deleteField();
+  }
+
+  if (
+    'starsCollectionId' in existingData &&
+    (typeof existingData.starsCollectionId !== 'string' ||
+      !sanitizeCollectionId(existingData.starsCollectionId))
+  ) {
+    heal.starsCollectionId = deleteField();
+  }
+
+  if ('starsAutoImport' in existingData && typeof existingData.starsAutoImport !== 'boolean') {
+    heal.starsAutoImport = deleteField();
+  }
+
+  if (
+    'starsLastSyncedAt' in existingData &&
+    !(existingData.starsLastSyncedAt instanceof Timestamp)
+  ) {
+    heal.starsLastSyncedAt = deleteField();
+  }
+
+  if (
+    'usernameChangedAt' in existingData &&
+    existingData.usernameChangedAt === null
+  ) {
+    heal.usernameChangedAt = deleteField();
+  }
+
+  const optionalBoundedStrings: Array<[string, number]> = [
+    ['headline', 120],
+    ['bio', 280],
+    ['role', 80],
+    ['location', 80],
+    ['socialLinksJson', 1500],
+    ['privacyJson', 4000],
+  ];
+  for (const [key, maxLen] of optionalBoundedStrings) {
+    if (
+      key in existingData &&
+      (typeof existingData[key] !== 'string' || (existingData[key] as string).length > maxLen)
+    ) {
+      heal[key] = deleteField();
+    }
+  }
+
+  if ('preferredStack' in existingData && !Array.isArray(existingData.preferredStack)) {
+    heal.preferredStack = deleteField();
+  }
+  if ('featuredRepoIds' in existingData && !Array.isArray(existingData.featuredRepoIds)) {
+    heal.featuredRepoIds = deleteField();
+  }
+  if (
+    'featuredCollectionIds' in existingData &&
+    !Array.isArray(existingData.featuredCollectionIds)
+  ) {
+    heal.featuredCollectionIds = deleteField();
+  }
+  if (
+    'publicProfileEnabled' in existingData &&
+    typeof existingData.publicProfileEnabled !== 'boolean'
+  ) {
+    heal.publicProfileEnabled = deleteField();
+  }
+  if (
+    'accountPrivacy' in existingData &&
+    existingData.accountPrivacy !== 'public' &&
+    existingData.accountPrivacy !== 'private'
+  ) {
+    heal.accountPrivacy = deleteField();
+  }
+
+  return heal;
+}
+
+/**
+ * Removes legacy fields on an existing /publicProfiles/{slug} doc that are no longer
+ * in isValidPublicCuratorProfile's allowed key list.
+ */
+function collectPublicProfileLegacyCleanupFields(
+  existingData: Record<string, unknown> | null | undefined
+): Record<string, unknown> {
+  if (!existingData) return {};
+  const heal: Record<string, unknown> = {};
+  for (const legacyKey of LEGACY_REMOVABLE_PUBLIC_KEYS) {
+    if (legacyKey in existingData) {
+      heal[legacyKey] = deleteField();
+    }
+  }
+  return heal;
 }
 
 /**
@@ -906,9 +1069,12 @@ export async function updateUserDeveloperProfile(
     const existingSnap = await getDoc(userRef);
     const existingData = existingSnap.exists() ? existingSnap.data() : null;
 
-    // Strip any legacy coverUrl field if it still lingers on /users/{uid}
-    if (existingData && 'coverUrl' in existingData) {
-      updatePayload.coverUrl = deleteField();
+    // Strip any legacy or malformed optional fields lingering on /users/{uid}
+    const selfHealFields = collectUserProfileSelfHealFields(existingData);
+    for (const [k, v] of Object.entries(selfHealFields)) {
+      if (!(k in updatePayload)) {
+        updatePayload[k] = v;
+      }
     }
 
     if ('publicProfileSlug' in patch) {
@@ -2636,16 +2802,8 @@ export async function publishPublicCuratorProfile(
       followingCount: resolvedFollowingCount,
     });
 
-    // Clear existing showcase items on this slug first so every item write is a clean create
-    const oldShowcaseSnap = await getDocs(
-      query(collection(db, 'publicProfiles', cleanSlug, 'showcase'), where('slug', '==', cleanSlug))
-    );
-    if (oldShowcaseSnap.docs.length > 0) {
-      const clearBatch = writeBatch(db);
-      for (const docSnap of oldShowcaseSnap.docs) {
-        clearBatch.delete(docSnap.ref);
-      }
-      await clearBatch.commit();
+    if (!existingUserSnap.exists()) {
+      await ensureUserProfile(user, options.profile.githubUsername ?? null);
     }
 
     const clampInt = (n: number | undefined, max: number) =>
@@ -2703,8 +2861,11 @@ export async function publishPublicCuratorProfile(
         : undefined,
       isUpdate
     );
-    if (isUpdate && 'coverUrl' in existingSnap.data()) {
-      mutableFields.coverUrl = deleteField();
+    if (isUpdate) {
+      const legacyPublicCleanup = collectPublicProfileLegacyCleanupFields(existingSnap.data());
+      for (const [k, v] of Object.entries(legacyPublicCleanup)) {
+        mutableFields[k] = v;
+      }
     }
     setOrClear(mutableFields, 'headline', projected.headline?.slice(0, 120), isUpdate);
     setOrClear(
@@ -2825,29 +2986,8 @@ export async function publishPublicCuratorProfile(
       isUpdate
     );
 
-    const batch = writeBatch(db);
-
-    // Atomic username claim lock
-    if (!existingClaimSnap.exists()) {
-      batch.set(claimRef, {
-        handle: cleanSlug,
-        ownerUid: user.uid,
-        claimedAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-
-    if (isUpdate) {
-      batch.update(profileRef, mutableFields);
-    } else {
-      batch.set(profileRef, {
-        slug: cleanSlug,
-        ownerUid: user.uid,
-        ...mutableFields,
-        createdAt: serverTimestamp(),
-      });
-    }
-
+    // Prepare private bundle payload if private account
+    let privateBundlePayload: Record<string, unknown> | null = null;
     if (isPrivateAccount) {
       const bundlePayload: Record<string, unknown> = {
         slug: cleanSlug,
@@ -2869,57 +3009,117 @@ export async function publishPublicCuratorProfile(
           bundlePayload.showcaseJson = showcaseJson;
         }
       }
-      batch.set(privateBundleRef, bundlePayload);
-    } else {
-      // Public account: write showcase subcollection & clean up any previous private bundle
-      for (const item of validShowcase) {
-        const safeOwner = clampString(item.owner, 100);
-        const safeRepo = clampString(item.repo, 100);
-        const itemId = toLibraryDocId(safeOwner, safeRepo);
-        const itemRef = doc(db, 'publicProfiles', cleanSlug, 'showcase', itemId);
-        const safeStars = Number.isFinite(item.stars)
-          ? Math.min(Math.max(Math.round(item.stars), 0), 10_000_000)
-          : 0;
-        const itemPayload: Record<string, unknown> = {
-          slug: cleanSlug,
-          ownerUid: user.uid,
-          fullName: `${safeOwner}/${safeRepo}`,
-          owner: safeOwner,
-          repo: safeRepo,
-          name: clampString(item.name, 120, safeRepo),
-          description: clampString(item.description, 500, ''),
-          category: clampString(item.category, 60, 'Developer Tools'),
-          language: clampString(item.language, 60, 'Multi-language'),
-          stars: safeStars,
-          defaultBranch: clampString(item.defaultBranch, 100, 'main'),
-          pinned: Boolean(item.pinned),
-          createdAt: serverTimestamp(),
-        };
-        const cleanNote = sanitizePersonalNote(item.note);
-        if (cleanNote) itemPayload.note = cleanNote;
-        const cleanTags = sanitizePersonalTags(item.tags);
-        if (cleanTags.length > 0) itemPayload.tags = cleanTags;
-        batch.set(itemRef, itemPayload);
-      }
+      privateBundlePayload = bundlePayload;
     }
 
-    // Update private /users/{uid} pointer, privacy & rename timestamp in the same atomic commit
+    // Update private /users/{uid} pointer, privacy & rename timestamp in the core atomic commit
+    const userSelfHealFields = existingUserSnap.exists()
+      ? collectUserProfileSelfHealFields(existingUserSnap.data())
+      : {};
     const userDocUpdate: Record<string, unknown> = {
+      ...userSelfHealFields,
       publicProfileEnabled: true,
       publicProfileSlug: cleanSlug,
       accountPrivacy,
       privacyJson: JSON.stringify(effectivePrivacy).slice(0, 4000),
       updatedAt: serverTimestamp(),
     };
-    if (existingUserSnap.exists() && 'coverUrl' in existingUserSnap.data()) {
-      userDocUpdate.coverUrl = deleteField();
-    }
     if (serverRenaming) {
       userDocUpdate.usernameChangedAt = serverTimestamp();
     }
-    batch.update(doc(db, 'users', user.uid), userDocUpdate);
 
-    await withFreshTokenRetry(user, () => batch.commit());
+    // Step 1: Commit the core atomic identity batch (claim + public profile + optional private bundle + /users/{uid}).
+    // Keeps rule document lookups well below Firestore's 20-lookup multi-document batch limit and
+    // instantiates a brand-new WriteBatch if a token-refresh retry is needed.
+    await commitWriteBatchWithRetry(user, (batch) => {
+      if (!existingClaimSnap.exists()) {
+        batch.set(claimRef, {
+          handle: cleanSlug,
+          ownerUid: user.uid,
+          claimedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      if (isUpdate) {
+        batch.update(profileRef, mutableFields);
+      } else {
+        batch.set(profileRef, {
+          slug: cleanSlug,
+          ownerUid: user.uid,
+          ...mutableFields,
+          createdAt: serverTimestamp(),
+        });
+      }
+
+      if (privateBundlePayload) {
+        batch.set(privateBundleRef, privateBundlePayload);
+      }
+
+      batch.update(doc(db, 'users', user.uid), userDocUpdate);
+    });
+
+    // Step 2: Sync showcase subcollection in small chunks (max 5 items per batch)
+    // so each batch stays safely below Firestore's 20 security-rule lookup ceiling.
+    const oldShowcaseSnap = await getDocs(
+      query(collection(db, 'publicProfiles', cleanSlug, 'showcase'), where('slug', '==', cleanSlug))
+    );
+    const nextShowcaseIds = new Set<string>(
+      isPrivateAccount
+        ? []
+        : validShowcase.map((item) =>
+            toLibraryDocId(clampString(item.owner, 100), clampString(item.repo, 100))
+          )
+    );
+    const staleShowcaseDocs = oldShowcaseSnap.docs.filter(
+      (docSnap) => !nextShowcaseIds.has(docSnap.id)
+    );
+    for (let i = 0; i < staleShowcaseDocs.length; i += 10) {
+      const chunk = staleShowcaseDocs.slice(i, i + 10);
+      await commitWriteBatchWithRetry(user, (clearBatch) => {
+        for (const docSnap of chunk) {
+          clearBatch.delete(docSnap.ref);
+        }
+      });
+    }
+
+    if (!isPrivateAccount && validShowcase.length > 0) {
+      const SHOWCASE_CHUNK_SIZE = 5;
+      for (let i = 0; i < validShowcase.length; i += SHOWCASE_CHUNK_SIZE) {
+        const chunk = validShowcase.slice(i, i + SHOWCASE_CHUNK_SIZE);
+        await commitWriteBatchWithRetry(user, (showcaseBatch) => {
+          for (const item of chunk) {
+            const safeOwner = clampString(item.owner, 100);
+            const safeRepo = clampString(item.repo, 100);
+            const itemId = toLibraryDocId(safeOwner, safeRepo);
+            const itemRef = doc(db, 'publicProfiles', cleanSlug, 'showcase', itemId);
+            const safeStars = Number.isFinite(item.stars)
+              ? Math.min(Math.max(Math.round(item.stars), 0), 10_000_000)
+              : 0;
+            const itemPayload: Record<string, unknown> = {
+              slug: cleanSlug,
+              ownerUid: user.uid,
+              fullName: `${safeOwner}/${safeRepo}`,
+              owner: safeOwner,
+              repo: safeRepo,
+              name: clampString(item.name, 120, safeRepo),
+              description: clampString(item.description, 500, ''),
+              category: clampString(item.category, 60, 'Developer Tools'),
+              language: clampString(item.language, 60, 'Multi-language'),
+              stars: safeStars,
+              defaultBranch: clampString(item.defaultBranch, 100, 'main'),
+              pinned: Boolean(item.pinned),
+              createdAt: serverTimestamp(),
+            };
+            const cleanNote = sanitizePersonalNote(item.note);
+            if (cleanNote) itemPayload.note = cleanNote;
+            const cleanTags = sanitizePersonalTags(item.tags);
+            if (cleanTags.length > 0) itemPayload.tags = cleanTags;
+            showcaseBatch.set(itemRef, itemPayload);
+          }
+        });
+      }
+    }
 
     // Best-effort cleanup of stale private bundle when switching back to public
     if (!isPrivateAccount) {

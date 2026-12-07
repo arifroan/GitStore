@@ -1127,6 +1127,37 @@ export async function fetchGitHubStarHistory(
 }
 
 const starSparklineClientCache = new Map<string, StarSparklineSeries | null>();
+const starSparklineInFlight = new Map<string, Promise<StarSparklineSeries | null>>();
+const MAX_SPARKLINE_CACHE_ENTRIES = 300;
+const SPARKLINE_BATCH_MAX = 20;
+const SPARKLINE_BATCH_DELAY_MS = 60;
+
+interface PendingSparklineRequest {
+  fullName: string;
+  key: string;
+  resolve: (value: StarSparklineSeries | null) => void;
+}
+
+let pendingSparklineQueue: PendingSparklineRequest[] = [];
+let pendingSparklineTimer: ReturnType<typeof setTimeout> | null = null;
+
+function setSparklineCacheEntry(key: string, value: StarSparklineSeries | null): void {
+  if (starSparklineClientCache.size >= MAX_SPARKLINE_CACHE_ENTRIES && !starSparklineClientCache.has(key)) {
+    const oldest = starSparklineClientCache.keys().next().value;
+    if (oldest) starSparklineClientCache.delete(oldest);
+  }
+  starSparklineClientCache.set(key, value);
+}
+
+export function hasCachedStarSparkline(fullName: string): boolean {
+  return starSparklineClientCache.has(fullName.toLowerCase());
+}
+
+export function getCachedStarSparkline(fullName: string): StarSparklineSeries | null | undefined {
+  const key = fullName.toLowerCase();
+  if (!starSparklineClientCache.has(key)) return undefined;
+  return starSparklineClientCache.get(key) ?? null;
+}
 
 export function getCachedStarSparklines(
   fullNames: string[]
@@ -1141,45 +1172,150 @@ export function getCachedStarSparklines(
   return result;
 }
 
-export async function fetchStarSparklines(
+async function fetchSparklinesBatchFromServer(
   fullNames: string[]
 ): Promise<Record<string, StarSparklineSeries | null>> {
-  const result: Record<string, StarSparklineSeries | null> = {};
-  const missing: string[] = [];
-
-  for (const name of fullNames) {
-    const key = name.toLowerCase();
-    if (starSparklineClientCache.has(key)) {
-      result[name] = starSparklineClientCache.get(key) ?? null;
-    } else {
-      missing.push(name);
-    }
-  }
-
-  if (missing.length === 0) {
-    return result;
-  }
-
   const res = await fetch('/api/github/stargazers/sparklines', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ repos: missing.slice(0, 25) }),
+    body: JSON.stringify({ repos: fullNames.slice(0, 25) }),
   });
 
   const data = await handleApiResponse<{
     sparklines?: Record<string, StarSparklineSeries | null>;
   }>(res);
   const incoming = data.sparklines ?? {};
+  const normalizedIncoming = new Map<string, StarSparklineSeries | null>();
+  for (const [k, v] of Object.entries(incoming)) {
+    normalizedIncoming.set(k.toLowerCase(), v ?? null);
+  }
 
-  for (const name of missing) {
-    const series = incoming[name] ?? null;
+  const out: Record<string, StarSparklineSeries | null> = {};
+  for (const name of fullNames) {
     const key = name.toLowerCase();
-    if (starSparklineClientCache.size >= 120) {
-      const oldest = starSparklineClientCache.keys().next().value;
-      if (oldest) starSparklineClientCache.delete(oldest);
+    const series = normalizedIncoming.get(key) ?? null;
+    setSparklineCacheEntry(key, series);
+    out[name] = series;
+  }
+  return out;
+}
+
+function flushPendingSparklineQueue(): void {
+  if (pendingSparklineTimer !== null) {
+    clearTimeout(pendingSparklineTimer);
+    pendingSparklineTimer = null;
+  }
+  if (pendingSparklineQueue.length === 0) return;
+
+  const batch = pendingSparklineQueue.splice(0, SPARKLINE_BATCH_MAX);
+  if (pendingSparklineQueue.length > 0) {
+    pendingSparklineTimer = setTimeout(flushPendingSparklineQueue, SPARKLINE_BATCH_DELAY_MS);
+  }
+
+  const uniqueNames: string[] = [];
+  const seenKeys = new Set<string>();
+  for (const item of batch) {
+    if (!seenKeys.has(item.key)) {
+      seenKeys.add(item.key);
+      uniqueNames.push(item.fullName);
     }
-    starSparklineClientCache.set(key, series);
-    result[name] = series;
+  }
+
+  void fetchSparklinesBatchFromServer(uniqueNames)
+    .then((fetched) => {
+      for (const item of batch) {
+        const series = fetched[item.fullName] ?? starSparklineClientCache.get(item.key) ?? null;
+        item.resolve(series);
+      }
+    })
+    .catch(() => {
+      for (const item of batch) {
+        item.resolve(null);
+      }
+    })
+    .finally(() => {
+      for (const key of seenKeys) {
+        starSparklineInFlight.delete(key);
+      }
+    });
+}
+
+export function requestStarSparkline(
+  fullName: string
+): Promise<StarSparklineSeries | null> {
+  const trimmed = fullName.trim();
+  if (!trimmed || !trimmed.includes('/')) {
+    return Promise.resolve(null);
+  }
+  const key = trimmed.toLowerCase();
+  if (starSparklineClientCache.has(key)) {
+    return Promise.resolve(starSparklineClientCache.get(key) ?? null);
+  }
+  const existing = starSparklineInFlight.get(key);
+  if (existing) {
+    return existing;
+  }
+
+  const promise = new Promise<StarSparklineSeries | null>((resolve) => {
+    pendingSparklineQueue.push({ fullName: trimmed, key, resolve });
+    if (pendingSparklineQueue.length >= SPARKLINE_BATCH_MAX) {
+      flushPendingSparklineQueue();
+    } else if (pendingSparklineTimer === null) {
+      pendingSparklineTimer = setTimeout(flushPendingSparklineQueue, SPARKLINE_BATCH_DELAY_MS);
+    }
+  });
+
+  starSparklineInFlight.set(key, promise);
+  return promise;
+}
+
+export async function fetchStarSparklines(
+  fullNames: string[]
+): Promise<Record<string, StarSparklineSeries | null>> {
+  const result: Record<string, StarSparklineSeries | null> = {};
+  const missing: string[] = [];
+  const awaitingInFlight: Array<{ name: string; promise: Promise<StarSparklineSeries | null> }> = [];
+
+  for (const name of fullNames) {
+    const key = name.toLowerCase();
+    if (starSparklineClientCache.has(key)) {
+      result[name] = starSparklineClientCache.get(key) ?? null;
+    } else if (starSparklineInFlight.has(key)) {
+      awaitingInFlight.push({ name, promise: starSparklineInFlight.get(key)! });
+    } else {
+      missing.push(name);
+    }
+  }
+
+  if (missing.length > 0) {
+    const batchPromise = fetchSparklinesBatchFromServer(missing);
+    for (const name of missing) {
+      const key = name.toLowerCase();
+      starSparklineInFlight.set(
+        key,
+        batchPromise.then((map) => map[name] ?? null).catch(() => null)
+      );
+    }
+    try {
+      const fetched = await batchPromise;
+      Object.assign(result, fetched);
+    } finally {
+      for (const name of missing) {
+        starSparklineInFlight.delete(name.toLowerCase());
+      }
+    }
+  }
+
+  if (awaitingInFlight.length > 0) {
+    const settled = await Promise.all(
+      awaitingInFlight.map(async ({ name, promise }) => ({
+        name,
+        series: await promise,
+      }))
+    );
+    for (const { name, series } of settled) {
+      result[name] = series;
+    }
   }
 
   return result;

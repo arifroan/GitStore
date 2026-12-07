@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   Bookmark,
@@ -10,7 +10,12 @@ import {
   Scale,
 } from 'lucide-react';
 import type { StarSparklineSeries, StoreApp } from '../types/store';
-import { formatCompactNumber, getSourceZipUrl } from '../lib/githubApi';
+import {
+  formatCompactNumber,
+  getCachedStarSparkline,
+  getSourceZipUrl,
+  requestStarSparkline,
+} from '../lib/githubApi';
 import { computeRepoHealth, type HealthTone } from '../lib/repoHealth';
 import { useStoreQuickActions } from '../context/StoreQuickActionsContext';
 import StarGrowthSparkline from './StarGrowthSparkline';
@@ -123,7 +128,7 @@ export default function AppCard({
   isCompared = false,
   variant = 'default',
   trendingMeta,
-  showStarSparkline = false,
+  showStarSparkline = true,
   sparklineData,
   sparklineLoading = false,
   showLicenseChip = false,
@@ -134,6 +139,70 @@ export default function AppCard({
   onToggleCompare,
 }: AppCardProps) {
   const [imgError, setImgError] = useState(false);
+  const cardRef = useRef<HTMLElement | null>(null);
+  const fullName = `${app.owner}/${app.repo}`;
+  const isExternalSparkline = sparklineData !== undefined || sparklineLoading;
+
+  const [autoSparkline, setAutoSparkline] = useState<
+    StarSparklineSeries | null | undefined
+  >(() =>
+    showStarSparkline && !isExternalSparkline
+      ? getCachedStarSparkline(fullName)
+      : undefined
+  );
+
+  useEffect(() => {
+    if (!showStarSparkline || isExternalSparkline) return;
+
+    const cached = getCachedStarSparkline(fullName);
+    if (cached !== undefined) {
+      setAutoSparkline(cached);
+      return;
+    }
+
+    setAutoSparkline(undefined);
+    let cancelled = false;
+    let started = false;
+
+    const triggerLoad = () => {
+      if (started || cancelled) return;
+      started = true;
+      void requestStarSparkline(fullName).then((series) => {
+        if (!cancelled) {
+          setAutoSparkline(series);
+        }
+      });
+    };
+
+    const node = cardRef.current;
+    if (typeof IntersectionObserver !== 'undefined' && node) {
+      const observer = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((entry) => entry.isIntersecting)) {
+            observer.disconnect();
+            triggerLoad();
+          }
+        },
+        { rootMargin: '240px 0px' }
+      );
+      observer.observe(node);
+      return () => {
+        cancelled = true;
+        observer.disconnect();
+      };
+    }
+
+    triggerLoad();
+    return () => {
+      cancelled = true;
+    };
+  }, [fullName, showStarSparkline, isExternalSparkline]);
+
+  const resolvedSparklineData = isExternalSparkline ? sparklineData : autoSparkline;
+  const resolvedSparklineLoading = isExternalSparkline
+    ? sparklineLoading
+    : autoSparkline === undefined;
+
   const quickActions = useStoreQuickActions();
   const isMenuOpen = quickActions?.activeMenuAppId === app.id;
 
@@ -157,9 +226,9 @@ export default function AppCard({
     RING_CIRCUMFERENCE - (health.score / 100) * RING_CIRCUMFERENCE;
 
   if (variant === 'trending') {
-    const fullName = `${app.owner}/${app.repo}`;
     return (
       <article
+        ref={cardRef}
         onContextMenu={handleCardContextMenu}
         className={`group relative flex flex-col justify-between rounded-xl border bg-white dark:bg-[#121620] p-5 shadow-xs transition-[transform,box-shadow,border-color] duration-300 ease-[cubic-bezier(0.34,1.56,0.64,1)] will-change-transform hover:z-10 hover:-translate-y-1.5 hover:scale-[1.018] hover:shadow-lg hover:shadow-slate-900/10 dark:hover:shadow-black/45 active:translate-y-0 active:scale-[0.995] active:duration-100 motion-reduce:transition-none motion-reduce:hover:transform-none motion-reduce:active:transform-none ${
           isMenuOpen
@@ -211,12 +280,12 @@ export default function AppCard({
             {app.tagline || 'No description provided on GitHub.'}
           </p>
 
-          {/* 30-Day Star Growth Sparkline */}
+          {/* 30-Day Star Growth Line Chart */}
           {showStarSparkline && (
             <StarGrowthSparkline
               repoFullName={fullName}
-              data={sparklineData}
-              loading={sparklineLoading}
+              data={resolvedSparklineData}
+              loading={resolvedSparklineLoading}
             />
           )}
         </div>
@@ -317,6 +386,7 @@ export default function AppCard({
 
   return (
     <article
+      ref={cardRef}
       onContextMenu={handleCardContextMenu}
       className={`group relative flex flex-col bg-white dark:bg-[#121620] border rounded-xl overflow-hidden shadow-xs transition-[transform,box-shadow,border-color] duration-300 ease-[cubic-bezier(0.34,1.56,0.64,1)] will-change-transform hover:z-10 hover:-translate-y-1.5 hover:scale-[1.018] hover:shadow-lg hover:shadow-slate-900/10 dark:hover:shadow-black/45 active:translate-y-0 active:scale-[0.995] active:duration-100 motion-reduce:transition-none motion-reduce:hover:transform-none motion-reduce:active:transform-none ${
         isMenuOpen
@@ -516,9 +586,9 @@ export default function AppCard({
 
         {showStarSparkline && (
           <StarGrowthSparkline
-            repoFullName={`${app.owner}/${app.repo}`}
-            data={sparklineData}
-            loading={sparklineLoading}
+            repoFullName={fullName}
+            data={resolvedSparklineData}
+            loading={resolvedSparklineLoading}
           />
         )}
 

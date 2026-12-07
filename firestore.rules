@@ -1220,6 +1220,8 @@ service cloud.firestore {
               'githubUsername',
               'avatarUrl',
               'coverUrl',
+              'isVerified',
+              'verificationLabel',
               'headline',
               'bio',
               'role',
@@ -1690,7 +1692,13 @@ service cloud.firestore {
               'githubUsername',
               'photoUrl',
               'coverUrl',
+              'isVerified',
+              'verificationLabel',
               'provider',
+              'starsAutoImport',
+              'starsUsername',
+              'starsCollectionId',
+              'starsLastSyncedAt',
               'headline',
               'bio',
               'role',
@@ -1707,6 +1715,11 @@ service cloud.firestore {
               'accountPrivacy',
               'updatedAt'
             ])
+            && (
+              !('starsLastSyncedAt' in incoming().diff(existing()).affectedKeys())
+              || !('starsLastSyncedAt' in incoming())
+              || incoming().starsLastSyncedAt == request.time
+            )
             // Enforce 14-day username rename cooldown when modifying an already-claimed handle
             && (
               !('publicProfileSlug' in incoming().diff(existing()).affectedKeys())
@@ -1722,6 +1735,7 @@ service cloud.firestore {
             )
             && (
               !('usernameChangedAt' in incoming().diff(existing()).affectedKeys())
+              || (!('usernameChangedAt' in incoming()) && existing().usernameChangedAt == null)
               || incoming().usernameChangedAt == request.time
             )
           )

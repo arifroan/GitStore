@@ -1,7 +1,7 @@
-import { useId } from 'react';
+import { TrendingUp } from 'lucide-react';
 import {
-  Area,
-  AreaChart,
+  Line,
+  LineChart,
   ResponsiveContainer,
   Tooltip,
   YAxis,
@@ -28,6 +28,8 @@ interface SparklineTooltipProps {
   active?: boolean;
   payload?: Array<{ payload?: StarSparklinePoint }>;
 }
+
+type TrendDirection = 'rising' | 'steady' | 'quiet';
 
 function isSparklineSeries(value: SparklineInput): value is StarSparklineSeries {
   return 'totalAdded30d' in value;
@@ -69,20 +71,59 @@ function normalizeSparklineInput(
   };
 }
 
+function computeTrendMomentum(
+  points: StarSparklinePoint[],
+  totalAdded: number
+): { direction: TrendDirection; momentumLabel: string | null } {
+  if (totalAdded <= 0 || points.length < 4) {
+    return { direction: 'quiet', momentumLabel: null };
+  }
+
+  const midpoint = Math.floor(points.length / 2);
+  let priorHalf = 0;
+  let recentHalf = 0;
+
+  for (let i = 0; i < points.length; i += 1) {
+    const stars = points[i]?.stars ?? 0;
+    if (i < midpoint) {
+      priorHalf += stars;
+    } else {
+      recentHalf += stars;
+    }
+  }
+
+  const isRising =
+    (priorHalf > 0 && recentHalf >= priorHalf * 1.15 && recentHalf >= 3) ||
+    (priorHalf === 0 && recentHalf >= 5);
+
+  if (isRising) {
+    if (priorHalf >= 5) {
+      const pct = Math.min(999, Math.round(((recentHalf - priorHalf) / priorHalf) * 100));
+      return {
+        direction: 'rising',
+        momentumLabel: pct >= 15 ? `Rising +${pct}%` : 'Rising',
+      };
+    }
+    return { direction: 'rising', momentumLabel: 'Rising' };
+  }
+
+  return { direction: 'steady', momentumLabel: null };
+}
+
 function SparklineTooltip({ active, payload }: SparklineTooltipProps) {
   if (!active || !payload || payload.length === 0) return null;
   const pt = payload[0]?.payload;
   if (!pt) return null;
 
   return (
-    <div className="rounded-md border border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-[#161B27]/95 px-2.5 py-1.5 shadow-md text-[11px] font-mono tabular-nums pointer-events-none">
+    <div className="rounded-md border border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-[#161B27]/95 px-2 py-1.5 shadow-md text-[11px] font-mono tabular-nums pointer-events-none whitespace-nowrap">
       <div className="text-slate-500 dark:text-slate-400">{pt.label}</div>
-      <div className="mt-0.5 flex items-center gap-2">
+      <div className="mt-0.5 flex items-center gap-1.5">
         <span className="font-semibold text-[#111318] dark:text-slate-100">
-          +{pt.stars.toLocaleString('en-US')}
+          +{pt.stars.toLocaleString('en-US')}/d
         </span>
         <span className="text-slate-400 dark:text-slate-500">
-          ({pt.cumulative.toLocaleString('en-US')} in 30d)
+          · {pt.cumulative.toLocaleString('en-US')} total
         </span>
       </div>
     </div>
@@ -97,8 +138,6 @@ export default function StarGrowthSparkline({
   variant = 'card',
 }: StarGrowthSparklineProps) {
   const { isDark } = useTheme();
-  const rawGradientId = useId();
-  const gradientId = `spark-${rawGradientId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
 
   const normalized = normalizeSparklineInput(data, repoFullName);
   const wrapperClass =
@@ -115,7 +154,7 @@ export default function StarGrowthSparkline({
         aria-label={`Loading 30-day star growth for ${repoFullName || 'repository'}`}
       >
         <div className="flex items-center justify-between gap-2 text-[11px] mb-1.5">
-          <span className="text-slate-400 dark:text-slate-500">30d star growth</span>
+          <span className="text-slate-400 dark:text-slate-500">30d star trend</span>
           <span className="h-3 w-12 rounded bg-slate-100 dark:bg-slate-800 animate-pulse" />
         </div>
         <div
@@ -129,7 +168,7 @@ export default function StarGrowthSparkline({
     return (
       <div className={wrapperClass}>
         <div className="flex items-center justify-between gap-2 text-[11px] mb-1.5">
-          <span className="text-slate-500 dark:text-slate-400">30d star growth</span>
+          <span className="text-slate-500 dark:text-slate-400">30d star trend</span>
           <span className="font-mono text-slate-400 dark:text-slate-500 tabular-nums">
             —
           </span>
@@ -137,74 +176,113 @@ export default function StarGrowthSparkline({
         <div
           className={`${chartHeightClass} flex items-center justify-center border-b border-dashed border-slate-200 dark:border-slate-800 text-[11px] text-slate-400 dark:text-slate-500`}
         >
-          {error ? 'Unable to load 30d history' : '30-day history unavailable'}
+          {error ? 'Unable to load 30d history' : '30-day trend unavailable'}
         </div>
       </div>
     );
   }
 
   const totalAdded = normalized.totalAdded;
-  const maxCumulative =
-    normalized.points[normalized.points.length - 1]?.cumulative ?? 0;
+  const lastIndex = normalized.points.length - 1;
+  const maxCumulative = normalized.points[lastIndex]?.cumulative ?? 0;
+  const { direction, momentumLabel } = computeTrendMomentum(
+    normalized.points,
+    totalAdded
+  );
 
   const strokeColor =
-    totalAdded > 0
+    direction === 'rising'
       ? isDark
-        ? '#60A5FA'
-        : '#1D4ED8'
-      : isDark
-        ? '#64748B'
-        : '#94A3B8';
+        ? '#34D399'
+        : '#059669'
+      : direction === 'steady'
+        ? isDark
+          ? '#60A5FA'
+          : '#1D4ED8'
+        : isDark
+          ? '#64748B'
+          : '#94A3B8';
 
-  const fillStartOpacity = totalAdded > 0 ? (isDark ? 0.24 : 0.16) : 0.08;
+  const deltaTextClass =
+    direction === 'rising'
+      ? 'text-emerald-700 dark:text-emerald-400'
+      : direction === 'steady'
+        ? 'text-[#1D4ED8] dark:text-[#60A5FA]'
+        : 'text-slate-400 dark:text-slate-500';
+
+  const renderEndDot = (dotProps: {
+    cx?: number;
+    cy?: number;
+    index?: number;
+  }) => {
+    if (
+      totalAdded <= 0 ||
+      dotProps.index !== lastIndex ||
+      typeof dotProps.cx !== 'number' ||
+      typeof dotProps.cy !== 'number'
+    ) {
+      return <g key={`spark-dot-${dotProps.index ?? 0}`} />;
+    }
+    return (
+      <circle
+        key={`spark-end-${dotProps.index}`}
+        cx={dotProps.cx}
+        cy={dotProps.cy}
+        r={2.75}
+        fill={strokeColor}
+        stroke={isDark ? '#121620' : '#FFFFFF'}
+        strokeWidth={1.5}
+      />
+    );
+  };
 
   return (
     <div
       className={wrapperClass}
       role="img"
-      aria-label={`30-day star growth sparkline for ${normalized.fullName}: ${
+      aria-label={`30-day star growth line chart for ${normalized.fullName}: ${
         totalAdded > 0
           ? `+${totalAdded.toLocaleString('en-US')} stars`
           : '0 recorded stars'
-      } in the last ${normalized.windowLabel}`}
+      } in the last ${normalized.windowLabel}${momentumLabel ? ` (${momentumLabel})` : ''}`}
     >
       <div className="flex items-center justify-between gap-2 text-[11px] mb-1">
-        <span className="text-slate-500 dark:text-slate-400">
-          {normalized.windowLabel} star growth
-        </span>
+        <div className="flex items-center gap-1.5 min-w-0 truncate">
+          <span className="text-slate-500 dark:text-slate-400 truncate">
+            {normalized.windowLabel} star trend
+          </span>
+          {momentumLabel && (
+            <>
+              <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                ·
+              </span>
+              <span className="inline-flex items-center gap-0.5 font-mono font-medium text-emerald-700 dark:text-emerald-400 tabular-nums whitespace-nowrap shrink-0">
+                <TrendingUp className="w-3 h-3 shrink-0" aria-hidden="true" />
+                <span>{momentumLabel}</span>
+              </span>
+            </>
+          )}
+        </div>
         <span
-          className={`font-mono font-medium tabular-nums ${
-            totalAdded > 0
-              ? 'text-[#1D4ED8] dark:text-[#60A5FA]'
-              : 'text-slate-400 dark:text-slate-500'
-          }`}
+          className={`font-mono font-medium tabular-nums whitespace-nowrap shrink-0 ${deltaTextClass}`}
         >
           {totalAdded > 0 ? `+${formatCompactNumber(totalAdded)}` : '0'}
         </span>
       </div>
 
-      <div className={`${chartHeightClass} w-full`}>
-        <ResponsiveContainer width="100%" height="100%">
-          <AreaChart
+      <div className={`${chartHeightClass} w-full min-w-0`}>
+        <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+          <LineChart
             data={normalized.points}
-            margin={{ top: 3, right: 2, left: 2, bottom: 2 }}
+            margin={{ top: 5, right: 5, left: 3, bottom: 4 }}
           >
-            <defs>
-              <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
-                <stop
-                  offset="0%"
-                  stopColor={strokeColor}
-                  stopOpacity={fillStartOpacity}
-                />
-                <stop offset="100%" stopColor={strokeColor} stopOpacity={0} />
-              </linearGradient>
-            </defs>
             <YAxis
               hide
               domain={[0, maxCumulative > 0 ? maxCumulative : 1]}
             />
             <Tooltip
               content={<SparklineTooltip />}
+              wrapperStyle={{ zIndex: 30, pointerEvents: 'none' }}
               cursor={{
                 stroke: isDark ? '#334155' : '#CBD5E1',
                 strokeWidth: 1,
@@ -212,22 +290,23 @@ export default function StarGrowthSparkline({
               }}
               isAnimationActive={false}
             />
-            <Area
+            <Line
               type="monotone"
               dataKey="cumulative"
               stroke={strokeColor}
-              strokeWidth={1.75}
-              fill={`url(#${gradientId})`}
-              dot={false}
+              strokeWidth={2}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              dot={renderEndDot}
               activeDot={{
-                r: 3,
+                r: 3.5,
                 fill: strokeColor,
                 stroke: isDark ? '#121620' : '#FFFFFF',
                 strokeWidth: 1.5,
               }}
               isAnimationActive={false}
             />
-          </AreaChart>
+          </LineChart>
         </ResponsiveContainer>
       </div>
 
@@ -240,3 +319,4 @@ export default function StarGrowthSparkline({
     </div>
   );
 }
+
