@@ -5,11 +5,13 @@ import {
   Bookmark,
   BookOpen,
   Check,
+  ChevronDown,
   ChevronRight,
   Clock,
   Copy,
   Download,
   ExternalLink,
+  FileText,
   GitCommitHorizontal,
   GitCompareArrows,
   Globe,
@@ -343,6 +345,11 @@ export default function RepoDetailView({
   const [starHistoryLoading, setStarHistoryLoading] = useState(true);
   const [starHistoryError, setStarHistoryError] = useState<string | null>(null);
   const [showLicenseText, setShowLicenseText] = useState(false);
+  const [latestChangelogExpanded, setLatestChangelogExpanded] = useState(false);
+  const [latestChangelogFullHeight, setLatestChangelogFullHeight] = useState(false);
+  const [changelogCopied, setChangelogCopied] = useState(false);
+  const [expandedReleaseNotes, setExpandedReleaseNotes] = useState<Record<number, boolean>>({});
+  const changelogCopiedTimerRef = useRef<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -443,6 +450,14 @@ export default function RepoDetailView({
       window.clearTimeout(copyLinkTimerRef.current);
       copyLinkTimerRef.current = null;
     }
+    if (changelogCopiedTimerRef.current !== null) {
+      window.clearTimeout(changelogCopiedTimerRef.current);
+      changelogCopiedTimerRef.current = null;
+    }
+    setLatestChangelogExpanded(false);
+    setLatestChangelogFullHeight(false);
+    setChangelogCopied(false);
+    setExpandedReleaseNotes({});
     setInstallMethodId('');
     setTargetInstallOS(detectedOS);
     setFailedHeaderContributorAvatars({});
@@ -1912,11 +1927,22 @@ export default function RepoDetailView({
                   {formatCompactNumber(forks)}
                 </div>
               </div>
-              <div>
+              <div
+                title={
+                  latestRelease?.published_at
+                    ? formatFullDateTime(latestRelease.published_at)
+                    : undefined
+                }
+              >
                 <div className="text-xs text-slate-500 dark:text-slate-400">Latest Release</div>
                 <div className="mt-0.5 font-mono text-base font-medium text-[#111318] dark:text-slate-100 tabular-nums truncate">
                   {latestRelease?.tag_name || initialApp?.latestVersion || defaultBranch}
                 </div>
+                {latestRelease?.published_at && (
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
+                    {formatShortDate(latestRelease.published_at)}
+                  </div>
+                )}
               </div>
               <div title={formatFullDateTime(lastCommitTimestamp)}>
                 <div className="text-xs text-slate-500 dark:text-slate-400">Last Commit</div>
@@ -1930,6 +1956,243 @@ export default function RepoDetailView({
                 )}
               </div>
             </div>
+
+            {/* Expandable Latest Release Changelog */}
+            {loading && !latestRelease ? (
+              <div className="mt-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] px-4 sm:px-5 py-3.5 animate-pulse flex items-center justify-between gap-4">
+                <div className="space-y-1.5 min-w-0">
+                  <div className="h-3.5 w-48 bg-slate-100 dark:bg-slate-800 rounded" />
+                  <div className="h-3 w-32 bg-slate-100 dark:bg-slate-800 rounded" />
+                </div>
+                <div className="h-4 w-28 bg-slate-100 dark:bg-slate-800 rounded shrink-0" />
+              </div>
+            ) : latestRelease ? (
+              (() => {
+                const rawChangelog = (latestRelease.body ?? '').trim();
+                const hasChangelog = rawChangelog.length > 0;
+                const isLongChangelog = rawChangelog.length > 1400;
+                const lineCount = hasChangelog
+                  ? rawChangelog.split(/\r?\n/).filter((line) => line.trim().length > 0).length
+                  : 0;
+                const releaseTitle =
+                  latestRelease.name &&
+                  latestRelease.name.trim() !== latestRelease.tag_name.trim()
+                    ? latestRelease.name.trim()
+                    : null;
+                const safeReleaseUrl = toSafeExternalUrl(latestRelease.html_url);
+
+                const handleCopyChangelog = () => {
+                  if (!hasChangelog) return;
+                  const finishCopy = () => {
+                    setChangelogCopied(true);
+                    if (changelogCopiedTimerRef.current !== null) {
+                      window.clearTimeout(changelogCopiedTimerRef.current);
+                    }
+                    changelogCopiedTimerRef.current = window.setTimeout(() => {
+                      setChangelogCopied(false);
+                      changelogCopiedTimerRef.current = null;
+                    }, 2000);
+                  };
+                  if (navigator.clipboard?.writeText) {
+                    void navigator.clipboard.writeText(rawChangelog).then(finishCopy).catch(() => {});
+                  }
+                };
+
+                return (
+                  <section
+                    aria-label="Latest release changelog"
+                    className="mt-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] overflow-hidden"
+                  >
+                    <button
+                      id="latest-release-changelog-toggle"
+                      type="button"
+                      aria-expanded={latestChangelogExpanded}
+                      aria-controls="latest-release-changelog-panel"
+                      onClick={() => setLatestChangelogExpanded((prev) => !prev)}
+                      className="w-full min-h-[52px] px-4 sm:px-5 py-3.5 text-left flex items-center justify-between gap-4 hover:bg-[#F8F9FB] dark:hover:bg-[#161B28] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#1D4ED8] dark:focus-visible:outline-[#60A5FA] transition-colors duration-150 cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <FileText
+                            className="w-4 h-4 text-[#1D4ED8] dark:text-[#60A5FA] shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span className="font-display text-sm font-semibold text-[#111318] dark:text-slate-100">
+                            Latest Release Changelog
+                          </span>
+                          <span className="font-mono text-xs font-medium text-[#1D4ED8] dark:text-[#60A5FA] tabular-nums">
+                            {latestRelease.tag_name}
+                          </span>
+                          {releaseTitle && (
+                            <>
+                              <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
+                                ·
+                              </span>
+                              <span className="text-xs text-slate-600 dark:text-slate-300 truncate max-w-[260px] sm:max-w-[360px]">
+                                {releaseTitle}
+                              </span>
+                            </>
+                          )}
+                          {latestRelease.prerelease && (
+                            <>
+                              <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
+                                ·
+                              </span>
+                              <span className="text-xs font-medium text-amber-700 dark:text-amber-400">
+                                Pre-release
+                              </span>
+                            </>
+                          )}
+                        </div>
+                        <div className="mt-1 pl-6 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                          <span>
+                            Released {formatRelativeDate(latestRelease.published_at)} (
+                            {formatShortDate(latestRelease.published_at)})
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            {hasChangelog
+                              ? `${lineCount} ${lineCount === 1 ? 'line' : 'lines'} of release notes`
+                              : 'No changelog text provided'}
+                          </span>
+                        </div>
+                      </div>
+
+                      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#1D4ED8] dark:text-[#60A5FA] whitespace-nowrap shrink-0">
+                        <span className="hidden sm:inline">
+                          {latestChangelogExpanded ? 'Hide changelog' : 'Show full changelog'}
+                        </span>
+                        <span className="sm:hidden">
+                          {latestChangelogExpanded ? 'Hide' : 'Expand'}
+                        </span>
+                        <ChevronDown
+                          className={`w-4 h-4 transition-transform duration-150 ${
+                            latestChangelogExpanded ? 'rotate-180' : ''
+                          }`}
+                          aria-hidden="true"
+                        />
+                      </span>
+                    </button>
+
+                    <AnimatePresence initial={false}>
+                      {latestChangelogExpanded && (
+                        <motion.div
+                          id="latest-release-changelog-panel"
+                          role="region"
+                          aria-labelledby="latest-release-changelog-toggle"
+                          initial={
+                            prefersReducedMotion
+                              ? { opacity: 1 }
+                              : { opacity: 0, y: -4 }
+                          }
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={
+                            prefersReducedMotion
+                              ? { opacity: 1 }
+                              : { opacity: 0, y: -4 }
+                          }
+                          transition={
+                            prefersReducedMotion
+                              ? { duration: 0 }
+                              : { duration: 0.16, ease: [0.16, 1, 0.3, 1] }
+                          }
+                          className="border-t border-slate-200/80 dark:border-slate-800/80 bg-[#FAFBFD] dark:bg-[#0E121B]"
+                        >
+                          <div
+                            className={`px-4 sm:px-6 py-5 ${
+                              isLongChangelog && !latestChangelogFullHeight
+                                ? 'max-h-[460px] overflow-y-auto refined-scrollbar'
+                                : ''
+                            }`}
+                          >
+                            {hasChangelog ? (
+                              <SafeMarkdown
+                                content={rawChangelog}
+                                owner={owner}
+                                repo={repo}
+                                branch={defaultBranch}
+                                idPrefix={`latest-changelog-${latestRelease.id}`}
+                              />
+                            ) : (
+                              <p className="text-sm text-slate-600 dark:text-slate-400">
+                                No changelog text was published for{' '}
+                                <span className="font-mono text-[#111318] dark:text-slate-200">
+                                  {latestRelease.tag_name}
+                                </span>
+                                . Open the release on GitHub to inspect commit history and artifacts.
+                              </p>
+                            )}
+                          </div>
+
+                          <div className="px-4 sm:px-5 py-3 border-t border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#121620] flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <div className="flex flex-wrap items-center gap-3">
+                              {isLongChangelog && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setLatestChangelogFullHeight((prev) => !prev)
+                                  }
+                                  className="font-medium text-[#1D4ED8] dark:text-[#60A5FA] hover:underline underline-offset-2 whitespace-nowrap cursor-pointer"
+                                >
+                                  {latestChangelogFullHeight
+                                    ? 'Scroll within box'
+                                    : 'Expand full height'}
+                                </button>
+                              )}
+                              {hasChangelog && (
+                                <button
+                                  type="button"
+                                  onClick={handleCopyChangelog}
+                                  className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-300 hover:text-[#111318] dark:hover:text-white whitespace-nowrap cursor-pointer"
+                                >
+                                  {changelogCopied ? (
+                                    <>
+                                      <Check
+                                        className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400"
+                                        aria-hidden="true"
+                                      />
+                                      <span>Copied</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                                      <span>Copy changelog</span>
+                                    </>
+                                  )}
+                                </button>
+                              )}
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-3">
+                              {releases.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleSelectTab('releases')}
+                                  className="font-medium text-slate-600 dark:text-slate-300 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] whitespace-nowrap cursor-pointer tabular-nums"
+                                >
+                                  All releases ({releases.length})
+                                </button>
+                              )}
+                              {safeReleaseUrl && (
+                                <a
+                                  href={safeReleaseUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 font-medium text-[#1D4ED8] dark:text-[#60A5FA] hover:underline underline-offset-2 whitespace-nowrap"
+                                >
+                                  <span>View on GitHub</span>
+                                  <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                                </a>
+                              )}
+                            </div>
+                          </div>
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+                  </section>
+                );
+              })()
+            ) : null}
 
             {/* 12-Month Release Frequency Sparkline */}
             <ReleaseFrequencySparkline
@@ -2305,17 +2568,50 @@ export default function RepoDetailView({
                           </div>
                         )}
 
-                        {rel.body && (
-                          <div className="px-6 py-5 border-t border-slate-100 dark:border-slate-800/80 bg-[#FAFBFD] dark:bg-[#0E121B]">
-                            <SafeMarkdown
-                              content={rel.body.slice(0, 2200)}
-                              owner={owner}
-                              repo={repo}
-                              branch={defaultBranch}
-                              idPrefix={`release-${rel.id}`}
-                            />
-                          </div>
-                        )}
+                        {rel.body && (() => {
+                          const isTruncatable = rel.body.length > 2200;
+                          const isExpanded = Boolean(expandedReleaseNotes[rel.id]);
+                          const displayedBody =
+                            isTruncatable && !isExpanded
+                              ? rel.body.slice(0, 2200)
+                              : rel.body;
+
+                          return (
+                            <div className="px-6 py-5 border-t border-slate-100 dark:border-slate-800/80 bg-[#FAFBFD] dark:bg-[#0E121B]">
+                              <SafeMarkdown
+                                content={displayedBody}
+                                owner={owner}
+                                repo={repo}
+                                branch={defaultBranch}
+                                idPrefix={`release-${rel.id}`}
+                              />
+                              {isTruncatable && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedReleaseNotes((prev) => ({
+                                      ...prev,
+                                      [rel.id]: !prev[rel.id],
+                                    }))
+                                  }
+                                  className="mt-4 inline-flex items-center gap-1 text-xs font-medium text-[#1D4ED8] dark:text-[#60A5FA] hover:underline underline-offset-2 cursor-pointer"
+                                >
+                                  <span>
+                                    {isExpanded
+                                      ? 'Show shorter release notes'
+                                      : 'Show full changelog text'}
+                                  </span>
+                                  <ChevronDown
+                                    className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                                      isExpanded ? 'rotate-180' : ''
+                                    }`}
+                                    aria-hidden="true"
+                                  />
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </section>
                     ))
                   )}
