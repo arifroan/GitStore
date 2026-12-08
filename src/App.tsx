@@ -2018,19 +2018,10 @@ export default function App() {
       updatedAt: new Date().toISOString(),
     };
 
-    // If claiming or renaming a @username, run the atomic claim & 14-day cooldown transaction FIRST
-    let publishResult: { slug: string; renamed: boolean; usernameChangedAt: string | null } | null = null;
-    if (nextProfileDraft.publicProfileEnabled && nextProfileDraft.publicProfileSlug) {
-      publishResult = await syncPublicProjectionIfEnabled(nextProfileDraft, nextPrivacy);
-    }
-
-    const resolvedChangedAt =
-      publishResult?.renamed && publishResult.usernameChangedAt
-        ? publishResult.usernameChangedAt
-        : userProfile.usernameChangedAt ?? null;
-    const resolvedSlug = publishResult?.slug ?? patch.username;
-
-    await updateUserDeveloperProfile(user, {
+    const isChangingHandle = Boolean(
+      patch.username && patch.username !== userProfile.publicProfileSlug
+    );
+    const editableUserPatch = {
       displayName: patch.displayName,
       githubUsername: patch.githubUsername,
       photoUrl: patch.photoUrl,
@@ -2043,11 +2034,32 @@ export default function App() {
       socialLinks: patch.socialLinks,
       featuredRepoIds: patch.featuredRepoIds,
       featuredCollectionIds: patch.featuredCollectionIds,
-      ...(publishResult ? {} : { publicProfileSlug: resolvedSlug }),
       publicProfileEnabled: nextProfileDraft.publicProfileEnabled,
       privacy: nextPrivacy,
       accountPrivacy: patch.accountPrivacy,
-    });
+    };
+
+    let publishResult: { slug: string; renamed: boolean; usernameChangedAt: string | null } | null = null;
+    if (isChangingHandle && nextProfileDraft.publicProfileEnabled && nextProfileDraft.publicProfileSlug) {
+      // Claiming or renaming a @username: verify availability & 14-day cooldown first
+      publishResult = await syncPublicProjectionIfEnabled(nextProfileDraft, nextPrivacy);
+      await updateUserDeveloperProfile(user, editableUserPatch);
+    } else {
+      // Save & self-heal private /users/{uid} edits (including removed avatar) first
+      await updateUserDeveloperProfile(user, {
+        ...editableUserPatch,
+        ...(nextProfileDraft.publicProfileEnabled ? {} : { publicProfileSlug: patch.username }),
+      });
+      if (nextProfileDraft.publicProfileEnabled && nextProfileDraft.publicProfileSlug) {
+        publishResult = await syncPublicProjectionIfEnabled(nextProfileDraft, nextPrivacy);
+      }
+    }
+
+    const resolvedChangedAt =
+      publishResult?.renamed && publishResult.usernameChangedAt
+        ? publishResult.usernameChangedAt
+        : userProfile.usernameChangedAt ?? null;
+    const resolvedSlug = publishResult?.slug ?? patch.username;
 
     setUserProfile({
       ...nextProfileDraft,

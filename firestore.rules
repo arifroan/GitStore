@@ -136,6 +136,7 @@ service cloud.firestore {
         && data.ownerUid.size() <= 128
         && data.ownerUid.matches('^[a-zA-Z0-9_\\-]+$')
         && data.ownerUid == userId
+        && data.ownerUid == request.auth.uid
         && data.categoryName is string
         && data.categoryName.size() >= 1
         && data.categoryName.size() <= 60
@@ -151,7 +152,16 @@ service cloud.firestore {
     }
 
     function isValidAvatarValue(val) {
-      return val is string && val.size() <= 101376;
+      return val is string
+        && (
+          val == ''
+          || (val.size() >= 9 && val.size() <= 500 && val.matches('^https://[^\\s]+$'))
+          || (
+            val.size() >= 24
+            && val.size() <= 101376
+            && val.matches('^data:image/(webp|jpeg|jpg|png);base64,[A-Za-z0-9+/=]+$')
+          )
+        );
     }
 
     // Pillar 5: Total Array Guarding for bounded tags list (max 5 items)
@@ -353,7 +363,12 @@ service cloud.firestore {
         && data.name is string
         && data.name.size() >= 1
         && data.name.size() <= 100
-        && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 500))
+        && (!('avatarUrl' in data) || (
+          data.avatarUrl is string
+          && data.avatarUrl.size() >= 9
+          && data.avatarUrl.size() <= 500
+          && data.avatarUrl.matches('^https://[^\\s]+$')
+        ))
         && (!('description' in data) || (data.description is string && data.description.size() <= 300))
         && isValidCollectionId(data.collectionId)
         && data.publicReposCount is number
@@ -1239,20 +1254,26 @@ service cloud.firestore {
         && incoming().ownerUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && existsAfter(/databases/$(database)/documents/usernames/$(slug))
+        && getAfter(/databases/$(database)/documents/usernames/$(slug)).data.ownerUid == request.auth.uid;
 
       allow update: if isVerifiedUser()
         && isValidSlug(slug)
         && isValidPublicCuratorProfile(incoming(), slug)
         && incoming().slug == existing().slug
         && incoming().ownerUid == existing().ownerUid
-        && incoming().createdAt == existing().createdAt
+        && (('createdAt' in existing() && existing().createdAt is timestamp)
+          ? incoming().createdAt == existing().createdAt
+          : incoming().createdAt == request.time)
         && (
           // Tier 1: Owner full profile & privacy projection update
+          // Uses addedKeys/changedKeys (with isValidPublicCuratorProfile enforcing full-doc hasOnly)
+          // so stale/legacy fields removed in schema migrations can always be cleaned up via deleteField().
           (
             existing().ownerUid == request.auth.uid
             && incoming().updatedAt == request.time
-            && incoming().diff(existing()).affectedKeys().hasOnly([
+            && incoming().diff(existing()).addedKeys().hasOnly([
               'displayName',
               'handleLower',
               'displayNameLower',
@@ -1261,9 +1282,6 @@ service cloud.firestore {
               'isDiscoverable',
               'githubUsername',
               'avatarUrl',
-              'coverUrl',
-              'isVerified',
-              'verificationLabel',
               'headline',
               'bio',
               'role',
@@ -1287,6 +1305,42 @@ service cloud.firestore {
               'publicCollectionsJson',
               'publicReviewsJson',
               'publicActivityJson',
+              'createdAt',
+              'updatedAt'
+            ])
+            && incoming().diff(existing()).changedKeys().hasOnly([
+              'displayName',
+              'handleLower',
+              'displayNameLower',
+              'searchPrefixes',
+              'accountPrivacy',
+              'isDiscoverable',
+              'githubUsername',
+              'avatarUrl',
+              'headline',
+              'bio',
+              'role',
+              'location',
+              'websiteUrl',
+              'socialLinksJson',
+              'preferredStack',
+              'memberSince',
+              'membershipLevel',
+              'reputationPoints',
+              'savedReposCount',
+              'collectionsCount',
+              'reviewsCount',
+              'upvotesCount',
+              'followersCount',
+              'followingCount',
+              'directoryListed',
+              'showStatistics',
+              'showFollowLists',
+              'achievementsJson',
+              'publicCollectionsJson',
+              'publicReviewsJson',
+              'publicActivityJson',
+              'createdAt',
               'updatedAt'
             ])
             && exists(/databases/$(database)/documents/users/$(request.auth.uid))
@@ -1362,7 +1416,22 @@ service cloud.firestore {
           && incoming().slug == existing().slug
           && incoming().ownerUid == existing().ownerUid
           && incoming().createdAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly([
+          && incoming().diff(existing()).addedKeys().hasOnly([
+            'fullName',
+            'owner',
+            'repo',
+            'name',
+            'description',
+            'category',
+            'language',
+            'stars',
+            'defaultBranch',
+            'pinned',
+            'note',
+            'tags',
+            'createdAt'
+          ])
+          && incoming().diff(existing()).changedKeys().hasOnly([
             'fullName',
             'owner',
             'repo',
@@ -1447,19 +1516,21 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && exists(/databases/$(database)/documents/users/$(request.auth.uid))
         && (
-          // Case A: Follower follows a public account directly
+          // Case A: Follower follows an existing, verified public account directly (and is not blocked)
           (
             incoming().followerUid == request.auth.uid
             && incoming().targetAccountPrivacy == 'public'
-            && (
-              !exists(/databases/$(database)/documents/publicProfiles/$(incoming().targetUsername))
-              || get(/databases/$(database)/documents/publicProfiles/$(incoming().targetUsername)).data.get('accountPrivacy', 'public') == 'public'
-            )
+            && exists(/databases/$(database)/documents/publicProfiles/$(incoming().targetUsername))
+            && get(/databases/$(database)/documents/publicProfiles/$(incoming().targetUsername)).data.ownerUid == incoming().targetUid
+            && get(/databases/$(database)/documents/publicProfiles/$(incoming().targetUsername)).data.get('accountPrivacy', 'public') == 'public'
+            && !exists(/databases/$(database)/documents/users/$(incoming().targetUid)/blockedUsers/$(request.auth.uid))
           )
           // Case B: Private account owner approves an existing follow request atomically
           || (
             incoming().targetUid == request.auth.uid
             && exists(/databases/$(database)/documents/followRequests/$(followId))
+            && get(/databases/$(database)/documents/followRequests/$(followId)).data.requesterUid == incoming().followerUid
+            && get(/databases/$(database)/documents/followRequests/$(followId)).data.targetUid == incoming().targetUid
             && !existsAfter(/databases/$(database)/documents/followRequests/$(followId))
           )
         );
@@ -1485,7 +1556,11 @@ service cloud.firestore {
         && isValidFollowId(requestId)
         && isValidFollowRequest(incoming(), requestId)
         && incoming().createdAt == request.time
-        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && exists(/databases/$(database)/documents/users/$(incoming().targetUid))
+        && exists(/databases/$(database)/documents/publicProfiles/$(incoming().targetUsername))
+        && get(/databases/$(database)/documents/publicProfiles/$(incoming().targetUsername)).data.ownerUid == incoming().targetUid
+        && !exists(/databases/$(database)/documents/users/$(incoming().targetUid)/blockedUsers/$(request.auth.uid));
 
       allow update: if false;
 
@@ -1600,7 +1675,8 @@ service cloud.firestore {
           && isValidId(voterUid)
           && isValidReviewHelpfulVote(incoming(), repoKey, userId, voterUid)
           && incoming().createdAt == request.time
-          && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+          && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          && exists(/databases/$(database)/documents/repoReviews/$(repoKey)/reviews/$(userId));
 
         allow update: if false;
 
@@ -1698,44 +1774,90 @@ service cloud.firestore {
         && isValidId(userId)
         && isValidUserProfile(incoming(), userId)
         && incoming().uid == existing().uid
-        && incoming().createdAt == existing().createdAt
+        && (('createdAt' in existing() && existing().createdAt is timestamp)
+          ? incoming().createdAt == existing().createdAt
+          : incoming().createdAt == request.time)
         && incoming().updatedAt == request.time
         && (
           // Action 1: Refresh sign-in profile fields and self-heal invalid/legacy fields
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'displayName',
-            'githubUsername',
-            'photoUrl',
-            'coverUrl',
-            'websiteUrl',
-            'starsUsername',
-            'starsCollectionId',
-            'provider',
-            'updatedAt'
-          ])
+          (
+            incoming().diff(existing()).addedKeys().hasOnly([
+              'displayName',
+              'githubUsername',
+              'photoUrl',
+              'websiteUrl',
+              'starsUsername',
+              'starsCollectionId',
+              'provider',
+              'createdAt',
+              'updatedAt'
+            ])
+            && incoming().diff(existing()).changedKeys().hasOnly([
+              'displayName',
+              'githubUsername',
+              'photoUrl',
+              'websiteUrl',
+              'starsUsername',
+              'starsCollectionId',
+              'provider',
+              'createdAt',
+              'updatedAt'
+            ])
+            && (
+              !('usernameChangedAt' in incoming().diff(existing()).removedKeys())
+              || !('usernameChangedAt' in existing())
+              || !(existing().usernameChangedAt is timestamp)
+            )
+            && (
+              !('publicProfileSlug' in incoming().diff(existing()).removedKeys())
+              || !('publicProfileSlug' in existing())
+              || !(existing().publicProfileSlug is string)
+              || !isValidSlug(existing().publicProfileSlug)
+            )
+          )
           // Action 2: Update GitHub Stars auto-import settings and sync timestamp
           || (
-            incoming().diff(existing()).affectedKeys().hasOnly([
+            incoming().diff(existing()).addedKeys().hasOnly([
               'starsAutoImport',
               'starsUsername',
               'starsCollectionId',
               'starsLastSyncedAt',
+              'createdAt',
+              'updatedAt'
+            ])
+            && incoming().diff(existing()).changedKeys().hasOnly([
+              'starsAutoImport',
+              'starsUsername',
+              'starsCollectionId',
+              'starsLastSyncedAt',
+              'createdAt',
               'updatedAt'
             ])
             && (
               !('starsLastSyncedAt' in incoming().diff(existing()).affectedKeys())
+              || !('starsLastSyncedAt' in incoming())
               || incoming().starsLastSyncedAt == request.time
+            )
+            && (
+              !('usernameChangedAt' in incoming().diff(existing()).removedKeys())
+              || !('usernameChangedAt' in existing())
+              || !(existing().usernameChangedAt is timestamp)
+            )
+            && (
+              !('publicProfileSlug' in incoming().diff(existing()).removedKeys())
+              || !('publicProfileSlug' in existing())
+              || !(existing().publicProfileSlug is string)
+              || !isValidSlug(existing().publicProfileSlug)
             )
           )
           // Action 3: Edit developer profile, media, featured portfolio, username & privacy settings
+          // Uses addedKeys/changedKeys (with isValidUserProfile enforcing full-doc hasOnly)
+          // so stale/legacy fields removed in schema migrations can always be cleaned up via deleteField().
           || (
-            incoming().diff(existing()).affectedKeys().hasOnly([
+            incoming().diff(existing()).addedKeys().hasOnly([
               'displayName',
               'githubUsername',
               'photoUrl',
-              'coverUrl',
-              'isVerified',
-              'verificationLabel',
               'provider',
               'starsAutoImport',
               'starsUsername',
@@ -1755,6 +1877,33 @@ service cloud.firestore {
               'publicProfileSlug',
               'usernameChangedAt',
               'accountPrivacy',
+              'createdAt',
+              'updatedAt'
+            ])
+            && incoming().diff(existing()).changedKeys().hasOnly([
+              'displayName',
+              'githubUsername',
+              'photoUrl',
+              'provider',
+              'starsAutoImport',
+              'starsUsername',
+              'starsCollectionId',
+              'starsLastSyncedAt',
+              'headline',
+              'bio',
+              'role',
+              'location',
+              'websiteUrl',
+              'socialLinksJson',
+              'preferredStack',
+              'featuredRepoIds',
+              'featuredCollectionIds',
+              'privacyJson',
+              'publicProfileEnabled',
+              'publicProfileSlug',
+              'usernameChangedAt',
+              'accountPrivacy',
+              'createdAt',
               'updatedAt'
             ])
             && (
@@ -1762,22 +1911,26 @@ service cloud.firestore {
               || !('starsLastSyncedAt' in incoming())
               || incoming().starsLastSyncedAt == request.time
             )
-            // Enforce 14-day username rename cooldown when modifying an already-claimed handle
+            // Enforce 14-day username rename cooldown when modifying an already-claimed valid handle
             && (
               !('publicProfileSlug' in incoming().diff(existing()).affectedKeys())
               || !('publicProfileSlug' in existing())
-              || existing().publicProfileSlug == null
-              || existing().publicProfileSlug == ''
+              || !(existing().publicProfileSlug is string)
+              || !isValidSlug(existing().publicProfileSlug)
               || (
                 'publicProfileSlug' in incoming()
                 && incoming().publicProfileSlug != existing().publicProfileSlug
-                && (!('usernameChangedAt' in existing()) || existing().usernameChangedAt == null || request.time >= existing().usernameChangedAt + duration.value(14, 'd'))
+                && (
+                  !('usernameChangedAt' in existing())
+                  || !(existing().usernameChangedAt is timestamp)
+                  || request.time >= existing().usernameChangedAt + duration.value(14, 'd')
+                )
                 && incoming().usernameChangedAt == request.time
               )
             )
             && (
               !('usernameChangedAt' in incoming().diff(existing()).affectedKeys())
-              || (!('usernameChangedAt' in incoming()) && existing().usernameChangedAt == null)
+              || (!('usernameChangedAt' in incoming()) && (!('usernameChangedAt' in existing()) || !(existing().usernameChangedAt is timestamp)))
               || incoming().usernameChangedAt == request.time
             )
           )
@@ -1943,7 +2096,13 @@ service cloud.firestore {
           && incoming().actorUid == request.auth.uid
           && incoming().read == false
           && incoming().createdAt == request.time
-          && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+          && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && !exists(/databases/$(database)/documents/users/$(userId)/blockedUsers/$(request.auth.uid))
+          && (
+            request.auth.uid == userId
+            || incoming().kind in ['follow', 'follow_request', 'follow_approved', 'helpful_review']
+          );
 
         allow update: if isVerifiedUser()
           && isOwner(userId)
