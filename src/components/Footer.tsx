@@ -87,6 +87,15 @@ export default function Footer({
               </li>
               <li>
                 <a
+                  href="/feed"
+                  onClick={handleLink('/feed')}
+                  className="inline-block py-0.5 hover:text-[#111318] dark:hover:text-slate-100 transition-colors"
+                >
+                  Trending Feed Reader
+                </a>
+              </li>
+              <li>
+                <a
                   href="/alternatives"
                   onClick={handleLink('/alternatives')}
                   className="inline-block py-0.5 hover:text-[#111318] dark:hover:text-slate-100 transition-colors"

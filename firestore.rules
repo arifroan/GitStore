@@ -104,6 +104,48 @@ service cloud.firestore {
         && val.matches('^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$');
     }
 
+    function isValidCategorySlug(slug) {
+      return slug is string
+        && slug.size() >= 2
+        && slug.size() <= 48
+        && slug.matches('^[a-z0-9-]+$');
+    }
+
+    function isValidFeedSubscription(data, userId, categorySlug) {
+      return data.keys().hasAll([
+          'categorySlug',
+          'ownerUid',
+          'categoryName',
+          'since',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'categorySlug',
+          'ownerUid',
+          'categoryName',
+          'since',
+          'lastReadAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidCategorySlug(data.categorySlug)
+        && data.categorySlug == categorySlug
+        && data.ownerUid is string
+        && data.ownerUid.size() >= 1
+        && data.ownerUid.size() <= 128
+        && data.ownerUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerUid == userId
+        && data.categoryName is string
+        && data.categoryName.size() >= 1
+        && data.categoryName.size() <= 60
+        && data.since is string
+        && data.since in ['daily', 'weekly', 'monthly']
+        && (!('lastReadAt' in data) || data.lastReadAt == null || data.lastReadAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidMembershipLevel(level) {
       return level is string && level in ['Explorer', 'Contributor', 'Curator', 'Expert', 'Legend'];
     }
@@ -1948,6 +1990,48 @@ service cloud.firestore {
           && isOwner(userId)
           && isValidId(userId)
           && isValidId(blockedUid)
+          && exists(/databases/$(database)/documents/users/$(userId));
+      }
+
+      // --- Subcollection: /users/{userId}/feedSubscriptions/{categorySlug} ---
+      match /feedSubscriptions/{categorySlug} {
+        allow get: if isOwner(userId)
+          && isValidId(userId)
+          && isValidCategorySlug(categorySlug)
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        // Pillar 8: Secure List Query — validates resource.data without get()/exists()
+        allow list: if isOwner(userId)
+          && isValidId(userId)
+          && resource.data.ownerUid == request.auth.uid;
+
+        allow create: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidCategorySlug(categorySlug)
+          && isValidFeedSubscription(incoming(), userId, categorySlug)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (!('lastReadAt' in incoming()) || incoming().lastReadAt == null || incoming().lastReadAt == request.time)
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidCategorySlug(categorySlug)
+          && isValidFeedSubscription(incoming(), userId, categorySlug)
+          && incoming().categorySlug == existing().categorySlug
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (!('lastReadAt' in incoming().diff(existing()).affectedKeys()) || incoming().lastReadAt == null || incoming().lastReadAt == request.time)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['categoryName', 'since', 'lastReadAt', 'updatedAt'])
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow delete: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidCategorySlug(categorySlug)
           && exists(/databases/$(database)/documents/users/$(userId));
       }
 

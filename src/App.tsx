@@ -34,6 +34,7 @@ import {
 import type {
   AccountPrivacyMode,
   BlockedUserRecord,
+  CategoryFeedSubscription,
   CollectionColor,
   ConnectedOrganization,
   FollowRequestRecord,
@@ -50,7 +51,9 @@ import type {
   SearchFilterOptions,
   StarsSyncOutcome,
   StoreApp,
+  StoreCategory,
   TopicHub,
+  TrendingSince,
   UserCommunityActivityItem,
   UserDeveloperProfile,
   UserNotification,
@@ -73,6 +76,7 @@ import QuickSearchModal from './components/QuickSearchModal';
 import AuthModal from './components/AuthModal';
 import TopRankingsSection from './components/TopRankingsSection';
 import TrendingReposSection from './components/TrendingReposSection';
+import TrendingFeedReader from './components/TrendingFeedReader';
 import TopicHubsStrip from './components/TopicHubsStrip';
 import OpenSourceAlternativesSection from './components/OpenSourceAlternativesSection';
 import DiscoveryHubSection from './components/DiscoveryHubSection';
@@ -183,6 +187,7 @@ import {
   clearSavedRepositories,
   declineFollowRequest,
   deleteConnectedOrganization,
+  deleteFeedSubscription,
   deleteLibraryCollection,
   deleteNotification,
   deleteRepoReview,
@@ -203,6 +208,7 @@ import {
   sanitizePersonalTags,
   submitModerationReport,
   subscribeBlockedUsers,
+  subscribeFeedSubscriptions,
   subscribeUserCollections,
   subscribeUserCommunityActivity,
   subscribeUserFollowRequests,
@@ -219,6 +225,7 @@ import {
   updateUserDeveloperProfile,
   updateUserStarsSyncConfig,
   upsertConnectedOrganization,
+  upsertFeedSubscription,
   upsertLibraryCollection,
   upsertSavedRepositoriesBatch,
   upsertSavedRepository,
@@ -230,6 +237,9 @@ const CONNECTED_ORGS_STORAGE_KEY = 'gitshelf_connected_orgs_v1';
 const STARS_SYNC_STORAGE_KEY = 'gitshelf_stars_sync_v1';
 const SEARCH_HISTORY_STORAGE_KEY = 'gitistore_search_history_v1';
 const REPO_VISITS_STORAGE_KEY = 'gitistore_repo_visits_v1';
+const FEED_SUBSCRIPTIONS_STORAGE_KEY = 'gitihub_feed_subscriptions_v1';
+const FEED_READ_KEYS_STORAGE_KEY = 'gitihub_feed_read_keys_v1';
+const MAX_FEED_READ_KEYS = 500;
 const MAX_SEARCH_HISTORY = 12;
 const MAX_REPO_VISITS = 60;
 const MY_STARS_COLLECTION_ID = 'col_my_stars';
@@ -536,12 +546,60 @@ export default function App() {
   const [followBusyUid, setFollowBusyUid] = useState<string | null>(null);
   const [notifications, setNotifications] = useState<UserNotification[]>([]);
   const [blockedUsers, setBlockedUsers] = useState<BlockedUserRecord[]>([]);
+  const [feedSubscriptions, setFeedSubscriptions] = useState<CategoryFeedSubscription[]>(() => {
+    try {
+      const raw = localStorage.getItem(FEED_SUBSCRIPTIONS_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter(
+        (item): item is CategoryFeedSubscription =>
+          Boolean(item && typeof item.categorySlug === 'string' && typeof item.categoryName === 'string')
+      );
+    } catch {
+      return [];
+    }
+  });
+  const [feedReadKeys, setFeedReadKeys] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(FEED_READ_KEYS_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? parsed.filter((k): k is string => typeof k === 'string').slice(0, MAX_FEED_READ_KEYS)
+        : [];
+    } catch {
+      return [];
+    }
+  });
 
   const libraryRef = useRef<LibraryItem[]>(library);
   const collectionsRef = useRef<LibraryCollection[]>(collections);
+  const feedSubscriptionsRef = useRef<CategoryFeedSubscription[]>(feedSubscriptions);
   const starsSyncConfigRef = useRef<GitHubStarsSyncConfig>(starsSyncConfig);
   const starsSyncInFlightRef = useRef(false);
   const lastAutoStarsAttemptRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    feedSubscriptionsRef.current = feedSubscriptions;
+  }, [feedSubscriptions]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        FEED_READ_KEYS_STORAGE_KEY,
+        JSON.stringify(feedReadKeys.slice(0, MAX_FEED_READ_KEYS))
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [feedReadKeys]);
+
+  const feedReadRepoKeySet = useMemo(() => new Set(feedReadKeys), [feedReadKeys]);
+  const subscribedCategorySlugs = useMemo(
+    () => new Set(feedSubscriptions.map((sub) => sub.categorySlug)),
+    [feedSubscriptions]
+  );
 
   useEffect(() => {
     libraryRef.current = library;
@@ -986,6 +1044,24 @@ export default function App() {
       setOutgoingFollowRequests([]);
       setNotifications([]);
       setBlockedUsers([]);
+      try {
+        const raw = localStorage.getItem(FEED_SUBSCRIPTIONS_STORAGE_KEY);
+        const parsed = raw ? JSON.parse(raw) : [];
+        setFeedSubscriptions(
+          Array.isArray(parsed)
+            ? parsed.filter(
+                (item): item is CategoryFeedSubscription =>
+                  Boolean(
+                    item &&
+                      typeof item.categorySlug === 'string' &&
+                      typeof item.categoryName === 'string'
+                  )
+              )
+            : []
+        );
+      } catch {
+        setFeedSubscriptions([]);
+      }
       return;
     }
 
@@ -1018,6 +1094,7 @@ export default function App() {
     let unsubscribeFollowRequests: (() => void) | null = null;
     let unsubscribeNotifications: (() => void) | null = null;
     let unsubscribeBlocked: (() => void) | null = null;
+    let unsubscribeFeedSubs: (() => void) | null = null;
 
     setSyncStatus('syncing');
     setSyncError(null);
@@ -1213,6 +1290,40 @@ export default function App() {
             setBlockedUsers(list);
           }
         });
+
+        let migratedGuestFeeds = false;
+        unsubscribeFeedSubs = subscribeFeedSubscriptions(
+          user,
+          (remoteSubs) => {
+            if (cancelled) return;
+            if (remoteSubs.length === 0 && !migratedGuestFeeds) {
+              migratedGuestFeeds = true;
+              const guestSubs = feedSubscriptionsRef.current;
+              if (guestSubs.length > 0) {
+                void Promise.allSettled(
+                  guestSubs.map((sub) =>
+                    upsertFeedSubscription(user, {
+                      categorySlug: sub.categorySlug,
+                      categoryName: sub.categoryName,
+                      since: sub.since,
+                    })
+                  )
+                ).then(() => {
+                  try {
+                    localStorage.removeItem(FEED_SUBSCRIPTIONS_STORAGE_KEY);
+                  } catch {
+                    // Ignore storage errors
+                  }
+                });
+                return;
+              }
+            }
+            setFeedSubscriptions(remoteSubs);
+          },
+          () => {
+            // Non-blocking: feed reader remains usable if sync is temporarily unavailable
+          }
+        );
       } catch (err) {
         if (!cancelled) {
           setSyncStatus('error');
@@ -1233,8 +1344,153 @@ export default function App() {
       if (unsubscribeFollowRequests) unsubscribeFollowRequests();
       if (unsubscribeNotifications) unsubscribeNotifications();
       if (unsubscribeBlocked) unsubscribeBlocked();
+      if (unsubscribeFeedSubs) unsubscribeFeedSubs();
     };
   }, [authReady, user]);
+
+  const persistGuestFeedSubscriptions = useCallback((next: CategoryFeedSubscription[]) => {
+    try {
+      localStorage.setItem(FEED_SUBSCRIPTIONS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, []);
+
+  const handleToggleFeedSubscription = useCallback(
+    (
+      categorySlug: string,
+      categoryName: Exclude<StoreCategory, 'All Apps'>,
+      since: TrendingSince = 'daily'
+    ) => {
+      const normalizedSlug = categorySlug.trim().toLowerCase();
+      const exists = feedSubscriptionsRef.current.some(
+        (sub) => sub.categorySlug === normalizedSlug
+      );
+
+      if (exists) {
+        const next = feedSubscriptionsRef.current.filter(
+          (sub) => sub.categorySlug !== normalizedSlug
+        );
+        setFeedSubscriptions(next);
+        if (user && user.emailVerified) {
+          void deleteFeedSubscription(user, normalizedSlug).catch(() => {
+            // Keep optimistic state; next snapshot reconciles
+          });
+        } else {
+          persistGuestFeedSubscriptions(next);
+        }
+      } else {
+        const nowIso = new Date().toISOString();
+        const created: CategoryFeedSubscription = {
+          categorySlug: normalizedSlug,
+          categoryName,
+          since,
+          lastReadAt: null,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        const next = [...feedSubscriptionsRef.current, created];
+        setFeedSubscriptions(next);
+        if (user && user.emailVerified) {
+          void upsertFeedSubscription(user, {
+            categorySlug: normalizedSlug,
+            categoryName,
+            since,
+          }).catch(() => {
+            // Next snapshot reconciles
+          });
+        } else {
+          persistGuestFeedSubscriptions(next);
+        }
+      }
+    },
+    [persistGuestFeedSubscriptions, user]
+  );
+
+  const handleSubscribeManyFeedCategories = useCallback(
+    (
+      categories: Array<{ slug: string; name: Exclude<StoreCategory, 'All Apps'> }>,
+      since: TrendingSince = 'daily'
+    ) => {
+      const existingSet = new Set(
+        feedSubscriptionsRef.current.map((sub) => sub.categorySlug)
+      );
+      const nowIso = new Date().toISOString();
+      const additions: CategoryFeedSubscription[] = [];
+      for (const cat of categories) {
+        const slug = cat.slug.trim().toLowerCase();
+        if (!slug || existingSet.has(slug)) continue;
+        existingSet.add(slug);
+        additions.push({
+          categorySlug: slug,
+          categoryName: cat.name,
+          since,
+          lastReadAt: null,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+      }
+      if (additions.length === 0) return;
+      const next = [...feedSubscriptionsRef.current, ...additions];
+      setFeedSubscriptions(next);
+
+      if (user && user.emailVerified) {
+        void Promise.allSettled(
+          additions.map((sub) =>
+            upsertFeedSubscription(user, {
+              categorySlug: sub.categorySlug,
+              categoryName: sub.categoryName,
+              since: sub.since,
+            })
+          )
+        );
+      } else {
+        persistGuestFeedSubscriptions(next);
+      }
+    },
+    [persistGuestFeedSubscriptions, user]
+  );
+
+  const handleMarkFeedItemRead = useCallback((repoKey: string, read: boolean) => {
+    const normalized = repoKey.trim().toLowerCase();
+    if (!normalized) return;
+    setFeedReadKeys((prev) => {
+      const filtered = prev.filter((k) => k !== normalized);
+      if (read) {
+        return [normalized, ...filtered].slice(0, MAX_FEED_READ_KEYS);
+      }
+      return filtered;
+    });
+  }, []);
+
+  const handleMarkManyFeedItemsRead = useCallback(
+    (repoKeys: string[], categorySlug?: string | null) => {
+      const normalized = repoKeys.map((k) => k.trim().toLowerCase()).filter(Boolean);
+      if (normalized.length > 0) {
+        setFeedReadKeys((prev) => {
+          const added = new Set(normalized);
+          const remaining = prev.filter((k) => !added.has(k));
+          return [...normalized, ...remaining].slice(0, MAX_FEED_READ_KEYS);
+        });
+      }
+      if (user && user.emailVerified) {
+        const targets = categorySlug
+          ? feedSubscriptionsRef.current.filter((s) => s.categorySlug === categorySlug)
+          : feedSubscriptionsRef.current;
+        void Promise.allSettled(
+          targets.map((sub) =>
+            upsertFeedSubscription(user, {
+              categorySlug: sub.categorySlug,
+              categoryName: sub.categoryName,
+              since: sub.since,
+              markReadNow: true,
+            })
+          )
+        );
+      }
+    },
+    [user]
+  );
 
   const savedSet = useMemo(() => new Set(library.map((item) => item.fullName)), [library]);
   const followingUids = useMemo(
@@ -2805,6 +3061,15 @@ export default function App() {
             { label: 'Trending', path: '/trending' },
           ],
         });
+      } else if (activeRoute.kind === 'feed') {
+        setRepoBrowseOrigin({
+          backLabel: 'Feed Reader',
+          backPath: '/feed',
+          crumbs: [
+            { label: 'Home', path: '/' },
+            { label: 'Feed Reader', path: '/feed' },
+          ],
+        });
       } else if (activeRoute.kind === 'alternatives') {
         setRepoBrowseOrigin({
           backLabel: 'OSS Alternatives',
@@ -3505,6 +3770,7 @@ export default function App() {
 
       <Header
         libraryCount={library.length}
+        feedSubscriptionCount={feedSubscriptions.length}
         pendingAlertsCount={pendingAlertsCount}
         isSignedIn={Boolean(user)}
         activeView={headerActiveView}
@@ -3707,6 +3973,10 @@ export default function App() {
               slug={activeRoute.kind === 'category-detail' ? activeRoute.slug : undefined}
               savedSet={savedSet}
               comparedSet={comparedSet}
+              subscribedCategorySlugs={subscribedCategorySlugs}
+              onToggleSubscribeCategory={(catSlug, catName) =>
+                handleToggleFeedSubscription(catSlug, catName)
+              }
               onNavigate={navigateToPath}
               onSelectApp={(selected) =>
                 openRepository(selected.owner, selected.repo, selected)
@@ -3954,6 +4224,19 @@ export default function App() {
               actions={
                 <>
                   <a
+                    href="/feed"
+                    onClick={(e) => {
+                      if (!isPlainLeftClick(e)) return;
+                      e.preventDefault();
+                      navigateToPath('/feed');
+                    }}
+                    className="px-3.5 py-2 text-xs font-medium rounded-lg border border-[#1D4ED8]/40 dark:border-[#60A5FA]/40 bg-blue-50/60 dark:bg-blue-950/30 text-[#1D4ED8] dark:text-[#60A5FA] hover:border-[#1D4ED8] dark:hover:border-[#60A5FA] transition-colors whitespace-nowrap"
+                  >
+                    {feedSubscriptions.length > 0
+                      ? `Feed Reader (${feedSubscriptions.length})`
+                      : 'Subscribe to Category Feeds'}
+                  </a>
+                  <a
                     href="/rankings"
                     onClick={(e) => {
                       if (!isPlainLeftClick(e)) return;
@@ -3988,6 +4271,24 @@ export default function App() {
               onToggleCompare={handleToggleCompare}
             />
           </>
+        ) : activeRoute.kind === 'feed' ? (
+          <TrendingFeedReader
+            subscriptions={feedSubscriptions}
+            readRepoKeys={feedReadRepoKeySet}
+            isSignedIn={Boolean(user)}
+            savedSet={savedSet}
+            comparedSet={comparedSet}
+            onNavigate={navigateToPath}
+            onSelectRepo={(selected) =>
+              openRepository(selected.owner, selected.repo, selected)
+            }
+            onToggleSave={handleToggleSave}
+            onToggleCompare={handleToggleCompare}
+            onToggleSubscribe={handleToggleFeedSubscription}
+            onSubscribeMany={handleSubscribeManyFeedCategories}
+            onMarkItemRead={handleMarkFeedItemRead}
+            onMarkManyRead={handleMarkManyFeedItemsRead}
+          />
         ) : activeRoute.kind === 'alternatives' ? (
           <>
             <PageHeader

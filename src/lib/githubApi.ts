@@ -30,6 +30,8 @@ import type {
   StarSparklineSeries,
   StoreApp,
   StoreCategory,
+  TrendingFeedItem,
+  TrendingFeedResponse,
   TrendingRepoItem,
   TrendingSince,
 } from '../types/store';
@@ -697,6 +699,98 @@ export async function fetchGitHubTrending(
     trendingClientCache.set(cacheKey, data);
   }
   return data;
+}
+
+const trendingCategoryFeedClientCache = new Map<
+  string,
+  { fetchedAtMs: number; payload: TrendingFeedResponse }
+>();
+const FEED_CLIENT_CACHE_TTL_MS = 10 * 60 * 1000;
+
+export function mapTrendingFeedItemToStoreApp(item: TrendingFeedItem): StoreApp {
+  return {
+    id: item.fullName,
+    owner: item.owner,
+    repo: item.repo,
+    name: item.repo,
+    tagline: item.description || `Trending in ${item.primaryCategoryName} on GitHub.`,
+    description:
+      item.description ||
+      'Explore documentation, releases, and source files directly from GitHub.',
+    category: item.primaryCategoryName,
+    platforms: ['macos', 'windows', 'linux'],
+    language: item.language || 'Multi-language',
+    license: item.license || 'Open Source',
+    stars: item.stars,
+    forks: item.forks,
+    openIssues: item.openIssues,
+    latestVersion: item.defaultBranch || 'main',
+    updatedAt: item.updatedAt,
+    createdAt: item.createdAt,
+    defaultBranch: item.defaultBranch || 'main',
+    coverImage:
+      CATEGORY_COVERS[item.primaryCategoryName] || CATEGORY_COVERS['Developer Tools'],
+    avatarUrl: item.avatarUrl,
+  };
+}
+
+export async function fetchTrendingCategoryFeed(
+  categorySlugs: string[],
+  since: TrendingSince = 'daily',
+  force = false
+): Promise<TrendingFeedResponse> {
+  const normalizedSlugs = Array.from(
+    new Set(categorySlugs.map((s) => s.trim().toLowerCase()).filter(Boolean))
+  ).sort();
+  if (normalizedSlugs.length === 0) {
+    return {
+      since,
+      fetchedAt: new Date().toISOString(),
+      categories: [],
+      items: [],
+      totalCount: 0,
+    };
+  }
+
+  const cacheKey = `${since}::${normalizedSlugs.join(',')}`;
+  if (!force) {
+    const cached = trendingCategoryFeedClientCache.get(cacheKey);
+    if (cached && Date.now() - cached.fetchedAtMs < FEED_CLIENT_CACHE_TTL_MS) {
+      return cached.payload;
+    }
+  }
+
+  const params = new URLSearchParams({
+    categories: normalizedSlugs.join(','),
+    since,
+  });
+  if (force) {
+    params.set('refresh', '1');
+  }
+
+  const res = await fetch(`/api/github/trending/feed?${params.toString()}`);
+  const data = await handleApiResponse<TrendingFeedResponse>(res);
+  trendingCategoryFeedClientCache.set(cacheKey, {
+    fetchedAtMs: Date.now(),
+    payload: data,
+  });
+  return data;
+}
+
+export function buildTrendingRssUrl(
+  categorySlugs: string[],
+  since: TrendingSince = 'daily'
+): string {
+  const params = new URLSearchParams({ since });
+  const normalized = Array.from(
+    new Set(categorySlugs.map((s) => s.trim().toLowerCase()).filter(Boolean))
+  );
+  if (normalized.length > 0) {
+    params.set('categories', normalized.join(','));
+  }
+  const path = `/api/github/trending/rss?${params.toString()}`;
+  if (typeof window === 'undefined') return path;
+  return `${window.location.origin}${path}`;
 }
 
 export async function fetchGitHubRepo(owner: string, repo: string): Promise<GitHubRepoResponse> {

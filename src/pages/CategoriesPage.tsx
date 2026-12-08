@@ -1,11 +1,21 @@
 import { useMemo, useState, type MouseEvent } from 'react';
-import { ArrowRight, FolderOpen, Layers, Search, SlidersHorizontal, X } from 'lucide-react';
+import {
+  ArrowRight,
+  Check,
+  FolderOpen,
+  Layers,
+  Rss,
+  Search,
+  SlidersHorizontal,
+  X,
+} from 'lucide-react';
 import PageHeader from '../components/PageHeader';
 import AppCard from '../components/AppCard';
 import {
   CATEGORY_CATALOG,
   getAppsForCategory,
   getCategoryBySlug,
+  type ConcreteCategory,
 } from '../lib/categories';
 import { isPlainLeftClick } from '../lib/profileRoutes';
 import { formatCompactNumber } from '../lib/githubApi';
@@ -15,6 +25,8 @@ interface CategoriesPageProps {
   slug?: string;
   savedSet: Set<string>;
   comparedSet: Set<string>;
+  subscribedCategorySlugs?: Set<string>;
+  onToggleSubscribeCategory?: (slug: string, name: ConcreteCategory) => void;
   onNavigate: (path: string) => void;
   onSelectApp: (app: StoreApp) => void;
   onToggleSave: (app: StoreApp) => void;
@@ -27,6 +39,8 @@ export default function CategoriesPage({
   slug,
   savedSet,
   comparedSet,
+  subscribedCategorySlugs,
+  onToggleSubscribeCategory,
   onNavigate,
   onSelectApp,
   onToggleSave,
@@ -149,8 +163,50 @@ export default function CategoriesPage({
           ]}
           onNavigate={onNavigate}
           actions={
-            <div className="flex items-center gap-2 text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-              <span>{categoryApps.length} curated apps</span>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                {categoryApps.length} curated apps
+              </span>
+              {onToggleSubscribeCategory && (() => {
+                const isSub = subscribedCategorySlugs?.has(activeCategory.slug) ?? false;
+                return (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onToggleSubscribeCategory(activeCategory.slug, activeCategory.name)
+                      }
+                      aria-pressed={isSub}
+                      className={`h-9 px-3 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                        isSub
+                          ? 'bg-[#1D4ED8] text-white hover:bg-[#1E40AF] dark:bg-[#2563EB] dark:hover:bg-[#3B82F6]'
+                          : 'border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] text-slate-700 dark:text-slate-200 hover:border-[#1D4ED8] dark:hover:border-[#60A5FA] hover:text-[#1D4ED8] dark:hover:text-[#60A5FA]'
+                      }`}
+                    >
+                      {isSub ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Subscribed to Feed</span>
+                        </>
+                      ) : (
+                        <>
+                          <Rss className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Subscribe to Feed</span>
+                        </>
+                      )}
+                    </button>
+                    {isSub && (
+                      <a
+                        href="/feed"
+                        onClick={handleLink('/feed')}
+                        className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700 inline-flex items-center gap-1.5 transition-colors"
+                      >
+                        <span>Open Reader</span>
+                      </a>
+                    )}
+                  </>
+                );
+              })()}
             </div>
           }
         />
@@ -389,15 +445,18 @@ export default function CategoriesPage({
               const apps = getAppsForCategory(cat.name);
               const topThree = [...apps].sort((a, b) => b.stars - a.stars).slice(0, 3);
               const totalStars = apps.reduce((sum, item) => sum + item.stars, 0);
+              const isSubscribed = subscribedCategorySlugs?.has(cat.slug) ?? false;
 
               return (
-                <a
+                <div
                   key={cat.slug}
-                  href={`/categories/${cat.slug}`}
-                  onClick={handleLink(`/categories/${cat.slug}`)}
                   className="group rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] hover:border-slate-300 dark:hover:border-slate-700 overflow-hidden flex flex-col justify-between transition-colors"
                 >
-                  <div>
+                  <a
+                    href={`/categories/${cat.slug}`}
+                    onClick={handleLink(`/categories/${cat.slug}`)}
+                    className="block"
+                  >
                     <div className="aspect-[16/9] bg-slate-100 dark:bg-slate-900 overflow-hidden relative">
                       <img
                         src={cat.coverImage}
@@ -412,7 +471,7 @@ export default function CategoriesPage({
                       </div>
                     </div>
 
-                    <div className="p-5">
+                    <div className="p-5 pb-3">
                       <h2 className="font-display text-base font-semibold text-[#111318] dark:text-slate-100 group-hover:text-[#1D4ED8] dark:group-hover:text-[#60A5FA] transition-colors">
                         {cat.name}
                       </h2>
@@ -426,16 +485,46 @@ export default function CategoriesPage({
                         </div>
                       )}
                     </div>
-                  </div>
+                  </a>
 
-                  <div className="px-5 pb-4 flex items-center justify-between text-xs font-medium text-[#1D4ED8] dark:text-[#60A5FA]">
-                    <span>Explore {cat.name}</span>
-                    <ArrowRight
-                      className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5"
-                      aria-hidden="true"
-                    />
+                  <div className="px-5 pb-4 pt-1 flex items-center justify-between gap-2">
+                    <a
+                      href={`/categories/${cat.slug}`}
+                      onClick={handleLink(`/categories/${cat.slug}`)}
+                      className="inline-flex items-center gap-1 text-xs font-medium text-[#1D4ED8] dark:text-[#60A5FA] hover:underline"
+                    >
+                      <span>Explore</span>
+                      <ArrowRight
+                        className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5"
+                        aria-hidden="true"
+                      />
+                    </a>
+                    {onToggleSubscribeCategory && (
+                      <button
+                        type="button"
+                        onClick={() => onToggleSubscribeCategory(cat.slug, cat.name)}
+                        aria-pressed={isSubscribed}
+                        className={`h-7 px-2.5 rounded-md text-[11px] font-medium inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                          isSubscribed
+                            ? 'bg-[#1D4ED8]/10 dark:bg-[#60A5FA]/15 text-[#1D4ED8] dark:text-[#60A5FA]'
+                            : 'border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-[#1D4ED8] dark:hover:border-[#60A5FA] hover:text-[#1D4ED8] dark:hover:text-[#60A5FA]'
+                        }`}
+                      >
+                        {isSubscribed ? (
+                          <>
+                            <Check className="w-3 h-3" aria-hidden="true" />
+                            <span>Subscribed</span>
+                          </>
+                        ) : (
+                          <>
+                            <Rss className="w-3 h-3" aria-hidden="true" />
+                            <span>Follow Feed</span>
+                          </>
+                        )}
+                      </button>
+                    )}
                   </div>
-                </a>
+                </div>
               );
             })}
           </div>

@@ -1044,6 +1044,59 @@ export interface GitHubRepoAnalyticsResponse {
   topics: AnalyticsTopicItem[];
 }
 
+export interface TrendingFeedCategoryRef {
+  slug: string;
+  name: Exclude<StoreCategory, 'All Apps'>;
+}
 
+export interface TrendingFeedItem {
+  id: string;
+  owner: string;
+  repo: string;
+  fullName: string;
+  description: string;
+  language: string;
+  languageColor: string | null;
+  stars: number;
+  forks: number;
+  starsDelta: number | null;
+  since: TrendingSince;
+  htmlUrl: string;
+  updatedAt: string;
+  createdAt?: string;
+  defaultBranch: string;
+  license: string;
+  openIssues?: number;
+  avatarUrl?: string;
+  topics: string[];
+  source: 'github-trending' | 'github-search';
+  primaryCategorySlug: string;
+  primaryCategoryName: Exclude<StoreCategory, 'All Apps'>;
+  categories: TrendingFeedCategoryRef[];
+  momentumScore: number;
+}
 
+export interface TrendingFeedCategorySummary {
+  slug: string;
+  name: Exclude<StoreCategory, 'All Apps'>;
+  count: number;
+  error?: string;
+}
 
+export interface TrendingFeedResponse {
+  since: TrendingSince;
+  fetchedAt: string;
+  categories: TrendingFeedCategorySummary[];
+  items: TrendingFeedItem[];
+  totalCount: number;
+  rateLimited?: boolean;
+}
+
+export interface CategoryFeedSubscription {
+  categorySlug: string;
+  categoryName: Exclude<StoreCategory, 'All Apps'>;
+  since: TrendingSince;
+  lastReadAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}

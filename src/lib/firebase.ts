@@ -31,6 +31,7 @@ import type {
   AccountPrivacyMode,
   AchievementBadge,
   BlockedUserRecord,
+  CategoryFeedSubscription,
   CollectionColor,
   ConnectedOrganization,
   FollowRequestRecord,
@@ -49,6 +50,8 @@ import type {
   PublicReviewSummary,
   PublishedShareSummary,
   RepoReviewItem,
+  StoreCategory,
+  TrendingSince,
   UserCommunityActivityItem,
   UserDeveloperProfile,
   UserNotification,
@@ -4513,6 +4516,7 @@ export async function deleteUserAccountData(
       { name: 'communityActivity', field: 'ownerUid' },
       { name: 'notifications', field: 'recipientUid' },
       { name: 'blockedUsers', field: 'ownerUid' },
+      { name: 'feedSubscriptions', field: 'ownerUid' },
     ] as const;
 
     for (const sub of subcollections) {
@@ -4538,5 +4542,132 @@ export async function deleteUserAccountData(
   }
 }
 
+const FEED_CATEGORY_SLUG_CLEAN = /^[a-z0-9-]{2,48}$/;
 
+function sanitizeFeedSince(val: unknown): TrendingSince {
+  if (val === 'weekly' || val === 'monthly') return val;
+  return 'daily';
+}
 
+/**
+ * Real-time subscription to /users/{user.uid}/feedSubscriptions constrained by ownerUid == user.uid.
+ */
+export function subscribeFeedSubscriptions(
+  user: User,
+  onSubscriptions: (subscriptions: CategoryFeedSubscription[]) => void,
+  onSyncError?: (err: Error) => void
+): Unsubscribe {
+  const collectionPath = `users/${user.uid}/feedSubscriptions`;
+  const subsQuery = query(
+    collection(db, 'users', user.uid, 'feedSubscriptions'),
+    where('ownerUid', '==', user.uid)
+  );
+
+  return onSnapshot(
+    subsQuery,
+    (snapshot) => {
+      const list: CategoryFeedSubscription[] = snapshot.docs
+        .map((docSnap) => {
+          const data = docSnap.data();
+          const slug = String(data.categorySlug ?? docSnap.id).trim().toLowerCase();
+          if (!FEED_CATEGORY_SLUG_CLEAN.test(slug)) return null;
+          const createdTs = data.createdAt instanceof Timestamp ? data.createdAt.toDate() : null;
+          const updatedTs = data.updatedAt instanceof Timestamp ? data.updatedAt.toDate() : null;
+          const lastReadTs = data.lastReadAt instanceof Timestamp ? data.lastReadAt.toDate() : null;
+          return {
+            categorySlug: slug,
+            categoryName: String(data.categoryName ?? slug).slice(0, 60) as Exclude<
+              StoreCategory,
+              'All Apps'
+            >,
+            since: sanitizeFeedSince(data.since),
+            lastReadAt: lastReadTs ? lastReadTs.toISOString() : null,
+            createdAt: createdTs ? createdTs.toISOString() : new Date().toISOString(),
+            updatedAt: updatedTs ? updatedTs.toISOString() : new Date().toISOString(),
+          };
+        })
+        .filter((item): item is CategoryFeedSubscription => Boolean(item));
+
+      list.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+      onSubscriptions(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, collectionPath);
+      } catch (wrapped) {
+        if (onSyncError && wrapped instanceof Error) {
+          onSyncError(wrapped);
+        }
+      }
+    }
+  );
+}
+
+/**
+ * Creates or updates a user's category feed subscription under /users/{user.uid}/feedSubscriptions/{categorySlug}.
+ */
+export async function upsertFeedSubscription(
+  user: User,
+  input: {
+    categorySlug: string;
+    categoryName: Exclude<StoreCategory, 'All Apps'>;
+    since?: TrendingSince;
+    markReadNow?: boolean;
+  }
+): Promise<void> {
+  const safeSlug = input.categorySlug.trim().toLowerCase();
+  const safeName = clampString(input.categoryName, 60);
+  if (!FEED_CATEGORY_SLUG_CLEAN.test(safeSlug) || !safeName) {
+    throw new Error('Invalid category subscription.');
+  }
+  const safeSince = sanitizeFeedSince(input.since);
+  const subPath = `users/${user.uid}/feedSubscriptions/${safeSlug}`;
+  const subRef = doc(db, 'users', user.uid, 'feedSubscriptions', safeSlug);
+
+  try {
+    const existingSnap = await getDoc(subRef);
+    if (!existingSnap.exists()) {
+      const payload: Record<string, unknown> = {
+        categorySlug: safeSlug,
+        ownerUid: user.uid,
+        categoryName: safeName,
+        since: safeSince,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (input.markReadNow) {
+        payload.lastReadAt = serverTimestamp();
+      }
+      await setDoc(subRef, payload);
+    } else {
+      const updatePayload: Record<string, unknown> = {
+        categoryName: safeName,
+        since: safeSince,
+        updatedAt: serverTimestamp(),
+      };
+      if (input.markReadNow) {
+        updatePayload.lastReadAt = serverTimestamp();
+      }
+      await updateDoc(subRef, updatePayload);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, subPath);
+  }
+}
+
+/**
+ * Deletes a user's category feed subscription under /users/{user.uid}/feedSubscriptions/{categorySlug}.
+ */
+export async function deleteFeedSubscription(
+  user: User,
+  categorySlug: string
+): Promise<void> {
+  const safeSlug = categorySlug.trim().toLowerCase();
+  if (!FEED_CATEGORY_SLUG_CLEAN.test(safeSlug)) return;
+  const subPath = `users/${user.uid}/feedSubscriptions/${safeSlug}`;
+  try {
+    await deleteDoc(doc(db, 'users', user.uid, 'feedSubscriptions', safeSlug));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, subPath);
+  }
+}

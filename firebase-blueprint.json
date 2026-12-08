@@ -1216,6 +1216,54 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "reporterUid", "targetType", "targetId", "reason", "details", "createdAt"]
+    },
+    "FeedSubscription": {
+      "title": "FeedSubscription",
+      "description": "Owner-scoped subscription to a GitiHub software category trending feed.",
+      "type": "object",
+      "properties": {
+        "categorySlug": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 48,
+          "pattern": "^[a-z0-9-]+$",
+          "description": "Canonical GitiHub category slug matching the document ID."
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID matching the parent user document."
+        },
+        "categoryName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Human-readable category display name."
+        },
+        "since": {
+          "type": "string",
+          "enum": ["daily", "weekly", "monthly"],
+          "description": "Preferred trending window for this subscription."
+        },
+        "lastReadAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Optional timestamp when the user last marked this category feed read."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when subscribed."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": ["categorySlug", "ownerUid", "categoryName", "since", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -1250,6 +1298,10 @@
     "/users/{userId}/blockedUsers/{blockedUid}": {
       "schema": { "$ref": "#/entities/BlockedUser" },
       "description": "Owner-only blocked member list."
+    },
+    "/users/{userId}/feedSubscriptions/{categorySlug}": {
+      "schema": { "$ref": "#/entities/FeedSubscription" },
+      "description": "Per-user subscribed GitHub trending category feeds."
     },
     "/sharedLibraries/{shareId}": {
       "schema": { "$ref": "#/entities/SharedLibrary" },

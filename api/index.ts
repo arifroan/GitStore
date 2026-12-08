@@ -736,6 +736,556 @@ apiRouter.get('/github/trending', async (req: Request, res: Response) => {
   res.json(fallbackPayload);
 });
 
+interface CategoryFeedSpec {
+  slug: string;
+  name: string;
+  searchQuery: string;
+  keywords: string[];
+  languages?: string[];
+}
+
+const CATEGORY_FEED_SPECS: Record<string, CategoryFeedSpec> = {
+  'developer-tools': {
+    slug: 'developer-tools',
+    name: 'Developer Tools',
+    searchQuery: '(topic:developer-tools OR topic:devtools OR topic:ide OR topic:code-editor)',
+    keywords: ['editor', 'ide', 'devtools', 'debugger', 'linter', 'formatter', 'git', 'sdk', 'api-client', 'developer'],
+  },
+  'desktop-apps': {
+    slug: 'desktop-apps',
+    name: 'Desktop Apps',
+    searchQuery: '(topic:desktop-app OR topic:tauri OR topic:electron OR topic:cross-platform-desktop)',
+    keywords: ['desktop', 'tauri', 'electron', 'macos', 'windows', 'linux', 'gui', 'native app', 'notes'],
+  },
+  'ai-local-ml': {
+    slug: 'ai-local-ml',
+    name: 'AI & Local ML',
+    searchQuery: '(topic:llm OR topic:machine-learning OR topic:local-llm OR topic:inference)',
+    keywords: ['llm', 'inference', 'transformer', 'machine learning', 'deep learning', 'ollama', 'gguf', 'vllm', 'whisper', 'diffusion', 'neural', 'model', 'ai'],
+  },
+  'automation-ai-agents': {
+    slug: 'automation-ai-agents',
+    name: 'Automation & AI Agents',
+    searchQuery: '(topic:ai-agents OR topic:agent OR topic:workflow-automation OR topic:mcp)',
+    keywords: ['agent', 'agentic', 'mcp', 'workflow', 'automation', 'orchestration', 'copilot', 'browser-use', 'crew', 'pipeline', 'n8n'],
+  },
+  'web-ui-frameworks': {
+    slug: 'web-ui-frameworks',
+    name: 'Web & UI Frameworks',
+    searchQuery: '(topic:frontend OR topic:react OR topic:ui-components OR topic:web-framework)',
+    keywords: ['react', 'vue', 'svelte', 'next.js', 'nextjs', 'tailwind', 'css', 'ui', 'component', 'frontend', 'web framework', 'vite', 'astro'],
+    languages: ['TypeScript', 'JavaScript', 'CSS'],
+  },
+  'mobile-cross-platform': {
+    slug: 'mobile-cross-platform',
+    name: 'Mobile & Cross-Platform',
+    searchQuery: '(topic:flutter OR topic:react-native OR topic:android OR topic:ios)',
+    keywords: ['flutter', 'react-native', 'expo', 'ios', 'android', 'mobile', 'swiftui', 'kotlin', 'capacitor', 'multiplatform'],
+    languages: ['Dart', 'Swift', 'Kotlin'],
+  },
+  'data-science-engineering': {
+    slug: 'data-science-engineering',
+    name: 'Data Science & Engineering',
+    searchQuery: '(topic:data-engineering OR topic:data-science OR topic:analytics OR topic:duckdb)',
+    keywords: ['data', 'analytics', 'dataframe', 'polars', 'duckdb', 'notebook', 'etl', 'parquet', 'arrow', 'sql', 'bi', 'visualization', 'pandas'],
+  },
+  'databases-backend': {
+    slug: 'databases-backend',
+    name: 'Databases & Backend',
+    searchQuery: '(topic:database OR topic:postgresql OR topic:backend OR topic:baas)',
+    keywords: ['database', 'postgres', 'sqlite', 'redis', 'sql', 'nosql', 'backend', 'api', 'server', 'orm', 'graphql', 'baas', 'auth', 'vector'],
+  },
+  'game-dev-3d-graphics': {
+    slug: 'game-dev-3d-graphics',
+    name: 'Game Dev & 3D Graphics',
+    searchQuery: '(topic:game-engine OR topic:gamedev OR topic:webgl OR topic:3d)',
+    keywords: ['game', 'engine', '3d', 'webgl', 'webgpu', 'vulkan', 'shader', 'godot', 'bevy', 'threejs', 'blender', 'graphics', 'physics'],
+  },
+  'creative-media': {
+    slug: 'creative-media',
+    name: 'Creative & Media',
+    searchQuery: '(topic:video-editor OR topic:audio OR topic:design-tool OR topic:ffmpeg)',
+    keywords: ['video', 'audio', 'ffmpeg', 'streaming', 'music', 'synth', 'daw', 'image', 'photo', 'canvas', 'design', 'svg', 'whiteboard', 'media'],
+  },
+  'cli-systems': {
+    slug: 'cli-systems',
+    name: 'CLI & Systems',
+    searchQuery: '(topic:cli OR topic:terminal OR topic:shell OR topic:command-line)',
+    keywords: ['cli', 'terminal', 'shell', 'tui', 'command-line', 'rust', 'zig', 'systems', 'kernel', 'compiler', 'posix', 'package-manager'],
+    languages: ['Rust', 'Go', 'Zig', 'C'],
+  },
+  'self-hosted': {
+    slug: 'self-hosted',
+    name: 'Self-Hosted',
+    searchQuery: '(topic:self-hosted OR topic:homelab OR topic:docker-compose)',
+    keywords: ['self-hosted', 'selfhosted', 'homelab', 'docker', 'owncloud', 'nextcloud', 'immich', 'jellyfin', 'wiki', 'bookmark', 'rss', 'dashboard'],
+  },
+  'security-privacy': {
+    slug: 'security-privacy',
+    name: 'Security & Privacy',
+    searchQuery: '(topic:security OR topic:privacy OR topic:cryptography OR topic:cybersecurity)',
+    keywords: ['security', 'privacy', 'encryption', 'cryptography', 'password', 'vault', 'vpn', 'wireguard', 'scanner', 'audit', 'pentest', 'zero-trust', 'passkey'],
+  },
+  'devops-cloud': {
+    slug: 'devops-cloud',
+    name: 'DevOps & Cloud',
+    searchQuery: '(topic:devops OR topic:kubernetes OR topic:docker OR topic:observability)',
+    keywords: ['kubernetes', 'k8s', 'docker', 'container', 'devops', 'terraform', 'ci/cd', 'observability', 'prometheus', 'grafana', 'cloud', 'proxy', 'deploy', 'infra'],
+  },
+};
+
+const FEED_CATEGORY_SLUG_REGEX = /^[a-z0-9-]{2,48}$/;
+const FEED_SLICE_CACHE_TTL_MS = 15 * 60 * 1000;
+
+interface FeedSliceItem {
+  owner: string;
+  repo: string;
+  fullName: string;
+  description: string;
+  language: string;
+  languageColor: string | null;
+  stars: number;
+  forks: number;
+  starsDelta: number | null;
+  since: 'daily' | 'weekly' | 'monthly';
+  htmlUrl: string;
+  updatedAt: string;
+  createdAt?: string;
+  defaultBranch: string;
+  license: string;
+  openIssues?: number;
+  avatarUrl?: string;
+  topics: string[];
+  source: 'github-trending' | 'github-search';
+}
+
+async function getLiveTrendingSnapshot(
+  since: 'daily' | 'weekly' | 'monthly',
+  forceRefresh: boolean
+): Promise<TrendingRepoPayloadItem[]> {
+  const cacheKey = `trending-feed-live::${since}`;
+  if (!forceRefresh) {
+    const cached = getCached(cacheKey);
+    if (cached && Array.isArray(cached.data)) {
+      return cached.data as TrendingRepoPayloadItem[];
+    }
+  }
+
+  try {
+    const trendingUrl = new URL(
+      `/trending?since=${encodeURIComponent(since)}`,
+      GITHUB_WEB_ORIGIN
+    );
+    if (trendingUrl.origin === GITHUB_WEB_ORIGIN) {
+      const response = await fetch(trendingUrl.toString(), {
+        headers: {
+          Accept: 'text/html,application/xhtml+xml',
+          'Accept-Language': 'en-US,en;q=0.9',
+          'User-Agent': 'GitiStore-GitiHub/1.0',
+        },
+      });
+      if (response.ok) {
+        const html = await response.text();
+        const parsed = parseGitHubTrendingHtml(html, since);
+        if (parsed.length > 0) {
+          setCached(cacheKey, 200, parsed, null, FEED_SLICE_CACHE_TTL_MS);
+          return parsed;
+        }
+      }
+    }
+  } catch {
+    // Non-fatal: category search queries still provide real GitHub results
+  }
+  return [];
+}
+
+function matchesCategoryTrendingItem(
+  item: TrendingRepoPayloadItem,
+  spec: CategoryFeedSpec
+): boolean {
+  const haystack = `${item.fullName} ${item.description} ${item.language}`.toLowerCase();
+  let score = 0;
+  for (const kw of spec.keywords) {
+    if (haystack.includes(kw)) {
+      score += kw.length >= 6 ? 2 : 1;
+      if (score >= 2) return true;
+    }
+  }
+  if (score >= 1 && spec.languages && spec.languages.includes(item.language)) {
+    return true;
+  }
+  return false;
+}
+
+async function fetchCategoryTrendingSlice(
+  spec: CategoryFeedSpec,
+  since: 'daily' | 'weekly' | 'monthly',
+  liveTrending: TrendingRepoPayloadItem[],
+  forceRefresh: boolean
+): Promise<{ items: FeedSliceItem[]; rateLimited: boolean; error?: string }> {
+  const cacheKey = `trending-feed-slice::${spec.slug}::${since}`;
+  if (!forceRefresh) {
+    const cached = getCached(cacheKey);
+    if (cached && cached.data && typeof cached.data === 'object') {
+      return cached.data as { items: FeedSliceItem[]; rateLimited: boolean; error?: string };
+    }
+  }
+
+  const byKey = new Map<string, FeedSliceItem>();
+
+  // 1. Pull live GitHub Trending items matching this category
+  for (const liveItem of liveTrending) {
+    if (!matchesCategoryTrendingItem(liveItem, spec)) continue;
+    const key = liveItem.fullName.toLowerCase();
+    byKey.set(key, {
+      owner: liveItem.owner,
+      repo: liveItem.repo,
+      fullName: liveItem.fullName,
+      description: liveItem.description,
+      language: liveItem.language || 'Multi-language',
+      languageColor: liveItem.languageColor,
+      stars: liveItem.stars,
+      forks: liveItem.forks,
+      starsDelta: liveItem.starsToday,
+      since,
+      htmlUrl: liveItem.htmlUrl,
+      updatedAt: liveItem.updatedAt,
+      defaultBranch: liveItem.defaultBranch || 'main',
+      license: liveItem.license || 'Open Source',
+      openIssues: liveItem.openIssues,
+      avatarUrl: liveItem.avatarUrl,
+      topics: [],
+      source: 'github-trending',
+    });
+  }
+
+  // 2. Query real GitHub Search API for freshly active rising repositories in this category
+  const pushedDays = since === 'daily' ? 3 : since === 'weekly' ? 10 : 30;
+  const minStars = since === 'daily' ? 120 : since === 'weekly' ? 250 : 500;
+  const cutoffDate = new Date(Date.now() - pushedDays * 24 * 60 * 60 * 1000)
+    .toISOString()
+    .slice(0, 10);
+
+  const searchParams = new URLSearchParams({
+    q: `${spec.searchQuery} pushed:>=${cutoffDate} stars:>=${minStars} archived:false`,
+    sort: since === 'daily' ? 'updated' : 'stars',
+    order: 'desc',
+    per_page: '14',
+    page: '1',
+  });
+
+  const searchRes = await fetchGitHubJson(`/search/repositories?${searchParams.toString()}`);
+  let rateLimited = searchRes.status === 403 || searchRes.status === 429;
+  let errorMsg: string | undefined;
+
+  if (
+    searchRes.status === 200 &&
+    searchRes.data &&
+    typeof searchRes.data === 'object' &&
+    Array.isArray((searchRes.data as { items?: unknown[] }).items)
+  ) {
+    const rawItems = (searchRes.data as { items: Array<Record<string, unknown>> }).items;
+    for (const repoObj of rawItems) {
+      const ownerObj = repoObj.owner as { login?: string; avatar_url?: string } | undefined;
+      const owner = typeof ownerObj?.login === 'string' ? ownerObj.login : '';
+      const repoName = typeof repoObj.name === 'string' ? repoObj.name : '';
+      if (!isValidSegment(owner) || !isValidSegment(repoName)) continue;
+
+      const fullName = `${owner}/${repoName}`;
+      const key = fullName.toLowerCase();
+      const rawTopics = Array.isArray(repoObj.topics)
+        ? (repoObj.topics as unknown[])
+            .filter((t): t is string => typeof t === 'string' && t.length > 0 && t.length <= 32)
+            .slice(0, 4)
+        : [];
+
+      const existing = byKey.get(key);
+      if (existing) {
+        existing.topics = rawTopics.length > 0 ? rawTopics : existing.topics;
+        if (typeof ownerObj?.avatar_url === 'string' && !existing.avatarUrl) {
+          existing.avatarUrl = ownerObj.avatar_url;
+        }
+        if (typeof repoObj.pushed_at === 'string') {
+          existing.updatedAt = repoObj.pushed_at;
+        }
+        if (typeof repoObj.created_at === 'string') {
+          existing.createdAt = repoObj.created_at;
+        }
+        continue;
+      }
+
+      const licenseObj = repoObj.license as { spdx_id?: string | null } | null | undefined;
+      const spdx =
+        licenseObj?.spdx_id && licenseObj.spdx_id !== 'NOASSERTION'
+          ? licenseObj.spdx_id
+          : 'Open Source';
+
+      byKey.set(key, {
+        owner,
+        repo: repoName,
+        fullName,
+        description: typeof repoObj.description === 'string' ? repoObj.description : '',
+        language:
+          typeof repoObj.language === 'string' && repoObj.language
+            ? repoObj.language
+            : 'Multi-language',
+        languageColor: null,
+        stars: Number(repoObj.stargazers_count ?? 0),
+        forks: Number(repoObj.forks_count ?? 0),
+        starsDelta: null,
+        since,
+        htmlUrl: `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}`,
+        updatedAt:
+          (typeof repoObj.pushed_at === 'string' && repoObj.pushed_at) ||
+          (typeof repoObj.updated_at === 'string' && repoObj.updated_at) ||
+          new Date().toISOString(),
+        createdAt: typeof repoObj.created_at === 'string' ? repoObj.created_at : undefined,
+        defaultBranch:
+          typeof repoObj.default_branch === 'string' && repoObj.default_branch
+            ? repoObj.default_branch
+            : 'main',
+        license: spdx,
+        openIssues:
+          typeof repoObj.open_issues_count === 'number' ? repoObj.open_issues_count : undefined,
+        avatarUrl: typeof ownerObj?.avatar_url === 'string' ? ownerObj.avatar_url : undefined,
+        topics: rawTopics,
+        source: 'github-search',
+      });
+    }
+  } else if (byKey.size === 0) {
+    const apiErr = (searchRes.data as { error?: string; message?: string } | null);
+    errorMsg =
+      apiErr?.error ||
+      apiErr?.message ||
+      (rateLimited
+        ? 'GitHub API rate limit reached. Try refreshing again in a minute.'
+        : 'Unable to fetch this category right now.');
+  }
+
+  const sliceResult = {
+    items: Array.from(byKey.values()),
+    rateLimited,
+    error: errorMsg,
+  };
+
+  if (sliceResult.items.length > 0) {
+    setCached(cacheKey, 200, sliceResult, null, FEED_SLICE_CACHE_TTL_MS);
+  }
+  return sliceResult;
+}
+
+async function aggregateTrendingCategoryFeed(
+  slugs: string[],
+  since: 'daily' | 'weekly' | 'monthly',
+  forceRefresh: boolean
+) {
+  const specs = slugs
+    .map((slug) => CATEGORY_FEED_SPECS[slug])
+    .filter((spec): spec is CategoryFeedSpec => Boolean(spec));
+
+  const liveTrending = await getLiveTrendingSnapshot(since, forceRefresh);
+
+  // Bounded concurrency (max 4 category fetches at a time)
+  const sliceResults: Array<{
+    spec: CategoryFeedSpec;
+    result: { items: FeedSliceItem[]; rateLimited: boolean; error?: string };
+  }> = [];
+
+  const CONCURRENCY = 4;
+  for (let i = 0; i < specs.length; i += CONCURRENCY) {
+    const batch = specs.slice(i, i + CONCURRENCY);
+    const settled = await Promise.all(
+      batch.map(async (spec) => ({
+        spec,
+        result: await fetchCategoryTrendingSlice(spec, since, liveTrending, forceRefresh),
+      }))
+    );
+    sliceResults.push(...settled);
+  }
+
+  const mergedMap = new Map<
+    string,
+    FeedSliceItem & {
+      id: string;
+      primaryCategorySlug: string;
+      primaryCategoryName: string;
+      categories: Array<{ slug: string; name: string }>;
+      momentumScore: number;
+    }
+  >();
+
+  let anyRateLimited = false;
+  const categorySummaries: Array<{
+    slug: string;
+    name: string;
+    count: number;
+    error?: string;
+  }> = [];
+
+  const nowMs = Date.now();
+
+  for (const { spec, result } of sliceResults) {
+    if (result.rateLimited) anyRateLimited = true;
+    categorySummaries.push({
+      slug: spec.slug,
+      name: spec.name,
+      count: result.items.length,
+      error: result.error,
+    });
+
+    for (const item of result.items) {
+      const key = item.fullName.toLowerCase();
+      const existing = mergedMap.get(key);
+      if (existing) {
+        if (!existing.categories.some((c) => c.slug === spec.slug)) {
+          existing.categories.push({ slug: spec.slug, name: spec.name });
+        }
+        if (item.starsDelta !== null && (existing.starsDelta === null || item.starsDelta > existing.starsDelta)) {
+          existing.starsDelta = item.starsDelta;
+          existing.source = 'github-trending';
+        }
+        if (item.topics.length > existing.topics.length) {
+          existing.topics = item.topics;
+        }
+        continue;
+      }
+
+      const ageHours = Math.max(1, (nowMs - Date.parse(item.updatedAt || '')) / (1000 * 60 * 60));
+      const recencyBoost = Number.isFinite(ageHours) ? Math.max(0, 120 - ageHours * 1.4) : 0;
+      const trendingBoost = item.starsDelta !== null ? 500 + Math.min(2000, item.starsDelta * 4) : 0;
+      const starWeight = Math.log10(Math.max(10, item.stars)) * 60;
+      const momentumScore = Math.round(trendingBoost + recencyBoost + starWeight);
+
+      mergedMap.set(key, {
+        ...item,
+        id: `${since}::${key}`,
+        primaryCategorySlug: spec.slug,
+        primaryCategoryName: spec.name,
+        categories: [{ slug: spec.slug, name: spec.name }],
+        momentumScore,
+      });
+    }
+  }
+
+  const items = Array.from(mergedMap.values()).sort((a, b) => {
+    if (b.momentumScore !== a.momentumScore) return b.momentumScore - a.momentumScore;
+    return b.stars - a.stars;
+  });
+
+  return {
+    since,
+    fetchedAt: new Date().toISOString(),
+    categories: categorySummaries,
+    items,
+    totalCount: items.length,
+    rateLimited: anyRateLimited || undefined,
+  };
+}
+
+function escapeXml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function parseRequestedFeedCategories(raw: unknown): string[] {
+  if (typeof raw !== 'string' || !raw.trim()) return [];
+  const unique = new Set<string>();
+  for (const part of raw.split(',')) {
+    const slug = part.trim().toLowerCase();
+    if (FEED_CATEGORY_SLUG_REGEX.test(slug) && CATEGORY_FEED_SPECS[slug]) {
+      unique.add(slug);
+    }
+    if (unique.size >= 14) break;
+  }
+  return Array.from(unique);
+}
+
+apiRouter.get('/github/trending/feed', async (req: Request, res: Response) => {
+  const rawSince =
+    typeof req.query.since === 'string' ? req.query.since.trim().toLowerCase() : 'daily';
+  const since = (ALLOWED_TRENDING_SINCE.has(rawSince) ? rawSince : 'daily') as
+    | 'daily'
+    | 'weekly'
+    | 'monthly';
+  const slugs = parseRequestedFeedCategories(req.query.categories);
+  if (slugs.length === 0) {
+    res.status(400).json({ error: 'Select at least one valid category to load the feed.' });
+    return;
+  }
+  const forceRefresh = req.query.refresh === '1';
+
+  const payload = await aggregateTrendingCategoryFeed(slugs, since, forceRefresh);
+  res.json(payload);
+});
+
+apiRouter.get('/github/trending/rss', async (req: Request, res: Response) => {
+  const rawSince =
+    typeof req.query.since === 'string' ? req.query.since.trim().toLowerCase() : 'daily';
+  const since = (ALLOWED_TRENDING_SINCE.has(rawSince) ? rawSince : 'daily') as
+    | 'daily'
+    | 'weekly'
+    | 'monthly';
+  const requestedSlugs = parseRequestedFeedCategories(req.query.categories);
+  const slugs =
+    requestedSlugs.length > 0
+      ? requestedSlugs
+      : ['ai-local-ml', 'developer-tools', 'cli-systems', 'web-ui-frameworks'];
+
+  const feed = await aggregateTrendingCategoryFeed(slugs, since, false);
+  const origin = `${req.protocol}://${req.get('host') || 'gitihub.app'}`;
+  const categoryNames = feed.categories.map((c) => c.name).join(', ');
+  const sinceLabel =
+    since === 'daily' ? 'Daily' : since === 'weekly' ? 'Weekly' : 'Monthly';
+
+  const itemsXml = feed.items
+    .slice(0, 40)
+    .map((item) => {
+      const pubDate = new Date(item.updatedAt || feed.fetchedAt).toUTCString();
+      const repoLink = `${origin}/apps/${encodeURIComponent(item.owner)}/${encodeURIComponent(item.repo)}`;
+      const deltaText =
+        item.starsDelta !== null
+          ? ` (+${item.starsDelta.toLocaleString('en-US')} ${since === 'daily' ? 'today' : since === 'weekly' ? 'this week' : 'this month'})`
+          : '';
+      const summary = `${item.description || 'Trending open-source repository on GitHub.'} — ${item.stars.toLocaleString('en-US')} stars${deltaText} · ${item.language} · ${item.license}`;
+      const catsXml = item.categories
+        .map((c) => `      <category>${escapeXml(c.name)}</category>`)
+        .join('\n');
+
+      return [
+        '    <item>',
+        `      <title>${escapeXml(`${item.fullName} (${item.stars.toLocaleString('en-US')} ★)`)}</title>`,
+        `      <link>${escapeXml(repoLink)}</link>`,
+        `      <guid isPermaLink="false">${escapeXml(`gitihub:${since}:${item.fullName}`)}</guid>`,
+        `      <pubDate>${escapeXml(pubDate)}</pubDate>`,
+        `      <description>${escapeXml(summary)}</description>`,
+        catsXml,
+        '    </item>',
+      ].join('\n');
+    })
+    .join('\n');
+
+  const rssXml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<rss version="2.0">',
+    '  <channel>',
+    `    <title>${escapeXml(`GitiHub Trending Feed · ${sinceLabel}`)}</title>`,
+    `    <link>${escapeXml(`${origin}/feed`)}</link>`,
+    `    <description>${escapeXml(`Live ${sinceLabel.toLowerCase()} GitHub trending repositories for: ${categoryNames}`)}</description>`,
+    `    <lastBuildDate>${escapeXml(new Date(feed.fetchedAt).toUTCString())}</lastBuildDate>`,
+    itemsXml,
+    '  </channel>',
+    '</rss>',
+  ].join('\n');
+
+  res.setHeader('Content-Type', 'application/rss+xml; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=600');
+  res.send(rssXml);
+});
+
 apiRouter.get('/github/repo/:owner/:repo', async (req: Request, res: Response) => {
   const { owner, repo } = req.params;
   if (!isValidSegment(owner) || !isValidSegment(repo)) {

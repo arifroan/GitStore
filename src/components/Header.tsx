@@ -17,6 +17,7 @@ import {
   MessageSquareText,
   Moon,
   Replace,
+  Rss,
   Search,
   Settings,
   Shield,
@@ -39,6 +40,7 @@ export type HeaderActiveView =
   | 'reviews'
   | 'review-detail'
   | 'trending'
+  | 'feed'
   | 'alternatives'
   | 'rankings'
   | 'detail'
@@ -76,6 +78,7 @@ export type HeaderActiveView =
 
 interface HeaderProps {
   libraryCount: number;
+  feedSubscriptionCount?: number;
   isSignedIn: boolean;
   pendingAlertsCount?: number;
   activeView: HeaderActiveView;
@@ -97,6 +100,7 @@ const DESKTOP_NAV_ITEMS: Array<{
   { label: 'Categories', path: '/categories', matchViews: ['categories', 'category-detail'] },
   { label: 'Collections', path: '/collections', matchViews: ['collections', 'collection-detail'] },
   { label: 'Trending', path: '/trending', matchViews: ['trending', 'rankings'] },
+  { label: 'Feed', path: '/feed', matchViews: ['feed'] },
   { label: 'Reviews', path: '/reviews', matchViews: ['reviews', 'review-detail'] },
   { label: 'Members', path: '/members', matchViews: ['members', 'public-profile'] },
 ];
@@ -108,7 +112,7 @@ const TABLET_NAV_ITEMS: Array<{
 }> = [
   { label: 'Apps', path: '/apps', matchViews: ['apps', 'alternatives'] },
   { label: 'Categories', path: '/categories', matchViews: ['categories', 'category-detail'] },
-  { label: 'Collections', path: '/collections', matchViews: ['collections', 'collection-detail'] },
+  { label: 'Feed', path: '/feed', matchViews: ['feed'] },
   { label: 'Members', path: '/members', matchViews: ['members', 'public-profile'] },
 ];
 
@@ -134,6 +138,7 @@ const ACCOUNT_VIEWS: HeaderActiveView[] = [
 
 export default function Header({
   libraryCount,
+  feedSubscriptionCount = 0,
   isSignedIn,
   pendingAlertsCount = 0,
   activeView,
@@ -199,6 +204,15 @@ export default function Header({
       active: activeView === 'collections' || activeView === 'collection-detail',
     },
     { label: 'Trending', path: '/trending', icon: Flame, active: activeView === 'trending' },
+    {
+      label:
+        feedSubscriptionCount > 0
+          ? `Feed Reader (${feedSubscriptionCount})`
+          : 'Feed Reader',
+      path: '/feed',
+      icon: Rss,
+      active: activeView === 'feed',
+    },
     {
       label: 'Community Reviews',
       path: '/reviews',

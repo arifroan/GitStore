@@ -231,6 +231,20 @@ export function buildRouteSeo(route: AppRouteView, canonicalUrl: string): SeoDes
           url: canonicalUrl,
         },
       };
+    case 'feed':
+      return {
+        title,
+        description:
+          'Subscribe to your favorite open-source software categories and read live GitHub trending repository updates in one clean feed reader with RSS export.',
+        ogType: 'website',
+        noIndex,
+        jsonLd: {
+          '@context': 'https://schema.org',
+          '@type': 'CollectionPage',
+          name: 'GitiHub Trending Feed Reader',
+          url: canonicalUrl,
+        },
+      };
     case 'alternatives':
       return {
         title,

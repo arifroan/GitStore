@@ -19,6 +19,7 @@ export type AppRouteView =
   | { kind: 'reviews' }
   | { kind: 'review-detail'; id: string }
   | { kind: 'trending' }
+  | { kind: 'feed' }
   | { kind: 'alternatives' }
   | { kind: 'rankings' }
   | { kind: 'repo'; owner: string; repo: string }
@@ -75,6 +76,8 @@ export const RESERVED_USERNAMES = new Set<string>([
   'docs',
   'edit',
   'explore',
+  'feed',
+  'feeds',
   'forgot-password',
   'gitihub',
   'gitistore',
@@ -107,6 +110,7 @@ export const RESERVED_USERNAMES = new Set<string>([
   'reset-password',
   'reviews',
   'root',
+  'rss',
   'search',
   'security',
   'settings',
@@ -528,6 +532,9 @@ export function parseAppRoute(pathname: string, search = ''): AppRouteView {
   if (cleanPath === '/trending') {
     return { kind: 'trending' };
   }
+  if (cleanPath === '/feed' || cleanPath === '/feeds') {
+    return { kind: 'feed' };
+  }
   if (cleanPath === '/alternatives') {
     return { kind: 'alternatives' };
   }
@@ -780,6 +787,8 @@ export function getRouteDocumentTitle(route: AppRouteView): string {
       return `Community Review · ${suffix}`;
     case 'trending':
       return `Trending Repositories · ${suffix}`;
+    case 'feed':
+      return `Trending Feed Reader · ${suffix}`;
     case 'alternatives':
       return `Open-Source Alternatives · ${suffix}`;
     case 'rankings':
