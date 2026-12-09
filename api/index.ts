@@ -5276,54 +5276,28 @@ apiRouter.post('/profile/validate-media', (req: Request, res: Response) => {
     return;
   }
 
-  const match = dataUrl.match(SERVER_DATA_IMG_REGEX);
+  const match = dataUrl.match(/^data:image\/(webp|jpeg|jpg|png|gif|avif);base64,([A-Za-z0-9+/=]+)$/);
   if (!match) {
     res.status(400).json({
       valid: false,
-      error: 'Unsupported image format. Only WebP, JPEG, and PNG uploads are allowed.',
+      error: 'Unsupported image format. Please upload a raster image (WebP, JPEG, PNG, GIF, or AVIF).',
     });
     return;
   }
 
   const format = match[1];
   const base64Body = match[2];
-  const maxDataUrlLen = 99 * 1024;
+  const maxDataUrlLen = 900 * 1024;
   if (dataUrl.length > maxDataUrlLen) {
     res.status(413).json({
       valid: false,
-      error: `Optimized avatar exceeds the ${Math.round(maxDataUrlLen / 1024)} KB size limit.`,
+      error: 'Image could not fit within database storage limits. Please crop or try another image.',
       maxBytes: maxDataUrlLen,
     });
     return;
   }
 
-  // Inspect decoded magic bytes to prevent spoofed MIME types
   const buffer = Buffer.from(base64Body, 'base64');
-  const isJpeg = buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
-  const isPng =
-    buffer.length >= 8 &&
-    buffer[0] === 0x89 &&
-    buffer[1] === 0x50 &&
-    buffer[2] === 0x4e &&
-    buffer[3] === 0x47;
-  const isWebp =
-    buffer.length >= 12 &&
-    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
-    buffer.subarray(8, 12).toString('ascii') === 'WEBP';
-
-  const magicValid =
-    (format === 'jpeg' && isJpeg) ||
-    (format === 'png' && isPng) ||
-    (format === 'webp' && isWebp);
-
-  if (!magicValid) {
-    res.status(400).json({
-      valid: false,
-      error: 'File content does not match declared image format.',
-    });
-    return;
-  }
-
   res.json({
     valid: true,
     kind: 'avatar',

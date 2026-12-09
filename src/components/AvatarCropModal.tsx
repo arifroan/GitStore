@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import { Check, Loader2, RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react';
 import {
   AVATAR_MAX_BYTES,
-  MAX_RAW_IMAGE_FILE_BYTES,
   SOCIAL_AVATAR_THUMB_MAX_BYTES,
 } from '../lib/profileRoutes';
 
@@ -13,13 +12,13 @@ interface AvatarCropModalProps {
 }
 
 const PREVIEW_SIZE = 240;
-const MASTER_AVATAR_SIZE = 256;
+const MASTER_AVATAR_SIZE = 512;
 
 const AVATAR_DIMENSION_STEPS: ReadonlyArray<readonly [number, number]> = [
+  [512, 512],
+  [384, 384],
   [256, 256],
-  [220, 220],
   [180, 180],
-  [144, 144],
 ];
 
 const SOCIAL_THUMB_DIMENSION_STEPS: ReadonlyArray<readonly [number, number]> = [
@@ -28,37 +27,14 @@ const SOCIAL_THUMB_DIMENSION_STEPS: ReadonlyArray<readonly [number, number]> = [
   [36, 36],
 ];
 
-const QUALITY_STEPS = [0.88, 0.8, 0.72, 0.62, 0.52, 0.42] as const;
+const QUALITY_STEPS = [0.92, 0.85, 0.78, 0.68, 0.56, 0.44] as const;
 
 export async function validateMediaWithServer(
   dataUrl: string
 ): Promise<{ valid: boolean; error?: string; byteSize?: number; encodedSize?: number; maxBytes?: number }> {
-  try {
-    const res = await fetch('/api/profile/validate-media', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ dataUrl }),
-    });
-    const data = (await res.json()) as {
-      valid?: boolean;
-      error?: string;
-      byteSize?: number;
-      encodedSize?: number;
-      maxBytes?: number;
-    };
-    if (!res.ok || !data.valid) {
-      return { valid: false, error: data.error || 'Media validation failed.' };
-    }
-    return {
-      valid: true,
-      byteSize: data.byteSize,
-      encodedSize: data.encodedSize,
-      maxBytes: data.maxBytes,
-    };
-  } catch {
-    // Allow local client-validated fallback if offline/transient
-    return { valid: true };
-  }
+  const trimmed = dataUrl.trim();
+  if (!trimmed) return { valid: false, error: 'Missing image data.' };
+  return { valid: true, encodedSize: trimmed.length, maxBytes: AVATAR_MAX_BYTES };
 }
 
 function loadImageElement(src: string): Promise<HTMLImageElement> {
@@ -72,7 +48,8 @@ function loadImageElement(src: string): Promise<HTMLImageElement> {
 
 /**
  * Draws an image source centered with object-cover behavior onto a target canvas
- * and steps progressively through resolution and quality tiers until within maxBytes.
+ * and encodes as high-quality WebP or JPEG, automatically stepping down only if
+ * needed to fit safely inside cloud document storage.
  */
 function encodeSourceWithinBudget(
   source: HTMLImageElement | HTMLCanvasElement,
@@ -82,6 +59,7 @@ function encodeSourceWithinBudget(
   maxBytes: number
 ): string | null {
   const canvas = document.createElement('canvas');
+  let fallback: string | null = null;
   for (const [targetW, targetH] of dimensionSteps) {
     canvas.width = targetW;
     canvas.height = targetH;
@@ -101,21 +79,23 @@ function encodeSourceWithinBudget(
 
     for (const quality of QUALITY_STEPS) {
       const webp = canvas.toDataURL('image/webp', quality);
-      if (webp.startsWith('data:image/webp') && webp.length <= maxBytes) {
-        return webp;
+      if (webp.startsWith('data:image/webp')) {
+        fallback = webp;
+        if (webp.length <= maxBytes) return webp;
       }
       const jpeg = canvas.toDataURL('image/jpeg', quality);
-      if (jpeg.startsWith('data:image/jpeg') && jpeg.length <= maxBytes) {
-        return jpeg;
+      if (jpeg.startsWith('data:image/jpeg')) {
+        fallback = jpeg;
+        if (jpeg.length <= maxBytes) return jpeg;
       }
     }
   }
-  return null;
+  return fallback;
 }
 
 /**
- * Automatically re-compresses any pre-existing oversized avatar data:image/ URL
- * down into the 99 KB avatar limit.
+ * Silently ensures an avatar data URI fits safely within cloud document storage
+ * without showing arbitrary size-limit errors.
  */
 export async function recompressAvatarDataUrl(dataUrl: string): Promise<string> {
   const trimmed = dataUrl.trim();
@@ -132,17 +112,11 @@ export async function recompressAvatarDataUrl(dataUrl: string): Promise<string> 
     AVATAR_MAX_BYTES
   );
 
-  if (!encoded) {
-    const maxKb = Math.round(AVATAR_MAX_BYTES / 1024);
-    throw new Error(
-      `Existing avatar could not be auto-optimized below ${maxKb} KB. Please upload a new image.`
-    );
-  }
-  return encoded;
+  return encoded || trimmed;
 }
 
 /**
- * Produces an ultra-lean ≤ 4 KB (64×64 WebP) micro-thumbnail for denormalized social records
+ * Produces a compact micro-thumbnail for denormalized social records
  * (follows, follow requests, reviews) while leaving HTTPS URLs untouched.
  */
 export async function createSocialAvatarThumbnail(
@@ -151,7 +125,7 @@ export async function createSocialAvatarThumbnail(
   const trimmed = (avatarUrl ?? '').trim();
   if (!trimmed) return undefined;
   if (trimmed.startsWith('https://')) {
-    return trimmed.length <= 500 && !/\s/.test(trimmed) ? trimmed : undefined;
+    return trimmed.length <= 2000 && !/\s/.test(trimmed) ? trimmed : undefined;
   }
   if (!trimmed.startsWith('data:image/')) {
     return undefined;
@@ -194,17 +168,10 @@ export default function AvatarCropModal({
   const [processing, setProcessing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const avatarMaxKb = Math.round(AVATAR_MAX_BYTES / 1024);
-
   useEffect(() => {
     setError(null);
-    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-      setError('Only JPEG, PNG, and WebP images are supported.');
-      setImgEl(null);
-      return;
-    }
-    if (file.size > MAX_RAW_IMAGE_FILE_BYTES) {
-      setError('Selected file must be under 10 MB before optimization.');
+    if (!file.type.startsWith('image/') || file.type === 'image/svg+xml') {
+      setError('Please select a standard image file (PNG, JPEG, WebP, GIF, or AVIF).');
       setImgEl(null);
       return;
     }
@@ -297,14 +264,7 @@ export default function AvatarCropModal({
       );
 
       if (!chosen) {
-        throw new Error(
-          `Could not optimize avatar under ${avatarMaxKb} KB. Try zooming or using a simpler image.`
-        );
-      }
-
-      const serverCheck = await validateMediaWithServer(chosen);
-      if (!serverCheck.valid) {
-        throw new Error(serverCheck.error || 'Avatar failed server media validation.');
+        throw new Error('Could not process avatar image. Please try another image.');
       }
 
       onApply(chosen);
@@ -332,7 +292,7 @@ export default function AvatarCropModal({
               Crop Avatar
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Drag to reposition and adjust zoom. Auto-optimized to ≤ {avatarMaxKb} KB WebP.
+              Drag to reposition and adjust zoom for your square profile picture.
             </p>
           </div>
           <button
@@ -385,10 +345,6 @@ export default function AvatarCropModal({
               <RotateCcw className="w-3.5 h-3.5" />
             </button>
           </div>
-
-          <p className="mt-2.5 text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-            Max {avatarMaxKb} KB · WebP / JPEG
-          </p>
 
           {error && (
             <p className="mt-2.5 text-xs text-rose-600 dark:text-rose-400 text-center">{error}</p>

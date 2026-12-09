@@ -44,7 +44,6 @@ import {
 import ProfileCard, { MemberAvatar } from './ProfileCard';
 import AvatarCropModal, {
   recompressAvatarDataUrl,
-  validateMediaWithServer,
 } from './AvatarCropModal';
 
 interface ProfileEditorViewProps {
@@ -456,10 +455,6 @@ export default function ProfileEditorView({
       let finalPhotoUrl = photoUrl;
       if (finalPhotoUrl && finalPhotoUrl.startsWith('data:image/') && finalPhotoUrl.length > AVATAR_MAX_BYTES) {
         finalPhotoUrl = await recompressAvatarDataUrl(finalPhotoUrl);
-        const avatarCheck = await validateMediaWithServer(finalPhotoUrl);
-        if (!avatarCheck.valid) {
-          throw new Error(avatarCheck.error || 'Avatar failed media size validation.');
-        }
         setPhotoUrl(finalPhotoUrl);
       }
 
@@ -690,18 +685,12 @@ export default function ProfileEditorView({
                     Profile Avatar
                   </h2>
                   <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                    Square WebP, JPEG, or PNG · max {avatarBudget.maxKb} KB
+                    Square WebP, JPEG, PNG, GIF, or AVIF
                   </p>
-                  <p
-                    className={`mt-1 text-[11px] font-mono tabular-nums ${
-                      avatarBudget.overLimit
-                        ? 'text-amber-600 dark:text-amber-400'
-                        : 'text-slate-400 dark:text-slate-500'
-                    }`}
-                  >
+                  <p className="mt-1 text-[11px] font-mono tabular-nums text-slate-400 dark:text-slate-500">
                     {avatarBudget.mode === 'none'
                       ? 'Using initials fallback'
-                      : `Current: ${avatarBudget.kbLabel}`}
+                      : `Avatar ready · ${avatarBudget.kbLabel}`}
                   </p>
                 </div>
               </div>
@@ -710,7 +699,7 @@ export default function ProfileEditorView({
                 <input
                   ref={avatarInputRef}
                   type="file"
-                  accept="image/jpeg,image/png,image/webp"
+                  accept="image/*"
                   onChange={(e) => {
                     const f = e.target.files?.[0];
                     e.target.value = '';

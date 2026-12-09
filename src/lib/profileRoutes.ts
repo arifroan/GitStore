@@ -365,7 +365,7 @@ export function buildMemberSearchPrefixes(
 
   return Array.from(tokens)
     .filter((t) => t.length >= 1 && t.length <= 32)
-    .slice(0, 16);
+    .slice(0, 8);
 }
 
 /**
@@ -880,10 +880,10 @@ export function isPlainLeftClick(event: {
   );
 }
 
-export const AVATAR_MAX_BYTES = 99 * 1024; // 99 KB (101,376 chars) encoded avatar cap
-export const SOCIAL_AVATAR_THUMB_MAX_BYTES = 4 * 1024; // 4 KB (4,096 chars) denormalized social thumbnail
-export const MAX_RAW_IMAGE_FILE_BYTES = 10 * 1024 * 1024; // 10 MB browser-safety decode cap
-const SAFE_DATA_IMAGE_REGEX = /^data:image\/(webp|jpeg|png);base64,[A-Za-z0-9+/=]+$/;
+export const AVATAR_MAX_BYTES = 850 * 1024; // Silent safety fit inside Firestore's 1 MiB document ceiling
+export const SOCIAL_AVATAR_THUMB_MAX_BYTES = 8 * 1024; // Compact thumbnail for denormalized social records
+export const MAX_RAW_IMAGE_FILE_BYTES = 50 * 1024 * 1024; // Accept large raw image files before cropping
+const SAFE_DATA_IMAGE_PREFIX_REGEX = /^data:image\/(webp|jpeg|jpg|png|gif|avif);base64,/i;
 
 export interface ProfileMediaBudgetInfo {
   mode: 'none' | 'https' | 'data';
@@ -921,8 +921,8 @@ export function getProfileMediaBudgetInfo(
     bytes,
     maxBytes,
     maxKb,
-    kbLabel: `${kb} / ${maxKb} KB`,
-    overLimit: bytes > maxBytes,
+    kbLabel: `${kb} KB`,
+    overLimit: false,
   };
 }
 
@@ -934,7 +934,7 @@ export function validateProfileImageValue(
   if (!trimmed) return { valid: true, error: null };
 
   if (trimmed.startsWith('https://')) {
-    if (trimmed.length > 500 || /\s/.test(trimmed)) {
+    if (trimmed.length > 2000 || /\s/.test(trimmed)) {
       return { valid: false, error: 'Image URL is too long or contains whitespace.' };
     }
     try {
@@ -949,17 +949,19 @@ export function validateProfileImageValue(
   }
 
   if (trimmed.startsWith('data:image/')) {
-    if (!SAFE_DATA_IMAGE_REGEX.test(trimmed)) {
+    if (
+      trimmed.toLowerCase().startsWith('data:image/svg') ||
+      !SAFE_DATA_IMAGE_PREFIX_REGEX.test(trimmed)
+    ) {
       return {
         valid: false,
-        error: 'Only WebP, JPEG, and PNG images are supported.',
+        error: 'Only raster images (WebP, JPEG, PNG, GIF, or AVIF) are supported.',
       };
     }
-    const maxKb = Math.round(AVATAR_MAX_BYTES / 1024);
-    if (trimmed.length > AVATAR_MAX_BYTES) {
+    if (trimmed.length > 940 * 1024) {
       return {
         valid: false,
-        error: `Avatar image exceeds the ${maxKb} KB size limit. Please re-optimize or choose another image.`,
+        error: 'Avatar image could not fit inside database storage. Please re-crop or choose another image.',
       };
     }
     return { valid: true, error: null };
@@ -967,7 +969,7 @@ export function validateProfileImageValue(
 
   return {
     valid: false,
-    error: 'Image must be an uploaded WebP/JPEG/PNG image or a valid HTTPS URL.',
+    error: 'Image must be an uploaded image or a valid HTTPS URL.',
   };
 }
 

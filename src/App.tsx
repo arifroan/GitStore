@@ -1885,7 +1885,8 @@ export default function App() {
 
   const syncPublicProjectionIfEnabled = async (
     nextProfile: UserDeveloperProfile,
-    nextPrivacy?: ProfilePrivacySettings
+    nextPrivacy?: ProfilePrivacySettings,
+    options?: { skipUserDocSync?: boolean }
   ) => {
     if (!canSyncCloud || !user) return null;
     const effectivePrivacy = normalizePrivacySettings(
@@ -1918,6 +1919,7 @@ export default function App() {
       communityActivity,
       followersCount,
       followingCount: followingRecords.length,
+      skipUserDocSync: options?.skipUserDocSync,
       stats: {
         savedReposCount: library.length,
         collectionsCount: collections.length,
@@ -1965,7 +1967,7 @@ export default function App() {
       setSyncedGitHubUsername(patch.githubUsername);
     }
     if (nextProfile.publicProfileEnabled && nextProfile.publicProfileSlug) {
-      await syncPublicProjectionIfEnabled(nextProfile);
+      await syncPublicProjectionIfEnabled(nextProfile, undefined, { skipUserDocSync: true });
     }
   };
 
@@ -1988,7 +1990,6 @@ export default function App() {
     if (!canSyncCloud || !user) {
       throw new Error('Sign in with a verified account to edit your profile.');
     }
-    await ensureUserProfile(user, patch.githubUsername ?? githubUsername);
     const shouldPublish = Boolean(
       patch.username && (userProfile.publicProfileEnabled || patch.username !== userProfile.publicProfileSlug)
     );
@@ -2040,25 +2041,35 @@ export default function App() {
     };
 
     let publishResult: { slug: string; renamed: boolean; usernameChangedAt: string | null } | null = null;
+    let userSaveResult: { renamed: boolean; usernameChangedAt: string | null } | null = null;
+
     if (isChangingHandle && nextProfileDraft.publicProfileEnabled && nextProfileDraft.publicProfileSlug) {
-      // Claiming or renaming a @username: verify availability & 14-day cooldown first
-      publishResult = await syncPublicProjectionIfEnabled(nextProfileDraft, nextPrivacy);
-      await updateUserDeveloperProfile(user, editableUserPatch);
-    } else {
-      // Save & self-heal private /users/{uid} edits (including removed avatar) first
-      await updateUserDeveloperProfile(user, {
+      // Claiming or renaming a @username: validate & claim handle + publish first, then write /users/{uid} once cleanly
+      publishResult = await syncPublicProjectionIfEnabled(nextProfileDraft, nextPrivacy, {
+        skipUserDocSync: true,
+      });
+      userSaveResult = await updateUserDeveloperProfile(user, {
         ...editableUserPatch,
-        ...(nextProfileDraft.publicProfileEnabled ? {} : { publicProfileSlug: patch.username }),
+        publicProfileSlug: publishResult?.slug ?? patch.username,
+      });
+    } else {
+      // Single clean full-doc write to /users/{uid}, then clean full-doc publish to /publicProfiles/{slug}
+      userSaveResult = await updateUserDeveloperProfile(user, {
+        ...editableUserPatch,
+        ...(patch.username ? { publicProfileSlug: patch.username } : {}),
       });
       if (nextProfileDraft.publicProfileEnabled && nextProfileDraft.publicProfileSlug) {
-        publishResult = await syncPublicProjectionIfEnabled(nextProfileDraft, nextPrivacy);
+        publishResult = await syncPublicProjectionIfEnabled(nextProfileDraft, nextPrivacy, {
+          skipUserDocSync: true,
+        });
       }
     }
 
     const resolvedChangedAt =
-      publishResult?.renamed && publishResult.usernameChangedAt
-        ? publishResult.usernameChangedAt
-        : userProfile.usernameChangedAt ?? null;
+      (publishResult?.renamed && publishResult.usernameChangedAt) ||
+      (userSaveResult?.renamed && userSaveResult.usernameChangedAt) ||
+      userProfile.usernameChangedAt ||
+      null;
     const resolvedSlug = publishResult?.slug ?? patch.username;
 
     setUserProfile({

@@ -54,7 +54,7 @@ const HOST = readCliArg('--host') || '0.0.0.0';
 
 const app = express();
 app.disable('x-powered-by');
-app.use(express.json({ limit: '300kb' }));
+app.use(express.json({ limit: '4mb' }));
 app.use('/api', apiRouter);
 
 const SITEMAP_PATHS = [

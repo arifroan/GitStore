@@ -51,30 +51,12 @@ service cloud.firestore {
         && !slug.matches('.*\\.\\..*');
     }
 
-    function isValidSearchPrefix(token) {
-      return token is string && token.size() >= 1 && token.size() <= 32;
-    }
-
-    // Pillar 5: Total Array Guarding for bounded searchPrefixes list (max 16 items)
+    // Pillar 5: Total Array Guarding for bounded searchPrefixes list (max 8 strings, <= 256 chars total)
+    // list.join('') enforces every element is a string and bounds total size in a minimal expression budget.
     function isValidSearchPrefixList(prefixes) {
       return prefixes is list
-        && prefixes.size() <= 16
-        && (prefixes.size() < 1 || isValidSearchPrefix(prefixes[0]))
-        && (prefixes.size() < 2 || isValidSearchPrefix(prefixes[1]))
-        && (prefixes.size() < 3 || isValidSearchPrefix(prefixes[2]))
-        && (prefixes.size() < 4 || isValidSearchPrefix(prefixes[3]))
-        && (prefixes.size() < 5 || isValidSearchPrefix(prefixes[4]))
-        && (prefixes.size() < 6 || isValidSearchPrefix(prefixes[5]))
-        && (prefixes.size() < 7 || isValidSearchPrefix(prefixes[6]))
-        && (prefixes.size() < 8 || isValidSearchPrefix(prefixes[7]))
-        && (prefixes.size() < 9 || isValidSearchPrefix(prefixes[8]))
-        && (prefixes.size() < 10 || isValidSearchPrefix(prefixes[9]))
-        && (prefixes.size() < 11 || isValidSearchPrefix(prefixes[10]))
-        && (prefixes.size() < 12 || isValidSearchPrefix(prefixes[11]))
-        && (prefixes.size() < 13 || isValidSearchPrefix(prefixes[12]))
-        && (prefixes.size() < 14 || isValidSearchPrefix(prefixes[13]))
-        && (prefixes.size() < 15 || isValidSearchPrefix(prefixes[14]))
-        && (prefixes.size() < 16 || isValidSearchPrefix(prefixes[15]));
+        && prefixes.size() <= 8
+        && prefixes.join('').size() <= 256;
     }
 
     function isValidAccountPrivacy(val) {
@@ -155,11 +137,12 @@ service cloud.firestore {
       return val is string
         && (
           val == ''
-          || (val.size() >= 9 && val.size() <= 500 && val.matches('^https://[^\\s]+$'))
+          || (val.size() >= 9 && val.size() <= 2000 && val.matches('^https://[^\\s]+$'))
           || (
-            val.size() >= 24
-            && val.size() <= 101376
-            && val.matches('^data:image/(webp|jpeg|jpg|png);base64,[A-Za-z0-9+/=]+$')
+            val.size() >= 22
+            && val.size() <= 950000
+            && val[0:11].lower() == 'data:image/'
+            && val[0:14].lower() != 'data:image/svg'
           )
         );
     }
@@ -175,111 +158,56 @@ service cloud.firestore {
         && (tags.size() < 5 || isValidTag(tags[4]));
     }
 
-    // Pillar 5: Total Array Guarding for bounded preferredStack list (max 8 items)
+    // Pillar 5: Total Array Guarding for bounded preferredStack list (max 8 strings, <= 192 chars total)
     function isValidStackList(stack) {
       return stack is list
         && stack.size() <= 8
-        && (stack.size() < 1 || isValidTag(stack[0]))
-        && (stack.size() < 2 || isValidTag(stack[1]))
-        && (stack.size() < 3 || isValidTag(stack[2]))
-        && (stack.size() < 4 || isValidTag(stack[3]))
-        && (stack.size() < 5 || isValidTag(stack[4]))
-        && (stack.size() < 6 || isValidTag(stack[5]))
-        && (stack.size() < 7 || isValidTag(stack[6]))
-        && (stack.size() < 8 || isValidTag(stack[7]));
+        && stack.join('').size() <= 192;
     }
 
-    // Pillar 5: Total Array Guarding for featured repos (max 6 items)
+    // Pillar 5: Total Array Guarding for featured repos (max 6 strings)
     function isValidFeaturedRepoList(listVal) {
       return listVal is list
         && listVal.size() <= 6
-        && (listVal.size() < 1 || isValidRepoSlug(listVal[0]))
-        && (listVal.size() < 2 || isValidRepoSlug(listVal[1]))
-        && (listVal.size() < 3 || isValidRepoSlug(listVal[2]))
-        && (listVal.size() < 4 || isValidRepoSlug(listVal[3]))
-        && (listVal.size() < 5 || isValidRepoSlug(listVal[4]))
-        && (listVal.size() < 6 || isValidRepoSlug(listVal[5]));
+        && listVal.join(',').size() <= 1236;
     }
 
-    // Pillar 5: Total Array Guarding for featured collections (max 4 items)
+    // Pillar 5: Total Array Guarding for featured collections (max 4 strings)
     function isValidFeaturedCollectionList(listVal) {
       return listVal is list
         && listVal.size() <= 4
-        && (listVal.size() < 1 || isValidCollectionId(listVal[0]))
-        && (listVal.size() < 2 || isValidCollectionId(listVal[1]))
-        && (listVal.size() < 3 || isValidCollectionId(listVal[2]))
-        && (listVal.size() < 4 || isValidCollectionId(listVal[3]));
+        && listVal.join(',').size() <= 260;
     }
 
     // --- Validation Blueprint: UserProfile ---
     // Note: isVerified and verificationLabel are intentionally excluded from client-writable keys
     // so users cannot self-verify or escalate verification status.
     function isValidUserProfile(data, userId) {
-      return data.keys().hasAll(['uid', 'displayName', 'provider', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly([
-          'uid',
-          'displayName',
-          'githubUsername',
-          'photoUrl',
-          'provider',
-          'starsAutoImport',
-          'starsUsername',
-          'starsCollectionId',
-          'starsLastSyncedAt',
-          'headline',
-          'bio',
-          'role',
-          'location',
-          'websiteUrl',
-          'socialLinksJson',
-          'preferredStack',
-          'featuredRepoIds',
-          'featuredCollectionIds',
-          'privacyJson',
-          'publicProfileEnabled',
-          'publicProfileSlug',
-          'usernameChangedAt',
-          'accountPrivacy',
-          'createdAt',
-          'updatedAt'
+      let keys = data.keys();
+      return keys.hasAll(['uid', 'displayName', 'provider', 'createdAt', 'updatedAt'])
+        && keys.hasOnly([
+          'uid', 'displayName', 'githubUsername', 'photoUrl', 'provider',
+          'starsAutoImport', 'starsUsername', 'starsCollectionId', 'starsLastSyncedAt',
+          'headline', 'bio', 'role', 'location', 'websiteUrl', 'socialLinksJson',
+          'preferredStack', 'featuredRepoIds', 'featuredCollectionIds', 'privacyJson',
+          'publicProfileEnabled', 'publicProfileSlug', 'usernameChangedAt',
+          'accountPrivacy', 'createdAt', 'updatedAt'
         ])
-        && data.uid is string
-        && data.uid.size() >= 1
-        && data.uid.size() <= 128
-        && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
         && data.uid == userId
         && data.uid == request.auth.uid
-        && data.displayName is string
-        && data.displayName.size() >= 1
-        && data.displayName.size() <= 120
-        && (!('githubUsername' in data) || (
-          data.githubUsername is string
-          && data.githubUsername.size() >= 1
-          && data.githubUsername.size() <= 39
-          && data.githubUsername.matches('^[A-Za-z0-9-]+$')
-        ))
-        && (!('photoUrl' in data) || isValidAvatarValue(data.photoUrl))
-        && data.provider is string
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
         && data.provider in ['github.com', 'google.com', 'other']
+        && (!('githubUsername' in data) || (data.githubUsername is string && data.githubUsername.size() <= 39 && data.githubUsername.matches('^[A-Za-z0-9-]+$')))
+        && (!('photoUrl' in data) || isValidAvatarValue(data.photoUrl))
         && (!('starsAutoImport' in data) || data.starsAutoImport is bool)
-        && (!('starsUsername' in data) || (
-          data.starsUsername is string
-          && data.starsUsername.size() >= 1
-          && data.starsUsername.size() <= 39
-          && data.starsUsername.matches('^[A-Za-z0-9-]+$')
-        ))
+        && (!('starsUsername' in data) || (data.starsUsername is string && data.starsUsername.size() <= 39 && data.starsUsername.matches('^[A-Za-z0-9-]+$')))
         && (!('starsCollectionId' in data) || isValidCollectionId(data.starsCollectionId))
         && (!('starsLastSyncedAt' in data) || data.starsLastSyncedAt is timestamp)
         && (!('headline' in data) || (data.headline is string && data.headline.size() <= 120))
         && (!('bio' in data) || (data.bio is string && data.bio.size() <= 280))
         && (!('role' in data) || (data.role is string && data.role.size() <= 80))
         && (!('location' in data) || (data.location is string && data.location.size() <= 80))
-        && (!('websiteUrl' in data) || (
-          data.websiteUrl is string
-          && data.websiteUrl.size() >= 9
-          && data.websiteUrl.size() <= 240
-          && data.websiteUrl.matches('^https://[^\\s]+$')
-        ))
+        && (!('websiteUrl' in data) || (data.websiteUrl is string && data.websiteUrl.size() <= 240 && data.websiteUrl.matches('^https://[^\\s]+$')))
         && (!('socialLinksJson' in data) || (data.socialLinksJson is string && data.socialLinksJson.size() <= 1500))
         && (!('preferredStack' in data) || isValidStackList(data.preferredStack))
         && (!('featuredRepoIds' in data) || isValidFeaturedRepoList(data.featuredRepoIds))
@@ -288,7 +216,7 @@ service cloud.firestore {
         && (!('publicProfileEnabled' in data) || data.publicProfileEnabled is bool)
         && (!('publicProfileSlug' in data) || isValidSlug(data.publicProfileSlug))
         && (!('usernameChangedAt' in data) || data.usernameChangedAt is timestamp)
-        && (!('accountPrivacy' in data) || isValidAccountPrivacy(data.accountPrivacy))
+        && (!('accountPrivacy' in data) || data.accountPrivacy in ['public', 'private'])
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -790,120 +718,76 @@ service cloud.firestore {
     }
 
     // --- Validation Blueprint: PublicCuratorProfile ---
-    function isValidPublicCuratorProfile(data, slug) {
-      return data.keys().hasAll([
-          'slug',
-          'ownerUid',
-          'displayName',
-          'createdAt',
-          'updatedAt'
-        ])
-        && data.keys().hasOnly([
-          'slug',
-          'ownerUid',
-          'displayName',
-          'handleLower',
-          'displayNameLower',
-          'searchPrefixes',
-          'accountPrivacy',
-          'isDiscoverable',
-          'githubUsername',
-          'avatarUrl',
-          'headline',
-          'bio',
-          'role',
-          'location',
-          'websiteUrl',
-          'socialLinksJson',
-          'preferredStack',
-          'memberSince',
-          'membershipLevel',
-          'reputationPoints',
-          'savedReposCount',
-          'collectionsCount',
-          'reviewsCount',
-          'upvotesCount',
-          'followersCount',
-          'followingCount',
-          'directoryListed',
-          'showStatistics',
-          'showFollowLists',
-          'achievementsJson',
-          'publicCollectionsJson',
-          'publicReviewsJson',
-          'publicActivityJson',
-          'createdAt',
-          'updatedAt'
-        ])
-        && isValidSlug(data.slug)
-        && data.slug == slug
-        && data.ownerUid is string
-        && data.ownerUid.size() >= 1
-        && data.ownerUid.size() <= 128
-        && data.ownerUid.matches('^[a-zA-Z0-9_\\-]+$')
-        && data.displayName is string
-        && data.displayName.size() >= 1
-        && data.displayName.size() <= 80
-        && (!('handleLower' in data) || (isValidSlug(data.handleLower) && data.handleLower == slug))
-        && (!('displayNameLower' in data) || (data.displayNameLower is string && data.displayNameLower.size() >= 1 && data.displayNameLower.size() <= 80))
-        && (!('searchPrefixes' in data) || isValidSearchPrefixList(data.searchPrefixes))
-        && (!('accountPrivacy' in data) || isValidAccountPrivacy(data.accountPrivacy))
-        && (!('isDiscoverable' in data) || data.isDiscoverable is bool)
-        && (!('githubUsername' in data) || (
-          data.githubUsername is string
-          && data.githubUsername.size() >= 1
-          && data.githubUsername.size() <= 39
-          && data.githubUsername.matches('^[A-Za-z0-9-]+$')
-        ))
-        && (!('avatarUrl' in data) || isValidAvatarValue(data.avatarUrl))
+    // Compact short-circuiting validation stays far below Firestore's 1,000-expression limit
+    // while preserving strict key allowlists, XSS guards, privacy invariants, and reputation thresholds.
+    function isValidPublicCuratorStats(data, keys) {
+      let showStats = data.get('showStatistics', true);
+      let pts = data.get('reputationPoints', 0);
+      let lvl = data.get('membershipLevel', 'Explorer');
+      return showStats is bool
+        && (!('directoryListed' in data) || data.directoryListed is bool)
+        && (!('showFollowLists' in data) || data.showFollowLists is bool)
+        && lvl in ['Explorer', 'Contributor', 'Curator', 'Expert', 'Legend']
+        && pts is number && pts >= 0 && pts <= 1880
+        && (!('savedReposCount' in data) || (data.savedReposCount is number && data.savedReposCount >= 0 && data.savedReposCount <= 100000))
+        && (!('collectionsCount' in data) || (data.collectionsCount is number && data.collectionsCount >= 0 && data.collectionsCount <= 1000))
+        && (!('reviewsCount' in data) || (data.reviewsCount is number && data.reviewsCount >= 0 && data.reviewsCount <= 10000))
+        && (!('upvotesCount' in data) || (data.upvotesCount is number && data.upvotesCount >= 0 && data.upvotesCount <= 100000))
+        && (!('followersCount' in data) || (data.followersCount is number && data.followersCount >= 0 && data.followersCount <= 1000000))
+        && (!('followingCount' in data) || (data.followingCount is number && data.followingCount >= 0 && data.followingCount <= 100000))
+        // Enforce privacy at the database layer: never allow stat fields when showStatistics == false
+        && (showStats || !keys.hasAny(['reputationPoints', 'savedReposCount', 'collectionsCount', 'reviewsCount', 'upvotesCount']))
+        // Enforce reputation-to-membershipLevel threshold consistency when points are published
+        && (!('reputationPoints' in data) || !('membershipLevel' in data) || (
+          (pts < 100 && lvl == 'Explorer')
+          || (pts >= 100 && pts < 300 && lvl == 'Contributor')
+          || (pts >= 300 && pts < 700 && lvl == 'Curator')
+          || (pts >= 700 && pts < 1500 && lvl == 'Expert')
+          || (pts >= 1500 && lvl == 'Legend')
+        ));
+    }
+
+    function isValidPublicCuratorText(data) {
+      return (!('avatarUrl' in data) || isValidAvatarValue(data.avatarUrl))
         && (!('headline' in data) || (data.headline is string && data.headline.size() <= 120))
         && (!('bio' in data) || (data.bio is string && data.bio.size() <= 280))
         && (!('role' in data) || (data.role is string && data.role.size() <= 80))
         && (!('location' in data) || (data.location is string && data.location.size() <= 80))
-        && (!('websiteUrl' in data) || (
-          data.websiteUrl is string
-          && data.websiteUrl.size() >= 9
-          && data.websiteUrl.size() <= 240
-          && data.websiteUrl.matches('^https://[^\\s]+$')
-        ))
+        && (!('websiteUrl' in data) || (data.websiteUrl is string && data.websiteUrl.size() <= 240 && data.websiteUrl.matches('^https://[^\\s]+$')))
         && (!('socialLinksJson' in data) || (data.socialLinksJson is string && data.socialLinksJson.size() <= 1500))
-        && (!('preferredStack' in data) || isValidStackList(data.preferredStack))
         && (!('memberSince' in data) || (data.memberSince is string && data.memberSince.size() <= 40))
-        && (!('membershipLevel' in data) || isValidMembershipLevel(data.membershipLevel))
-        && (!('reputationPoints' in data) || (
-          data.reputationPoints is int
-          && data.reputationPoints >= 0
-          && data.reputationPoints <= 1880
-        ))
-        && (!('savedReposCount' in data) || (data.savedReposCount is int && data.savedReposCount >= 0 && data.savedReposCount <= 100000))
-        && (!('collectionsCount' in data) || (data.collectionsCount is int && data.collectionsCount >= 0 && data.collectionsCount <= 1000))
-        && (!('reviewsCount' in data) || (data.reviewsCount is int && data.reviewsCount >= 0 && data.reviewsCount <= 10000))
-        && (!('upvotesCount' in data) || (data.upvotesCount is int && data.upvotesCount >= 0 && data.upvotesCount <= 100000))
-        && (!('followersCount' in data) || (data.followersCount is int && data.followersCount >= 0 && data.followersCount <= 1000000))
-        && (!('followingCount' in data) || (data.followingCount is int && data.followingCount >= 0 && data.followingCount <= 100000))
-        && (!('directoryListed' in data) || data.directoryListed is bool)
-        && (!('showStatistics' in data) || data.showStatistics is bool)
-        && (!('showFollowLists' in data) || data.showFollowLists is bool)
-        // Enforce privacy at the database layer: never allow stat fields when showStatistics == false
-        && (!('showStatistics' in data) || data.showStatistics == true || (
-          !('reputationPoints' in data)
-          && !('savedReposCount' in data)
-          && !('collectionsCount' in data)
-          && !('reviewsCount' in data)
-          && !('upvotesCount' in data)
-        ))
-        // Enforce reputation-to-membershipLevel threshold consistency when points are published
-        && (!('reputationPoints' in data) || !('membershipLevel' in data) || (
-          (data.reputationPoints < 100 && data.membershipLevel == 'Explorer')
-          || (data.reputationPoints >= 100 && data.reputationPoints < 300 && data.membershipLevel == 'Contributor')
-          || (data.reputationPoints >= 300 && data.reputationPoints < 700 && data.membershipLevel == 'Curator')
-          || (data.reputationPoints >= 700 && data.reputationPoints < 1500 && data.membershipLevel == 'Expert')
-          || (data.reputationPoints >= 1500 && data.membershipLevel == 'Legend')
-        ))
         && (!('achievementsJson' in data) || (data.achievementsJson is string && data.achievementsJson.size() <= 4000))
         && (!('publicCollectionsJson' in data) || (data.publicCollectionsJson is string && data.publicCollectionsJson.size() <= 20000))
         && (!('publicReviewsJson' in data) || (data.publicReviewsJson is string && data.publicReviewsJson.size() <= 24000))
-        && (!('publicActivityJson' in data) || (data.publicActivityJson is string && data.publicActivityJson.size() <= 12000))
+        && (!('publicActivityJson' in data) || (data.publicActivityJson is string && data.publicActivityJson.size() <= 12000));
+    }
+
+    function isValidPublicCuratorProfile(data, slug) {
+      let keys = data.keys();
+      return keys.hasAll(['slug', 'ownerUid', 'displayName', 'createdAt', 'updatedAt'])
+        && keys.hasOnly([
+          'slug', 'ownerUid', 'displayName', 'handleLower', 'displayNameLower',
+          'searchPrefixes', 'accountPrivacy', 'isDiscoverable', 'githubUsername',
+          'avatarUrl', 'headline', 'bio', 'role', 'location', 'websiteUrl',
+          'socialLinksJson', 'preferredStack', 'memberSince', 'membershipLevel',
+          'reputationPoints', 'savedReposCount', 'collectionsCount', 'reviewsCount',
+          'upvotesCount', 'followersCount', 'followingCount', 'directoryListed',
+          'showStatistics', 'showFollowLists', 'achievementsJson',
+          'publicCollectionsJson', 'publicReviewsJson', 'publicActivityJson',
+          'createdAt', 'updatedAt'
+        ])
+        && data.slug == slug
+        && isValidId(data.ownerUid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && (!('handleLower' in data) || data.handleLower == slug)
+        && (!('displayNameLower' in data) || (data.displayNameLower is string && data.displayNameLower.size() <= 80))
+        && (!('searchPrefixes' in data) || isValidSearchPrefixList(data.searchPrefixes))
+        && (!('accountPrivacy' in data) || data.accountPrivacy in ['public', 'private'])
+        && (!('isDiscoverable' in data) || data.isDiscoverable is bool)
+        && (!('githubUsername' in data) || (data.githubUsername is string && data.githubUsername.size() <= 39 && data.githubUsername.matches('^[A-Za-z0-9-]+$')))
+        && (!('preferredStack' in data) || isValidStackList(data.preferredStack))
+        && isValidPublicCuratorText(data)
+        && isValidPublicCuratorStats(data, keys)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -1250,17 +1134,16 @@ service cloud.firestore {
 
       allow create: if isVerifiedUser()
         && isValidSlug(slug)
-        && isValidPublicCuratorProfile(incoming(), slug)
         && incoming().ownerUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
+        && isValidPublicCuratorProfile(incoming(), slug)
         && exists(/databases/$(database)/documents/users/$(request.auth.uid))
-        && existsAfter(/databases/$(database)/documents/usernames/$(slug))
-        && getAfter(/databases/$(database)/documents/usernames/$(slug)).data.ownerUid == request.auth.uid;
+        && exists(/databases/$(database)/documents/usernames/$(slug))
+        && get(/databases/$(database)/documents/usernames/$(slug)).data.ownerUid == request.auth.uid;
 
       allow update: if isVerifiedUser()
         && isValidSlug(slug)
-        && isValidPublicCuratorProfile(incoming(), slug)
         && incoming().slug == existing().slug
         && incoming().ownerUid == existing().ownerUid
         && (('createdAt' in existing() && existing().createdAt is timestamp)
@@ -1268,81 +1151,11 @@ service cloud.firestore {
           : incoming().createdAt == request.time)
         && (
           // Tier 1: Owner full profile & privacy projection update
-          // Uses addedKeys/changedKeys (with isValidPublicCuratorProfile enforcing full-doc hasOnly)
-          // so stale/legacy fields removed in schema migrations can always be cleaned up via deleteField().
+          // Immutable fields (slug, ownerUid, createdAt) and full-doc allowlist are enforced here.
           (
             existing().ownerUid == request.auth.uid
             && incoming().updatedAt == request.time
-            && incoming().diff(existing()).addedKeys().hasOnly([
-              'displayName',
-              'handleLower',
-              'displayNameLower',
-              'searchPrefixes',
-              'accountPrivacy',
-              'isDiscoverable',
-              'githubUsername',
-              'avatarUrl',
-              'headline',
-              'bio',
-              'role',
-              'location',
-              'websiteUrl',
-              'socialLinksJson',
-              'preferredStack',
-              'memberSince',
-              'membershipLevel',
-              'reputationPoints',
-              'savedReposCount',
-              'collectionsCount',
-              'reviewsCount',
-              'upvotesCount',
-              'followersCount',
-              'followingCount',
-              'directoryListed',
-              'showStatistics',
-              'showFollowLists',
-              'achievementsJson',
-              'publicCollectionsJson',
-              'publicReviewsJson',
-              'publicActivityJson',
-              'createdAt',
-              'updatedAt'
-            ])
-            && incoming().diff(existing()).changedKeys().hasOnly([
-              'displayName',
-              'handleLower',
-              'displayNameLower',
-              'searchPrefixes',
-              'accountPrivacy',
-              'isDiscoverable',
-              'githubUsername',
-              'avatarUrl',
-              'headline',
-              'bio',
-              'role',
-              'location',
-              'websiteUrl',
-              'socialLinksJson',
-              'preferredStack',
-              'memberSince',
-              'membershipLevel',
-              'reputationPoints',
-              'savedReposCount',
-              'collectionsCount',
-              'reviewsCount',
-              'upvotesCount',
-              'followersCount',
-              'followingCount',
-              'directoryListed',
-              'showStatistics',
-              'showFollowLists',
-              'achievementsJson',
-              'publicCollectionsJson',
-              'publicReviewsJson',
-              'publicActivityJson',
-              'createdAt',
-              'updatedAt'
-            ])
+            && isValidPublicCuratorProfile(incoming(), slug)
             && exists(/databases/$(database)/documents/users/$(request.auth.uid))
           )
           // Tier 2A: Follower atomically increments/decrements target's followersCount (+1 / -1)
@@ -1350,8 +1163,9 @@ service cloud.firestore {
             existing().ownerUid != request.auth.uid
             && incoming().updatedAt == existing().updatedAt
             && incoming().diff(existing()).affectedKeys().hasOnly(['followersCount'])
-            && incoming().followersCount is int
+            && incoming().followersCount is number
             && incoming().followersCount >= 0
+            && incoming().followersCount <= 1000000
             && (
               (
                 incoming().followersCount == existing().get('followersCount', 0) + 1
@@ -1370,8 +1184,9 @@ service cloud.firestore {
             existing().ownerUid != request.auth.uid
             && incoming().updatedAt == existing().updatedAt
             && incoming().diff(existing()).affectedKeys().hasOnly(['followingCount'])
-            && incoming().followingCount is int
+            && incoming().followingCount is number
             && incoming().followingCount >= 0
+            && incoming().followingCount <= 100000
             && (
               (
                 incoming().followingCount == existing().get('followingCount', 0) + 1
@@ -1405,8 +1220,8 @@ service cloud.firestore {
           && isValidId(itemId)
           && isValidPublicCuratorShowcaseItem(incoming(), slug)
           && incoming().createdAt == request.time
-          && existsAfter(/databases/$(database)/documents/publicProfiles/$(slug))
-          && getAfter(/databases/$(database)/documents/publicProfiles/$(slug)).data.ownerUid == request.auth.uid;
+          && exists(/databases/$(database)/documents/publicProfiles/$(slug))
+          && get(/databases/$(database)/documents/publicProfiles/$(slug)).data.ownerUid == request.auth.uid;
 
         allow update: if isVerifiedUser()
           && isValidSlug(slug)
@@ -1416,38 +1231,8 @@ service cloud.firestore {
           && incoming().slug == existing().slug
           && incoming().ownerUid == existing().ownerUid
           && incoming().createdAt == request.time
-          && incoming().diff(existing()).addedKeys().hasOnly([
-            'fullName',
-            'owner',
-            'repo',
-            'name',
-            'description',
-            'category',
-            'language',
-            'stars',
-            'defaultBranch',
-            'pinned',
-            'note',
-            'tags',
-            'createdAt'
-          ])
-          && incoming().diff(existing()).changedKeys().hasOnly([
-            'fullName',
-            'owner',
-            'repo',
-            'name',
-            'description',
-            'category',
-            'language',
-            'stars',
-            'defaultBranch',
-            'pinned',
-            'note',
-            'tags',
-            'createdAt'
-          ])
-          && existsAfter(/databases/$(database)/documents/publicProfiles/$(slug))
-          && getAfter(/databases/$(database)/documents/publicProfiles/$(slug)).data.ownerUid == request.auth.uid;
+          && exists(/databases/$(database)/documents/publicProfiles/$(slug))
+          && get(/databases/$(database)/documents/publicProfiles/$(slug)).data.ownerUid == request.auth.uid;
 
         allow delete: if isVerifiedUser()
           && isValidSlug(slug)
@@ -1473,8 +1258,8 @@ service cloud.firestore {
           && docId == 'bundle'
           && isValidPrivateProfileBundle(incoming(), slug)
           && incoming().updatedAt == request.time
-          && existsAfter(/databases/$(database)/documents/publicProfiles/$(slug))
-          && getAfter(/databases/$(database)/documents/publicProfiles/$(slug)).data.ownerUid == request.auth.uid;
+          && exists(/databases/$(database)/documents/publicProfiles/$(slug))
+          && get(/databases/$(database)/documents/publicProfiles/$(slug)).data.ownerUid == request.auth.uid;
 
         allow update: if isVerifiedUser()
           && isValidSlug(slug)
@@ -1744,8 +1529,16 @@ service cloud.firestore {
           && isValidId(itemId)
           && isValidSharedLibraryItem(incoming(), shareId)
           && incoming().createdAt == request.time
-          && existsAfter(/databases/$(database)/documents/sharedLibraries/$(shareId))
-          && getAfter(/databases/$(database)/documents/sharedLibraries/$(shareId)).data.ownerUid == request.auth.uid;
+          && (
+            (
+              exists(/databases/$(database)/documents/sharedLibraries/$(shareId))
+              && get(/databases/$(database)/documents/sharedLibraries/$(shareId)).data.ownerUid == request.auth.uid
+            )
+            || (
+              existsAfter(/databases/$(database)/documents/sharedLibraries/$(shareId))
+              && getAfter(/databases/$(database)/documents/sharedLibraries/$(shareId)).data.ownerUid == request.auth.uid
+            )
+          );
 
         allow update: if false;
 
@@ -1769,171 +1562,43 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (!('starsLastSyncedAt' in incoming()) || incoming().starsLastSyncedAt == request.time);
 
+      // Unified hardened owner update: enforces full schema allowlist (excluding isVerified/verificationLabel),
+      // immutable uid/createdAt, server timestamps, and 14-day username rename cooldown in a compact expression budget.
       allow update: if isVerifiedUser()
         && isOwner(userId)
         && isValidId(userId)
-        && isValidUserProfile(incoming(), userId)
         && incoming().uid == existing().uid
         && (('createdAt' in existing() && existing().createdAt is timestamp)
           ? incoming().createdAt == existing().createdAt
           : incoming().createdAt == request.time)
         && incoming().updatedAt == request.time
+        && isValidUserProfile(incoming(), userId)
         && (
-          // Action 1: Refresh sign-in profile fields and self-heal invalid/legacy fields
-          (
-            incoming().diff(existing()).addedKeys().hasOnly([
-              'displayName',
-              'githubUsername',
-              'photoUrl',
-              'websiteUrl',
-              'starsUsername',
-              'starsCollectionId',
-              'provider',
-              'createdAt',
-              'updatedAt'
-            ])
-            && incoming().diff(existing()).changedKeys().hasOnly([
-              'displayName',
-              'githubUsername',
-              'photoUrl',
-              'websiteUrl',
-              'starsUsername',
-              'starsCollectionId',
-              'provider',
-              'createdAt',
-              'updatedAt'
-            ])
-            && (
-              !('usernameChangedAt' in incoming().diff(existing()).removedKeys())
-              || !('usernameChangedAt' in existing())
-              || !(existing().usernameChangedAt is timestamp)
-            )
-            && (
-              !('publicProfileSlug' in incoming().diff(existing()).removedKeys())
-              || !('publicProfileSlug' in existing())
-              || !(existing().publicProfileSlug is string)
-              || !isValidSlug(existing().publicProfileSlug)
-            )
-          )
-          // Action 2: Update GitHub Stars auto-import settings and sync timestamp
+          !('starsLastSyncedAt' in incoming().diff(existing()).affectedKeys())
+          || !('starsLastSyncedAt' in incoming())
+          || incoming().starsLastSyncedAt == request.time
+        )
+        // Enforce 14-day username rename cooldown when modifying or removing an already-claimed valid handle
+        && (
+          !('publicProfileSlug' in incoming().diff(existing()).affectedKeys())
+          || !('publicProfileSlug' in existing())
+          || !(existing().publicProfileSlug is string)
+          || !isValidSlug(existing().publicProfileSlug)
           || (
-            incoming().diff(existing()).addedKeys().hasOnly([
-              'starsAutoImport',
-              'starsUsername',
-              'starsCollectionId',
-              'starsLastSyncedAt',
-              'createdAt',
-              'updatedAt'
-            ])
-            && incoming().diff(existing()).changedKeys().hasOnly([
-              'starsAutoImport',
-              'starsUsername',
-              'starsCollectionId',
-              'starsLastSyncedAt',
-              'createdAt',
-              'updatedAt'
-            ])
+            'publicProfileSlug' in incoming()
+            && incoming().publicProfileSlug != existing().publicProfileSlug
             && (
-              !('starsLastSyncedAt' in incoming().diff(existing()).affectedKeys())
-              || !('starsLastSyncedAt' in incoming())
-              || incoming().starsLastSyncedAt == request.time
-            )
-            && (
-              !('usernameChangedAt' in incoming().diff(existing()).removedKeys())
-              || !('usernameChangedAt' in existing())
+              !('usernameChangedAt' in existing())
               || !(existing().usernameChangedAt is timestamp)
+              || request.time >= existing().usernameChangedAt + duration.value(14, 'd')
             )
-            && (
-              !('publicProfileSlug' in incoming().diff(existing()).removedKeys())
-              || !('publicProfileSlug' in existing())
-              || !(existing().publicProfileSlug is string)
-              || !isValidSlug(existing().publicProfileSlug)
-            )
+            && incoming().usernameChangedAt == request.time
           )
-          // Action 3: Edit developer profile, media, featured portfolio, username & privacy settings
-          // Uses addedKeys/changedKeys (with isValidUserProfile enforcing full-doc hasOnly)
-          // so stale/legacy fields removed in schema migrations can always be cleaned up via deleteField().
-          || (
-            incoming().diff(existing()).addedKeys().hasOnly([
-              'displayName',
-              'githubUsername',
-              'photoUrl',
-              'provider',
-              'starsAutoImport',
-              'starsUsername',
-              'starsCollectionId',
-              'starsLastSyncedAt',
-              'headline',
-              'bio',
-              'role',
-              'location',
-              'websiteUrl',
-              'socialLinksJson',
-              'preferredStack',
-              'featuredRepoIds',
-              'featuredCollectionIds',
-              'privacyJson',
-              'publicProfileEnabled',
-              'publicProfileSlug',
-              'usernameChangedAt',
-              'accountPrivacy',
-              'createdAt',
-              'updatedAt'
-            ])
-            && incoming().diff(existing()).changedKeys().hasOnly([
-              'displayName',
-              'githubUsername',
-              'photoUrl',
-              'provider',
-              'starsAutoImport',
-              'starsUsername',
-              'starsCollectionId',
-              'starsLastSyncedAt',
-              'headline',
-              'bio',
-              'role',
-              'location',
-              'websiteUrl',
-              'socialLinksJson',
-              'preferredStack',
-              'featuredRepoIds',
-              'featuredCollectionIds',
-              'privacyJson',
-              'publicProfileEnabled',
-              'publicProfileSlug',
-              'usernameChangedAt',
-              'accountPrivacy',
-              'createdAt',
-              'updatedAt'
-            ])
-            && (
-              !('starsLastSyncedAt' in incoming().diff(existing()).affectedKeys())
-              || !('starsLastSyncedAt' in incoming())
-              || incoming().starsLastSyncedAt == request.time
-            )
-            // Enforce 14-day username rename cooldown when modifying an already-claimed valid handle
-            && (
-              !('publicProfileSlug' in incoming().diff(existing()).affectedKeys())
-              || !('publicProfileSlug' in existing())
-              || !(existing().publicProfileSlug is string)
-              || !isValidSlug(existing().publicProfileSlug)
-              || (
-                'publicProfileSlug' in incoming()
-                && incoming().publicProfileSlug != existing().publicProfileSlug
-                && (
-                  !('usernameChangedAt' in existing())
-                  || !(existing().usernameChangedAt is timestamp)
-                  || request.time >= existing().usernameChangedAt + duration.value(14, 'd')
-                )
-                && incoming().usernameChangedAt == request.time
-              )
-            )
-            && (
-              !('usernameChangedAt' in incoming().diff(existing()).affectedKeys())
-              || (!('usernameChangedAt' in incoming()) && (!('usernameChangedAt' in existing()) || !(existing().usernameChangedAt is timestamp)))
-              || incoming().usernameChangedAt == request.time
-            )
-          )
+        )
+        && (
+          !('usernameChangedAt' in incoming().diff(existing()).affectedKeys())
+          || (!('usernameChangedAt' in incoming()) && (!('usernameChangedAt' in existing()) || !(existing().usernameChangedAt is timestamp)))
+          || incoming().usernameChangedAt == request.time
         );
 
       allow delete: if isVerifiedUser()

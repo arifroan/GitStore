@@ -75,7 +75,7 @@ import {
   projectPublicProfile,
   sanitizeExternalLinks,
 } from './privacy';
-import { evaluateReputation } from './reputation';
+import { evaluateReputation, getLevelForPoints } from './reputation';
 import {
   SOCIAL_AVATAR_THUMB_MAX_BYTES,
   buildMemberSearchPrefixes,
@@ -621,7 +621,7 @@ function collectUserProfileSelfHealFields(
   if (
     'photoUrl' in existingData &&
     (typeof existingData.photoUrl !== 'string' ||
-      existingData.photoUrl.length > 101376 ||
+      existingData.photoUrl.length > 940 * 1024 ||
       (existingData.photoUrl.trim().length > 0 &&
         !validateProfileImageValue(existingData.photoUrl).valid))
   ) {
@@ -1095,161 +1095,283 @@ export async function updateUserDeveloperProfile(
     publicProfileEnabled?: boolean;
     publicProfileSlug?: string | null;
   }
-): Promise<void> {
+): Promise<{ renamed: boolean; usernameChangedAt: string | null }> {
   if (!VALID_ID_REGEX.test(user.uid)) {
     throw new Error('Invalid user UID format.');
   }
 
   const userPath = `users/${user.uid}`;
   const userRef = doc(db, 'users', user.uid);
-  const updatePayload: Record<string, unknown> = {
-    updatedAt: serverTimestamp(),
-  };
-
-  if (typeof patch.displayName === 'string') {
-    const cleanName = clampString(patch.displayName, 120);
-    if (cleanName) updatePayload.displayName = cleanName;
-  }
-  if ('githubUsername' in patch) {
-    const cleanGh = sanitizeGitHubUsername(patch.githubUsername);
-    updatePayload.githubUsername = cleanGh ? cleanGh : deleteField();
-  }
-  if ('photoUrl' in patch) {
-    const raw = (patch.photoUrl ?? '').trim();
-    if (!raw) {
-      updatePayload.photoUrl = deleteField();
-    } else {
-      const check = validateProfileImageValue(raw);
-      if (!check.valid) throw new Error(check.error || 'Invalid avatar image.');
-      updatePayload.photoUrl = raw;
-    }
-  }
-  if ('headline' in patch) {
-    updatePayload.headline = (patch.headline ?? '').trim().slice(0, 120);
-  }
-  if ('bio' in patch) {
-    updatePayload.bio = sanitizeProfileBio(patch.bio);
-  }
-  if ('role' in patch) {
-    updatePayload.role = sanitizeProfileRole(patch.role);
-  }
-  if ('location' in patch) {
-    updatePayload.location = sanitizeProfileLocation(patch.location);
-  }
-  if ('websiteUrl' in patch) {
-    const raw = (patch.websiteUrl ?? '').trim();
-    if (!raw) {
-      updatePayload.websiteUrl = deleteField();
-    } else {
-      const safeUrl = sanitizeHttpsWebsiteUrl(raw);
-      if (!safeUrl) {
-        throw new Error('Website URL must start with https:// and contain no spaces.');
-      }
-      updatePayload.websiteUrl = safeUrl;
-    }
-  }
-  if ('socialLinks' in patch) {
-    const cleanLinks = sanitizeExternalLinks(patch.socialLinks);
-    if (!cleanLinks) {
-      updatePayload.socialLinksJson = deleteField();
-    } else {
-      const serialized = JSON.stringify(cleanLinks);
-      if (serialized.length <= 1500) {
-        updatePayload.socialLinksJson = serialized;
-      }
-    }
-  }
-  if ('preferredStack' in patch) {
-    updatePayload.preferredStack = sanitizePreferredStack(patch.preferredStack);
-  }
-  if ('featuredRepoIds' in patch) {
-    const cleanRepos = (patch.featuredRepoIds ?? [])
-      .map((r) => r.trim())
-      .filter((r) => r.length >= 3 && r.length <= 205 && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(r))
-      .slice(0, 6);
-    updatePayload.featuredRepoIds = cleanRepos;
-  }
-  if ('featuredCollectionIds' in patch) {
-    const cleanCols = (patch.featuredCollectionIds ?? [])
-      .map((c) => sanitizeCollectionId(c))
-      .filter((c): c is string => Boolean(c))
-      .slice(0, 4);
-    updatePayload.featuredCollectionIds = cleanCols;
-  }
-  if ('privacy' in patch && patch.privacy) {
-    const normalized = normalizePrivacySettings(patch.privacy);
-    const serialized = JSON.stringify(normalized);
-    if (serialized.length <= 4000) {
-      updatePayload.privacyJson = serialized;
-    }
-    updatePayload.publicProfileEnabled = normalized.publicProfile;
-    updatePayload.accountPrivacy = normalized.accountPrivacy;
-  }
-  if (patch.accountPrivacy === 'public' || patch.accountPrivacy === 'private') {
-    updatePayload.accountPrivacy = patch.accountPrivacy;
-  }
-  if (typeof patch.publicProfileEnabled === 'boolean') {
-    updatePayload.publicProfileEnabled = patch.publicProfileEnabled;
-  }
 
   try {
     const existingSnap = await getDoc(userRef);
     const existingData = existingSnap.exists() ? existingSnap.data() : null;
 
-    // Strip any legacy or malformed optional fields lingering on /users/{uid}
-    const selfHealFields = collectUserProfileSelfHealFields(existingData, {
-      displayName: clampString(patch.displayName || user.displayName, 120, 'GitiStore User'),
-      provider: getProviderLabel(user),
-    });
-    for (const [k, v] of Object.entries(selfHealFields)) {
-      if (!(k in updatePayload)) {
-        updatePayload[k] = v;
+    // Build a 100% clean, schema-verified UserProfile document from scratch so
+    // stale, legacy, or malformed fields can never trigger permission-denied.
+    const existingProvider =
+      existingData &&
+      (existingData.provider === 'github.com' ||
+        existingData.provider === 'google.com' ||
+        existingData.provider === 'other')
+        ? existingData.provider
+        : getProviderLabel(user);
+
+    const existingDisplayName =
+      existingData &&
+      typeof existingData.displayName === 'string' &&
+      existingData.displayName.trim().length > 0
+        ? existingData.displayName.trim().slice(0, 120)
+        : clampString(user.displayName, 120, 'GitiStore User');
+
+    const nextDisplayName =
+      typeof patch.displayName === 'string' && patch.displayName.trim().length > 0
+        ? patch.displayName.trim().slice(0, 120)
+        : existingDisplayName;
+
+    const cleanDoc: Record<string, unknown> = {
+      uid: user.uid,
+      displayName: nextDisplayName,
+      provider: existingProvider,
+      createdAt:
+        existingData && existingData.createdAt instanceof Timestamp
+          ? existingData.createdAt
+          : serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    // Preserve valid GitHub Stars sync settings
+    if (existingData && typeof existingData.starsAutoImport === 'boolean') {
+      cleanDoc.starsAutoImport = existingData.starsAutoImport;
+    }
+    if (existingData && typeof existingData.starsUsername === 'string') {
+      const cleanStarsUser = sanitizeGitHubUsername(existingData.starsUsername);
+      if (cleanStarsUser) cleanDoc.starsUsername = cleanStarsUser;
+    }
+    if (existingData && typeof existingData.starsCollectionId === 'string') {
+      const cleanStarsCol = sanitizeCollectionId(existingData.starsCollectionId);
+      if (cleanStarsCol) cleanDoc.starsCollectionId = cleanStarsCol;
+    }
+    if (existingData && existingData.starsLastSyncedAt instanceof Timestamp) {
+      cleanDoc.starsLastSyncedAt = existingData.starsLastSyncedAt;
+    }
+
+    // githubUsername
+    if ('githubUsername' in patch) {
+      const cleanGh = sanitizeGitHubUsername(patch.githubUsername);
+      if (cleanGh) cleanDoc.githubUsername = cleanGh;
+    } else if (existingData && typeof existingData.githubUsername === 'string') {
+      const cleanGh = sanitizeGitHubUsername(existingData.githubUsername);
+      if (cleanGh) cleanDoc.githubUsername = cleanGh;
+    }
+
+    // photoUrl
+    if ('photoUrl' in patch) {
+      const raw = (patch.photoUrl ?? '').trim();
+      if (raw) {
+        const check = validateProfileImageValue(raw);
+        if (!check.valid) throw new Error(check.error || 'Invalid avatar image.');
+        cleanDoc.photoUrl = raw;
       }
+    } else if (
+      existingData &&
+      typeof existingData.photoUrl === 'string' &&
+      existingData.photoUrl.trim().length > 0 &&
+      validateProfileImageValue(existingData.photoUrl).valid
+    ) {
+      cleanDoc.photoUrl = existingData.photoUrl.trim();
+    }
+
+    // headline, bio, role, location
+    const applyBoundedString = (
+      key: 'headline' | 'bio' | 'role' | 'location',
+      maxLen: number,
+      sanitizer: (v: string) => string
+    ) => {
+      if (key in patch) {
+        const val = sanitizer(patch[key] ?? '').slice(0, maxLen);
+        cleanDoc[key] = val;
+      } else if (
+        existingData &&
+        typeof existingData[key] === 'string' &&
+        (existingData[key] as string).length <= maxLen
+      ) {
+        cleanDoc[key] = existingData[key];
+      }
+    };
+    applyBoundedString('headline', 120, (v) => v.trim());
+    applyBoundedString('bio', 280, sanitizeProfileBio);
+    applyBoundedString('role', 80, sanitizeProfileRole);
+    applyBoundedString('location', 80, sanitizeProfileLocation);
+
+    // websiteUrl
+    if ('websiteUrl' in patch) {
+      const raw = (patch.websiteUrl ?? '').trim();
+      if (raw) {
+        const safeUrl = sanitizeHttpsWebsiteUrl(raw);
+        if (!safeUrl) {
+          throw new Error('Website URL must start with https:// and contain no spaces.');
+        }
+        cleanDoc.websiteUrl = safeUrl;
+      }
+    } else if (existingData && typeof existingData.websiteUrl === 'string') {
+      const safeUrl = sanitizeHttpsWebsiteUrl(existingData.websiteUrl);
+      if (safeUrl) cleanDoc.websiteUrl = safeUrl;
+    }
+
+    // socialLinksJson
+    if ('socialLinks' in patch) {
+      const cleanLinks = sanitizeExternalLinks(patch.socialLinks);
+      if (cleanLinks) {
+        const serialized = JSON.stringify(cleanLinks);
+        if (serialized.length <= 1500) {
+          cleanDoc.socialLinksJson = serialized;
+        }
+      }
+    } else if (
+      existingData &&
+      typeof existingData.socialLinksJson === 'string' &&
+      existingData.socialLinksJson.length <= 1500
+    ) {
+      cleanDoc.socialLinksJson = existingData.socialLinksJson;
+    }
+
+    // preferredStack
+    if ('preferredStack' in patch) {
+      cleanDoc.preferredStack = sanitizePreferredStack(patch.preferredStack);
+    } else if (existingData && Array.isArray(existingData.preferredStack)) {
+      cleanDoc.preferredStack = sanitizePreferredStack(existingData.preferredStack as string[]);
+    }
+
+    // featuredRepoIds
+    const sanitizeFeaturedRepos = (list: unknown): string[] =>
+      Array.isArray(list)
+        ? list
+            .filter((r): r is string => typeof r === 'string')
+            .map((r) => r.trim())
+            .filter((r) => r.length >= 3 && r.length <= 205 && REPO_SLUG_REGEX.test(r))
+            .slice(0, 6)
+        : [];
+    if ('featuredRepoIds' in patch) {
+      cleanDoc.featuredRepoIds = sanitizeFeaturedRepos(patch.featuredRepoIds);
+    } else if (existingData && Array.isArray(existingData.featuredRepoIds)) {
+      cleanDoc.featuredRepoIds = sanitizeFeaturedRepos(existingData.featuredRepoIds);
+    }
+
+    // featuredCollectionIds
+    const sanitizeFeaturedCols = (list: unknown): string[] =>
+      Array.isArray(list)
+        ? list
+            .map((c) => (typeof c === 'string' ? sanitizeCollectionId(c) : null))
+            .filter((c): c is string => Boolean(c))
+            .slice(0, 4)
+        : [];
+    if ('featuredCollectionIds' in patch) {
+      cleanDoc.featuredCollectionIds = sanitizeFeaturedCols(patch.featuredCollectionIds);
+    } else if (existingData && Array.isArray(existingData.featuredCollectionIds)) {
+      cleanDoc.featuredCollectionIds = sanitizeFeaturedCols(existingData.featuredCollectionIds);
+    }
+
+    // privacyJson, publicProfileEnabled, accountPrivacy
+    if ('privacy' in patch && patch.privacy) {
+      const normalized = normalizePrivacySettings(patch.privacy);
+      const serialized = JSON.stringify(normalized);
+      if (serialized.length <= 4000) {
+        cleanDoc.privacyJson = serialized;
+      }
+      cleanDoc.publicProfileEnabled = normalized.publicProfile;
+      cleanDoc.accountPrivacy = normalized.accountPrivacy;
+    } else if (
+      existingData &&
+      typeof existingData.privacyJson === 'string' &&
+      existingData.privacyJson.length <= 4000
+    ) {
+      cleanDoc.privacyJson = existingData.privacyJson;
+    }
+
+    if (patch.accountPrivacy === 'public' || patch.accountPrivacy === 'private') {
+      cleanDoc.accountPrivacy = patch.accountPrivacy;
+    } else if (
+      !('accountPrivacy' in cleanDoc) &&
+      existingData &&
+      (existingData.accountPrivacy === 'public' || existingData.accountPrivacy === 'private')
+    ) {
+      cleanDoc.accountPrivacy = existingData.accountPrivacy;
+    }
+
+    if (typeof patch.publicProfileEnabled === 'boolean') {
+      cleanDoc.publicProfileEnabled = patch.publicProfileEnabled;
+    } else if (
+      !('publicProfileEnabled' in cleanDoc) &&
+      existingData &&
+      typeof existingData.publicProfileEnabled === 'boolean'
+    ) {
+      cleanDoc.publicProfileEnabled = existingData.publicProfileEnabled;
+    }
+
+    // Handle publicProfileSlug & usernameChangedAt with strict 14-day cooldown preservation
+    const existingValidSlug =
+      existingData &&
+      typeof existingData.publicProfileSlug === 'string' &&
+      isValidCuratorSlug(existingData.publicProfileSlug)
+        ? existingData.publicProfileSlug
+        : null;
+    const existingChangedTs =
+      existingData && existingData.usernameChangedAt instanceof Timestamp
+        ? existingData.usernameChangedAt
+        : null;
+
+    let renamed = false;
+    let resolvedChangedAtIso: string | null = existingChangedTs
+      ? existingChangedTs.toDate().toISOString()
+      : null;
+
+    if (existingValidSlug) {
+      cleanDoc.publicProfileSlug = existingValidSlug;
+    }
+    if (existingChangedTs) {
+      cleanDoc.usernameChangedAt = existingChangedTs;
     }
 
     if ('publicProfileSlug' in patch) {
       const rawSlug = (patch.publicProfileSlug ?? '').trim().toLowerCase().replace(/^@+/, '');
       if (rawSlug) {
-        const rawExistingSlug =
-          existingData && typeof existingData.publicProfileSlug === 'string'
-            ? existingData.publicProfileSlug
-            : null;
-        const normalizedExistingSlug = rawExistingSlug ? rawExistingSlug.trim().toLowerCase() : null;
-        if (rawExistingSlug !== rawSlug) {
+        if (existingValidSlug !== rawSlug) {
           const check = validateUsername(rawSlug, {
-            allowLegacyHyphen: normalizedExistingSlug === rawSlug,
+            allowLegacyHyphen: existingValidSlug === rawSlug,
           });
           if (!check.valid) {
             throw new Error(check.error || 'Invalid username.');
           }
-          if (rawExistingSlug && rawExistingSlug.trim().length > 0) {
-            const changedTs =
-              existingData && existingData.usernameChangedAt instanceof Timestamp
-                ? (existingData.usernameChangedAt as Timestamp).toDate().toISOString()
-                : null;
-            const cooldown = getUsernameCooldownStatus(changedTs);
+          if (existingValidSlug) {
+            const cooldown = getUsernameCooldownStatus(resolvedChangedAtIso);
             if (cooldown.locked) {
               throw new Error(
                 `You can change your @username again on ${cooldown.nextChangeLabel} (${cooldown.daysRemaining}d remaining).`
               );
             }
-            updatePayload.usernameChangedAt = serverTimestamp();
+            cleanDoc.usernameChangedAt = serverTimestamp();
+            renamed = true;
+            resolvedChangedAtIso = new Date().toISOString();
           }
-          updatePayload.publicProfileSlug = check.normalized;
+          cleanDoc.publicProfileSlug = check.normalized;
         }
       }
     }
 
-    await withFreshTokenRetry(user, () => updateDoc(userRef, updatePayload));
+    await withFreshTokenRetry(user, () => setDoc(userRef, cleanDoc));
+    return { renamed, usernameChangedAt: resolvedChangedAtIso };
   } catch (error) {
     if (
       error instanceof Error &&
       (error.message.includes('Invalid username') ||
-        error.message.includes('change your @username again'))
+        error.message.includes('change your @username again') ||
+        error.message.includes('Website URL must start with') ||
+        error.message.includes('Invalid avatar image'))
     ) {
       throw error;
     }
-    handleFirestoreError(error, OperationType.UPDATE, userPath);
+    handleFirestoreError(error, OperationType.WRITE, userPath);
   }
 }
 
@@ -2805,6 +2927,7 @@ export async function publishPublicCuratorProfile(
     communityActivity?: UserCommunityActivityItem[];
     followersCount?: number;
     followingCount?: number;
+    skipUserDocSync?: boolean;
     stats: {
       savedReposCount: number;
       collectionsCount: number;
@@ -2861,13 +2984,13 @@ export async function publishPublicCuratorProfile(
 
     // Verify against server-persisted slug/cooldown on /users/{uid} as well
     const rawServerSlug =
-      existingUserSnap.exists() && typeof existingUserSnap.data().publicProfileSlug === 'string'
+      existingUserSnap.exists() &&
+      typeof existingUserSnap.data().publicProfileSlug === 'string' &&
+      isValidCuratorSlug(existingUserSnap.data().publicProfileSlug)
         ? existingUserSnap.data().publicProfileSlug
         : null;
     const serverExistingSlug = rawServerSlug ? rawServerSlug.trim().toLowerCase() : null;
-    const serverRenaming = Boolean(
-      rawServerSlug && rawServerSlug.trim().length > 0 && rawServerSlug !== cleanSlug
-    );
+    const serverRenaming = Boolean(rawServerSlug && rawServerSlug !== cleanSlug);
     if (serverRenaming) {
       const serverChangedTs =
         existingUserSnap.exists() && existingUserSnap.data().usernameChangedAt instanceof Timestamp
@@ -2879,6 +3002,10 @@ export async function publishPublicCuratorProfile(
           `You can change your @username again on ${serverCooldown.nextChangeLabel} (${serverCooldown.daysRemaining} ${serverCooldown.daysRemaining === 1 ? 'day' : 'days'} remaining).`
         );
       }
+    }
+
+    if (!existingUserSnap.exists()) {
+      await ensureUserProfile(user, options.profile.githubUsername ?? null);
     }
 
     const privacy = normalizePrivacySettings(options.profile.privacy, true);
@@ -2932,117 +3059,76 @@ export async function publishPublicCuratorProfile(
       followingCount: resolvedFollowingCount,
     });
 
-    if (!existingUserSnap.exists()) {
-      await ensureUserProfile(user, options.profile.githubUsername ?? null);
-    }
-
     const clampInt = (n: number | undefined, max: number) =>
       typeof n === 'number' && Number.isFinite(n)
         ? Math.min(max, Math.max(0, Math.round(n)))
-        : undefined;
-
-    const setOrClear = (
-      target: Record<string, unknown>,
-      key: string,
-      value: unknown,
-      isUpdate: boolean
-    ) => {
-      if (value !== undefined && value !== null && value !== '') {
-        target[key] = value;
-      } else if (isUpdate) {
-        target[key] = deleteField();
-      }
-    };
+        : 0;
 
     const isUpdate = existingSnap.exists();
     const isPrivateAccount = accountPrivacy === 'private';
-    const cleanDisplayName = sanitizePublicAuthorName(projected.displayName, `@${cleanSlug}`).slice(
-      0,
-      80
-    );
+    const cleanDisplayName =
+      sanitizePublicAuthorName(projected.displayName, `@${cleanSlug}`).trim().slice(0, 80) ||
+      `@${cleanSlug}`.slice(0, 80);
+    const cleanDisplayNameLower = cleanDisplayName.toLowerCase().slice(0, 80) || cleanSlug;
     const searchPrefixes = buildMemberSearchPrefixes(
       cleanSlug,
       cleanDisplayName,
       isPrivateAccount ? null : projected.githubUsername
     );
 
-    const mutableFields: Record<string, unknown> = {
+    // Derive reputationPoints and membershipLevel together so rules thresholds ALWAYS match
+    const clampedReputationPoints = clampInt(projected.reputationPoints, 1880);
+    const syncedMembershipLevel = getLevelForPoints(clampedReputationPoints).level;
+
+    // Build a 100% clean, complete PublicCuratorProfile document for atomic setDoc()
+    // so stale/legacy fields can never linger and trigger permission-denied.
+    const cleanPublicDoc: Record<string, unknown> = {
+      slug: cleanSlug,
+      ownerUid: user.uid,
       displayName: cleanDisplayName,
       handleLower: cleanSlug,
-      displayNameLower: cleanDisplayName.toLowerCase().slice(0, 80),
+      displayNameLower: cleanDisplayNameLower,
       searchPrefixes,
       accountPrivacy,
       isDiscoverable: true,
       preferredStack: isPrivateAccount ? [] : sanitizePreferredStack(projected.preferredStack),
-      membershipLevel: projected.membershipLevel,
+      membershipLevel: syncedMembershipLevel,
       directoryListed: Boolean(projected.directoryListed),
       showStatistics: Boolean(projected.showStatistics),
       showFollowLists: Boolean(projected.showFollowLists),
-      followersCount: clampInt(resolvedFollowersCount, 1_000_000) ?? 0,
-      followingCount: clampInt(resolvedFollowingCount, 100_000) ?? 0,
+      followersCount: clampInt(resolvedFollowersCount, 1_000_000),
+      followingCount: clampInt(resolvedFollowingCount, 100_000),
+      createdAt:
+        isUpdate && existingSnap.data().createdAt instanceof Timestamp
+          ? existingSnap.data().createdAt
+          : serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
 
-    setOrClear(
-      mutableFields,
-      'avatarUrl',
-      projected.avatarUrl && validateProfileImageValue(projected.avatarUrl).valid
-        ? projected.avatarUrl
-        : undefined,
-      isUpdate
-    );
-    if (isUpdate) {
-      const legacyPublicCleanup = collectPublicProfileLegacyCleanupFields(existingSnap.data());
-      for (const [k, v] of Object.entries(legacyPublicCleanup)) {
-        mutableFields[k] = v;
-      }
+    const rawAvatar = (projected.avatarUrl ?? '').trim();
+    if (rawAvatar && validateProfileImageValue(rawAvatar).valid) {
+      cleanPublicDoc.avatarUrl = rawAvatar;
     }
-    setOrClear(mutableFields, 'headline', projected.headline?.slice(0, 120), isUpdate);
-    setOrClear(
-      mutableFields,
-      'bio',
-      projected.bio ? sanitizeProfileBio(projected.bio) : undefined,
-      isUpdate
-    );
-    setOrClear(
-      mutableFields,
-      'role',
-      projected.role ? sanitizeProfileRole(projected.role) : undefined,
-      isUpdate
-    );
-    setOrClear(mutableFields, 'memberSince', projected.memberSince?.slice(0, 40), isUpdate);
 
-    // Numeric statistics are ONLY persisted when showStatistics permits them
-    setOrClear(
-      mutableFields,
-      'reputationPoints',
-      projected.showStatistics ? clampInt(projected.reputationPoints, 1880) : undefined,
-      isUpdate
-    );
-    setOrClear(
-      mutableFields,
-      'savedReposCount',
-      projected.showStatistics ? clampInt(projected.savedReposCount, 100_000) : undefined,
-      isUpdate
-    );
-    setOrClear(
-      mutableFields,
-      'collectionsCount',
-      projected.showStatistics ? clampInt(projected.collectionsCount, 1_000) : undefined,
-      isUpdate
-    );
-    setOrClear(
-      mutableFields,
-      'reviewsCount',
-      projected.showStatistics ? clampInt(projected.reviewsCount, 10_000) : undefined,
-      isUpdate
-    );
-    setOrClear(
-      mutableFields,
-      'upvotesCount',
-      projected.showStatistics ? clampInt(projected.upvotesCount, 100_000) : undefined,
-      isUpdate
-    );
+    const setIfNonEmpty = (key: string, val: string | undefined | null) => {
+      if (typeof val === 'string' && val.length > 0) {
+        cleanPublicDoc[key] = val;
+      }
+    };
+
+    setIfNonEmpty('headline', projected.headline?.trim().slice(0, 120));
+    setIfNonEmpty('bio', projected.bio ? sanitizeProfileBio(projected.bio) : undefined);
+    setIfNonEmpty('role', projected.role ? sanitizeProfileRole(projected.role) : undefined);
+    setIfNonEmpty('memberSince', projected.memberSince?.trim().slice(0, 40));
+
+    // Numeric statistics are ONLY persisted when showStatistics == true (database privacy invariant)
+    if (projected.showStatistics) {
+      cleanPublicDoc.reputationPoints = clampedReputationPoints;
+      cleanPublicDoc.savedReposCount = clampInt(projected.savedReposCount, 100_000);
+      cleanPublicDoc.collectionsCount = clampInt(projected.collectionsCount, 1_000);
+      cleanPublicDoc.reviewsCount = clampInt(projected.reviewsCount, 10_000);
+      cleanPublicDoc.upvotesCount = clampInt(projected.upvotesCount, 100_000);
+    }
 
     const safeGithub = sanitizeGitHubUsername(projected.githubUsername);
     const safeLocation = projected.location ? sanitizeProfileLocation(projected.location) : undefined;
@@ -3081,40 +3167,16 @@ export async function publishPublicCuratorProfile(
       if (validShowcase.length >= 12) break;
     }
 
-    // For private accounts, omit gated portfolio fields from public header & place them in /privateContent/bundle
-    setOrClear(mutableFields, 'githubUsername', isPrivateAccount ? undefined : safeGithub, isUpdate);
-    setOrClear(mutableFields, 'location', isPrivateAccount ? undefined : safeLocation, isUpdate);
-    setOrClear(mutableFields, 'websiteUrl', isPrivateAccount ? undefined : safeWebsite, isUpdate);
-    setOrClear(
-      mutableFields,
-      'socialLinksJson',
-      isPrivateAccount ? undefined : safeSocialJson,
-      isUpdate
-    );
-    setOrClear(
-      mutableFields,
-      'achievementsJson',
-      isPrivateAccount ? undefined : safeAchJson,
-      isUpdate
-    );
-    setOrClear(
-      mutableFields,
-      'publicCollectionsJson',
-      isPrivateAccount ? undefined : safeColsJson,
-      isUpdate
-    );
-    setOrClear(
-      mutableFields,
-      'publicReviewsJson',
-      isPrivateAccount ? undefined : safeRevsJson,
-      isUpdate
-    );
-    setOrClear(
-      mutableFields,
-      'publicActivityJson',
-      isPrivateAccount ? undefined : safeActJson,
-      isUpdate
-    );
+    if (!isPrivateAccount) {
+      setIfNonEmpty('githubUsername', safeGithub);
+      setIfNonEmpty('location', safeLocation);
+      setIfNonEmpty('websiteUrl', safeWebsite);
+      setIfNonEmpty('socialLinksJson', safeSocialJson);
+      setIfNonEmpty('achievementsJson', safeAchJson);
+      setIfNonEmpty('publicCollectionsJson', safeColsJson);
+      setIfNonEmpty('publicReviewsJson', safeRevsJson);
+      setIfNonEmpty('publicActivityJson', safeActJson);
+    }
 
     // Prepare private bundle payload if private account
     let privateBundlePayload: Record<string, unknown> | null = null;
@@ -3142,30 +3204,6 @@ export async function publishPublicCuratorProfile(
       privateBundlePayload = bundlePayload;
     }
 
-    // Update private /users/{uid} pointer, privacy & rename timestamp with full legacy self-healing
-    const freshUserSnap = existingUserSnap.exists()
-      ? existingUserSnap
-      : await getDoc(doc(db, 'users', user.uid));
-    const userSelfHealFields = freshUserSnap.exists()
-      ? collectUserProfileSelfHealFields(freshUserSnap.data(), {
-          displayName: cleanDisplayName,
-          provider: getProviderLabel(user),
-        })
-      : {};
-    const userDocUpdate: Record<string, unknown> = {
-      ...userSelfHealFields,
-      publicProfileEnabled: true,
-      publicProfileSlug: cleanSlug,
-      accountPrivacy,
-      privacyJson: JSON.stringify(effectivePrivacy).slice(0, 4000),
-      updatedAt: serverTimestamp(),
-    };
-    if (serverRenaming) {
-      userDocUpdate.usernameChangedAt = serverTimestamp();
-    }
-
-    // Track exact failing path & operation across isolated steps so any rules or sync
-    // error always pinpoints the exact document instead of masking behind a generic batch error.
     let activePath = profilePath;
     let activeOp = isUpdate ? OperationType.UPDATE : OperationType.CREATE;
     let createdNewClaim = false;
@@ -3186,21 +3224,10 @@ export async function publishPublicCuratorProfile(
         createdNewClaim = true;
       }
 
-      // Step 2: Create or update /publicProfiles/{cleanSlug}
+      // Step 2: Write clean full document to /publicProfiles/{cleanSlug}
       activePath = profilePath;
       activeOp = isUpdate ? OperationType.UPDATE : OperationType.CREATE;
-      if (isUpdate) {
-        await withFreshTokenRetry(user, () => updateDoc(profileRef, mutableFields));
-      } else {
-        await withFreshTokenRetry(user, () =>
-          setDoc(profileRef, {
-            slug: cleanSlug,
-            ownerUid: user.uid,
-            ...mutableFields,
-            createdAt: serverTimestamp(),
-          })
-        );
-      }
+      await withFreshTokenRetry(user, () => setDoc(profileRef, cleanPublicDoc));
 
       // Step 3: Upsert private bundle when accountPrivacy == 'private'
       if (privateBundlePayload) {
@@ -3210,13 +3237,19 @@ export async function publishPublicCuratorProfile(
         await withFreshTokenRetry(user, () => setDoc(privateBundleRef, bundleData));
       }
 
-      // Step 4: Sync /users/{uid} pointer, privacy & rename cooldown timestamp
-      activePath = `users/${user.uid}`;
-      activeOp = OperationType.UPDATE;
-      await withFreshTokenRetry(user, () => updateDoc(doc(db, 'users', user.uid), userDocUpdate));
+      // Step 4: Sync /users/{uid} pointer, privacy & rename cooldown timestamp via clean full setDoc
+      if (!options.skipUserDocSync) {
+        activePath = `users/${user.uid}`;
+        activeOp = OperationType.UPDATE;
+        await updateUserDeveloperProfile(user, {
+          publicProfileEnabled: true,
+          publicProfileSlug: cleanSlug,
+          accountPrivacy,
+          privacy: effectivePrivacy,
+        });
+      }
 
       // Step 5: Sync showcase subcollection in small chunks (max 5 items per batch)
-      // so each batch stays safely below Firestore's 20 security-rule lookup ceiling.
       activePath = `publicProfiles/${cleanSlug}/showcase`;
       activeOp = OperationType.WRITE;
       const oldShowcaseSnap = await getDocs(
