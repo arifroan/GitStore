@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { motion, useReducedMotion } from 'motion/react';
 import {
   ArrowRight,
   ArrowUpRight,
@@ -394,6 +395,9 @@ interface RepoBrowseOrigin {
 }
 
 export default function App() {
+  const prefersReducedMotion = useReducedMotion();
+  const heroEase: [number, number, number, number] = [0.16, 1, 0.3, 1];
+
   // Navigation & Selected Repo State (hydrated from /apps/:owner/:repo, /repo/:owner/:repo, or /apps/:slug)
   const [selectedRepo, setSelectedRepo] = useState<{
     owner: string;
@@ -4727,121 +4731,138 @@ export default function App() {
               <div className="max-w-[1280px] mx-auto px-4 sm:px-6 py-10 sm:py-12 lg:py-16">
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-stretch">
                   {/* Left: Editorial Headline + Live GitHub Search & Repo URL Bar */}
-                  <div className="lg:col-span-7 flex flex-col justify-between py-1">
+                  <div className="relative z-10 lg:col-span-7 flex flex-col justify-between py-1">
                     <div>
-                      <p className="text-xs font-medium text-[#1D4ED8] dark:text-[#60A5FA] tracking-wide">
-                        Open-Source Software Directory
-                      </p>
-                      <h1 className="mt-3 font-display text-[clamp(2rem,4vw,3.5rem)] font-bold leading-[1.08] tracking-tight text-[#111318] dark:text-slate-100 text-balance max-w-2xl">
-                        Open-source software, ready to install.
-                      </h1>
-                      <p className="mt-4 text-sm sm:text-base text-slate-600 dark:text-slate-400 leading-relaxed max-w-xl">
-                        Search every public repository on GitHub, inspect AI briefs, documentation, and source trees, and organize installs across custom collections.
-                      </p>
+                      <motion.div
+                        initial={prefersReducedMotion ? false : { opacity: 0, y: 12 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={{ duration: 0.42, ease: heroEase }}
+                      >
+                        <p className="text-xs font-medium text-[#1D4ED8] dark:text-[#60A5FA] tracking-wide">
+                          Open-Source Software Directory
+                        </p>
+                        <h1 className="mt-3 font-display text-[clamp(2rem,4vw,3.5rem)] font-bold leading-[1.08] tracking-tight text-[#111318] dark:text-slate-100 text-balance max-w-2xl">
+                          Open-source software, ready to install.
+                        </h1>
+                        <p className="mt-4 text-sm sm:text-base text-slate-600 dark:text-slate-400 leading-relaxed max-w-xl">
+                          Search every public repository on GitHub, inspect AI briefs, documentation, and source trees, and organize installs across custom collections.
+                        </p>
+                      </motion.div>
 
-                      {/* Unified Live Search with History & Word Suggestions */}
-                      <SearchAutocomplete
-                        value={searchInput}
-                        onChange={setSearchInput}
-                        onSubmitSearch={handleExecuteSearch}
-                        onSelectRepo={handleSelectSuggestedRepo}
-                        onSelectGitiHubUser={handleOpenPublicProfile}
-                        onSelectGitHubUser={handleOpenGitHubUser}
-                        onClear={clearSearch}
-                        history={searchHistory}
-                        onRemoveHistoryItem={handleRemoveSearchHistoryItem}
-                        onClearHistory={handleClearSearchHistory}
-                        curatedApps={CURATED_APPS}
-                        repoVisits={repoVisits}
-                        latestReleases={latestReleases}
-                        onCheckRepoReleases={checkRepoReleases}
-                        currentUserUid={user?.uid ?? null}
-                        myFollowingUids={followingUids}
-                        myFollowerUids={followerUids}
-                        myOutgoingRequestUids={outgoingRequestUids}
-                        followBusyUid={followBusyUid}
-                        onToggleFollowMember={handleToggleFollowMember}
-                        onCancelFollowRequest={handleCancelFollowRequest}
-                        isOffline={isOffline}
-                      />
-
-                      {/* Quick-search links + Advanced Filters drawer toggle */}
-                      <div className="mt-3.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-xs text-slate-500 dark:text-slate-400">
-                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
-                          <span>Popular:</span>
-                          {['markdown editor', 'local llm', 'terminal emulator', 'video editor'].map(
-                            (term, idx) => (
-                              <span key={term} className="inline-flex items-center gap-2.5">
-                                {idx > 0 && <span aria-hidden="true">·</span>}
-                                <button
-                                  type="button"
-                                  onClick={() => handleExecuteSearch(term)}
-                                  className="text-slate-700 dark:text-slate-300 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] hover:underline underline-offset-2 transition-colors cursor-pointer"
-                                >
-                                  {term}
-                                </button>
-                              </span>
-                            )
-                          )}
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-4">
-                          <a
-                            href="/alternatives"
-                            onClick={(e) => {
-                              if (!isPlainLeftClick(e)) return;
-                              e.preventDefault();
-                              navigateToPath('/alternatives');
-                            }}
-                            className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-300 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] hover:underline underline-offset-2 transition-colors whitespace-nowrap"
-                          >
-                            <Replace className="w-3.5 h-3.5" />
-                            <span>OSS Alternatives</span>
-                          </a>
-
-                          <button
-                            type="button"
-                            onClick={() => setStackFinderOpen(true)}
-                            className="inline-flex items-center gap-1.5 font-medium text-[#1D4ED8] dark:text-[#60A5FA] hover:underline underline-offset-2 transition-colors cursor-pointer whitespace-nowrap"
-                          >
-                            <Compass className="w-3.5 h-3.5" />
-                            <span>Stack Finder</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            aria-expanded={heroFiltersOpen}
-                            onClick={() => setHeroFiltersOpen((prev) => !prev)}
-                            className={`inline-flex items-center gap-1.5 font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                              heroFiltersOpen || countActiveSearchFilters(searchFilters) > 0
-                                ? 'text-[#1D4ED8] dark:text-[#60A5FA]'
-                                : 'text-slate-600 dark:text-slate-300 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA]'
-                            }`}
-                          >
-                            <SlidersHorizontal className="w-3.5 h-3.5" />
-                            <span>
-                              Advanced Filters
-                              {countActiveSearchFilters(searchFilters) > 0
-                                ? ` (${countActiveSearchFilters(searchFilters)})`
-                                : ''}
-                            </span>
-                          </button>
-                        </div>
-                      </div>
-
-                      {heroFiltersOpen && (
-                        <AdvancedSearchFilters
-                          variant="hero"
-                          filters={searchFilters}
-                          onChange={setSearchFilters}
-                          onApply={handleApplyFilters}
-                          onReset={handleResetFilters}
+                      <motion.div
+                        initial={prefersReducedMotion ? false : { opacity: 0, y: 10 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={{ duration: 0.42, delay: 0.08, ease: heroEase }}
+                      >
+                        {/* Unified Live Search with History & Word Suggestions */}
+                        <SearchAutocomplete
+                          value={searchInput}
+                          onChange={setSearchInput}
+                          onSubmitSearch={handleExecuteSearch}
+                          onSelectRepo={handleSelectSuggestedRepo}
+                          onSelectGitiHubUser={handleOpenPublicProfile}
+                          onSelectGitHubUser={handleOpenGitHubUser}
+                          onClear={clearSearch}
+                          history={searchHistory}
+                          onRemoveHistoryItem={handleRemoveSearchHistoryItem}
+                          onClearHistory={handleClearSearchHistory}
+                          curatedApps={CURATED_APPS}
+                          repoVisits={repoVisits}
+                          latestReleases={latestReleases}
+                          onCheckRepoReleases={checkRepoReleases}
+                          currentUserUid={user?.uid ?? null}
+                          myFollowingUids={followingUids}
+                          myFollowerUids={followerUids}
+                          myOutgoingRequestUids={outgoingRequestUids}
+                          followBusyUid={followBusyUid}
+                          onToggleFollowMember={handleToggleFollowMember}
+                          onCancelFollowRequest={handleCancelFollowRequest}
+                          isOffline={isOffline}
                         />
-                      )}
+
+                        {/* Quick-search links + Advanced Filters drawer toggle */}
+                        <div className="mt-3.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-xs text-slate-500 dark:text-slate-400">
+                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
+                            <span>Popular:</span>
+                            {['markdown editor', 'local llm', 'terminal emulator', 'video editor'].map(
+                              (term, idx) => (
+                                <span key={term} className="inline-flex items-center gap-2.5">
+                                  {idx > 0 && <span aria-hidden="true">·</span>}
+                                  <button
+                                    type="button"
+                                    onClick={() => handleExecuteSearch(term)}
+                                    className="text-slate-700 dark:text-slate-300 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] hover:underline underline-offset-2 transition-colors cursor-pointer"
+                                  >
+                                    {term}
+                                  </button>
+                                </span>
+                              )
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-4">
+                            <a
+                              href="/alternatives"
+                              onClick={(e) => {
+                                if (!isPlainLeftClick(e)) return;
+                                e.preventDefault();
+                                navigateToPath('/alternatives');
+                              }}
+                              className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-300 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] hover:underline underline-offset-2 transition-colors whitespace-nowrap"
+                            >
+                              <Replace className="w-3.5 h-3.5" />
+                              <span>OSS Alternatives</span>
+                            </a>
+
+                            <button
+                              type="button"
+                              onClick={() => setStackFinderOpen(true)}
+                              className="inline-flex items-center gap-1.5 font-medium text-[#1D4ED8] dark:text-[#60A5FA] hover:underline underline-offset-2 transition-colors cursor-pointer whitespace-nowrap"
+                            >
+                              <Compass className="w-3.5 h-3.5" />
+                              <span>Stack Finder</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              aria-expanded={heroFiltersOpen}
+                              onClick={() => setHeroFiltersOpen((prev) => !prev)}
+                              className={`inline-flex items-center gap-1.5 font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                                heroFiltersOpen || countActiveSearchFilters(searchFilters) > 0
+                                  ? 'text-[#1D4ED8] dark:text-[#60A5FA]'
+                                  : 'text-slate-600 dark:text-slate-300 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA]'
+                              }`}
+                            >
+                              <SlidersHorizontal className="w-3.5 h-3.5" />
+                              <span>
+                                Advanced Filters
+                                {countActiveSearchFilters(searchFilters) > 0
+                                  ? ` (${countActiveSearchFilters(searchFilters)})`
+                                  : ''}
+                              </span>
+                            </button>
+                          </div>
+                        </div>
+
+                        {heroFiltersOpen && (
+                          <AdvancedSearchFilters
+                            variant="hero"
+                            filters={searchFilters}
+                            onChange={setSearchFilters}
+                            onApply={handleApplyFilters}
+                            onReset={handleResetFilters}
+                          />
+                        )}
+                      </motion.div>
                     </div>
 
                     {/* Clean quantitative proof strip below copy */}
-                    <div className="mt-8 sm:mt-10 pt-6 border-t border-slate-100 dark:border-slate-800/80 grid grid-cols-1 sm:grid-cols-3 gap-4 sm:gap-6 max-w-lg">
+                    <motion.div
+                      initial={prefersReducedMotion ? false : { opacity: 0, y: 8 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{ duration: 0.4, delay: 0.16, ease: heroEase }}
+                      className="mt-8 sm:mt-10 pt-6 border-t border-slate-100 dark:border-slate-800/80 grid grid-cols-1 sm:grid-cols-3 gap-4 sm:gap-6 max-w-lg"
+                    >
                       <div>
                         <div className="font-mono text-lg font-semibold text-[#111318] dark:text-slate-100 tabular-nums">
                           {CURATED_APPS.length}+
@@ -4866,23 +4887,40 @@ export default function App() {
                           Health grades & release radar
                         </div>
                       </div>
-                    </div>
+                    </motion.div>
                   </div>
 
                   {/* Right: Featured Release Spotlight Card */}
                   <div className="lg:col-span-5 flex">
-                    <div className="relative w-full min-h-[280px] sm:min-h-[320px] lg:h-full rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-[#ECEFF4] dark:bg-[#191F2C] group">
-                      <img
-                        src={HERO_SHOWCASE_IMAGE}
-                        alt="Featured open-source workstation showcase"
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.02]"
-                      />
+                    <motion.div
+                      initial={prefersReducedMotion ? false : { opacity: 0, y: 14, scale: 0.985 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      transition={{ duration: 0.5, delay: 0.1, ease: heroEase }}
+                      className="relative w-full min-h-[280px] sm:min-h-[320px] lg:h-full rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-[#ECEFF4] dark:bg-[#191F2C] group"
+                    >
+                      <motion.div
+                        initial={prefersReducedMotion ? false : { scale: 1.05 }}
+                        animate={{ scale: 1 }}
+                        transition={{ duration: 0.75, delay: 0.1, ease: heroEase }}
+                        className="w-full h-full"
+                      >
+                        <img
+                          src={HERO_SHOWCASE_IMAGE}
+                          alt="Featured open-source workstation showcase"
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.02]"
+                        />
+                      </motion.div>
                       <div
                         className="absolute inset-0 bg-gradient-to-t from-[#0D1017]/90 via-[#0D1017]/35 to-transparent"
                         aria-hidden="true"
                       />
-                      <div className="absolute inset-x-0 bottom-0 p-5 sm:p-6 text-white">
+                      <motion.div
+                        initial={prefersReducedMotion ? false : { opacity: 0, y: 10 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={{ duration: 0.42, delay: 0.22, ease: heroEase }}
+                        className="absolute inset-x-0 bottom-0 p-5 sm:p-6 text-white"
+                      >
                         <div className="flex flex-wrap items-center gap-2 text-xs text-white/80 font-mono tabular-nums">
                           <span>Editor’s Spotlight</span>
                           <span aria-hidden="true">·</span>
@@ -4928,8 +4966,8 @@ export default function App() {
                             <span>Source ZIP</span>
                           </a>
                         </div>
-                      </div>
-                    </div>
+                      </motion.div>
+                    </motion.div>
                   </div>
                 </div>
               </div>
