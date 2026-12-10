@@ -346,7 +346,9 @@ export default function RepoDetailView({
   const [starHistoryError, setStarHistoryError] = useState<string | null>(null);
   const [showLicenseText, setShowLicenseText] = useState(false);
   const [latestChangelogExpanded, setLatestChangelogExpanded] = useState(false);
-  const [latestChangelogFullHeight, setLatestChangelogFullHeight] = useState(false);
+  const [latestChangelogViewMode, setLatestChangelogViewMode] = useState<'formatted' | 'raw'>(
+    'formatted'
+  );
   const [changelogCopied, setChangelogCopied] = useState(false);
   const [expandedReleaseNotes, setExpandedReleaseNotes] = useState<Record<number, boolean>>({});
   const changelogCopiedTimerRef = useRef<number | null>(null);
@@ -455,7 +457,7 @@ export default function RepoDetailView({
       changelogCopiedTimerRef.current = null;
     }
     setLatestChangelogExpanded(false);
-    setLatestChangelogFullHeight(false);
+    setLatestChangelogViewMode('formatted');
     setChangelogCopied(false);
     setExpandedReleaseNotes({});
     setInstallMethodId('');
@@ -1927,23 +1929,47 @@ export default function RepoDetailView({
                   {formatCompactNumber(forks)}
                 </div>
               </div>
-              <div
-                title={
-                  latestRelease?.published_at
-                    ? formatFullDateTime(latestRelease.published_at)
-                    : undefined
-                }
-              >
-                <div className="text-xs text-slate-500 dark:text-slate-400">Latest Release</div>
-                <div className="mt-0.5 font-mono text-base font-medium text-[#111318] dark:text-slate-100 tabular-nums truncate">
-                  {latestRelease?.tag_name || initialApp?.latestVersion || defaultBranch}
-                </div>
-                {latestRelease?.published_at && (
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
-                    {formatShortDate(latestRelease.published_at)}
+              {latestRelease ? (
+                <button
+                  type="button"
+                  aria-expanded={latestChangelogExpanded}
+                  aria-controls="latest-release-changelog-panel"
+                  onClick={() => setLatestChangelogExpanded((prev) => !prev)}
+                  title={
+                    latestRelease.published_at
+                      ? `${formatFullDateTime(latestRelease.published_at)} — Click to ${
+                          latestChangelogExpanded ? 'hide' : 'view'
+                        } full changelog`
+                      : `Click to ${latestChangelogExpanded ? 'hide' : 'view'} full changelog`
+                  }
+                  className="group text-left rounded-md -m-1.5 p-1.5 hover:bg-[#F8F9FB] dark:hover:bg-[#161B28] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1D4ED8] dark:focus-visible:outline-[#60A5FA] transition-colors duration-150 cursor-pointer"
+                >
+                  <div className="flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
+                    <span>Latest Release</span>
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 text-slate-400 dark:text-slate-500 group-hover:text-[#1D4ED8] dark:group-hover:text-[#60A5FA] transition-transform duration-150 ${
+                        latestChangelogExpanded ? 'rotate-180 text-[#1D4ED8] dark:text-[#60A5FA]' : ''
+                      }`}
+                      aria-hidden="true"
+                    />
                   </div>
-                )}
-              </div>
+                  <div className="mt-0.5 font-mono text-base font-medium text-[#111318] dark:text-slate-100 group-hover:text-[#1D4ED8] dark:group-hover:text-[#60A5FA] tabular-nums truncate transition-colors">
+                    {latestRelease.tag_name}
+                  </div>
+                  {latestRelease.published_at && (
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
+                      {formatShortDate(latestRelease.published_at)}
+                    </div>
+                  )}
+                </button>
+              ) : (
+                <div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">Latest Release</div>
+                  <div className="mt-0.5 font-mono text-base font-medium text-[#111318] dark:text-slate-100 tabular-nums truncate">
+                    {initialApp?.latestVersion || defaultBranch}
+                  </div>
+                </div>
+              )}
               <div title={formatFullDateTime(lastCommitTimestamp)}>
                 <div className="text-xs text-slate-500 dark:text-slate-400">Last Commit</div>
                 <div className="mt-0.5 font-mono text-base font-medium text-[#111318] dark:text-slate-100 tabular-nums">
@@ -1970,9 +1996,11 @@ export default function RepoDetailView({
               (() => {
                 const rawChangelog = (latestRelease.body ?? '').trim();
                 const hasChangelog = rawChangelog.length > 0;
-                const isLongChangelog = rawChangelog.length > 1400;
                 const lineCount = hasChangelog
                   ? rawChangelog.split(/\r?\n/).filter((line) => line.trim().length > 0).length
+                  : 0;
+                const wordCount = hasChangelog
+                  ? rawChangelog.split(/\s+/).filter(Boolean).length
                   : 0;
                 const releaseTitle =
                   latestRelease.name &&
@@ -2052,7 +2080,9 @@ export default function RepoDetailView({
                           <span aria-hidden="true">·</span>
                           <span>
                             {hasChangelog
-                              ? `${lineCount} ${lineCount === 1 ? 'line' : 'lines'} of release notes`
+                              ? `${lineCount} ${lineCount === 1 ? 'line' : 'lines'} · ${wordCount.toLocaleString()} ${
+                                  wordCount === 1 ? 'word' : 'words'
+                                }`
                               : 'No changelog text provided'}
                           </span>
                         </div>
@@ -2098,21 +2128,77 @@ export default function RepoDetailView({
                           }
                           className="border-t border-slate-200/80 dark:border-slate-800/80 bg-[#FAFBFD] dark:bg-[#0E121B]"
                         >
-                          <div
-                            className={`px-4 sm:px-6 py-5 ${
-                              isLongChangelog && !latestChangelogFullHeight
-                                ? 'max-h-[460px] overflow-y-auto refined-scrollbar'
-                                : ''
-                            }`}
-                          >
+                          {hasChangelog && (
+                            <div className="px-4 sm:px-6 py-2.5 border-b border-slate-200/70 dark:border-slate-800/70 bg-white/80 dark:bg-[#121620]/80 flex flex-wrap items-center justify-between gap-2 text-xs">
+                              <div
+                                role="group"
+                                aria-label="Changelog display format"
+                                className="inline-flex items-center p-0.5 rounded-md bg-[#ECEFF4] dark:bg-[#191F2C]"
+                              >
+                                <button
+                                  type="button"
+                                  aria-pressed={latestChangelogViewMode === 'formatted'}
+                                  onClick={() => setLatestChangelogViewMode('formatted')}
+                                  className={`px-2.5 py-1 rounded text-xs font-medium transition-colors cursor-pointer ${
+                                    latestChangelogViewMode === 'formatted'
+                                      ? 'bg-white dark:bg-[#242C3D] text-[#111318] dark:text-slate-100 shadow-xs'
+                                      : 'text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-200'
+                                  }`}
+                                >
+                                  Formatted
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-pressed={latestChangelogViewMode === 'raw'}
+                                  onClick={() => setLatestChangelogViewMode('raw')}
+                                  className={`px-2.5 py-1 rounded text-xs font-medium transition-colors cursor-pointer ${
+                                    latestChangelogViewMode === 'raw'
+                                      ? 'bg-white dark:bg-[#242C3D] text-[#111318] dark:text-slate-100 shadow-xs'
+                                      : 'text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-200'
+                                  }`}
+                                >
+                                  Raw text
+                                </button>
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={handleCopyChangelog}
+                                className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-300 hover:text-[#111318] dark:hover:text-white whitespace-nowrap cursor-pointer"
+                              >
+                                {changelogCopied ? (
+                                  <>
+                                    <Check
+                                      className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400"
+                                      aria-hidden="true"
+                                    />
+                                    <span>Copied</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                                    <span>Copy changelog</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          )}
+
+                          <div className="px-4 sm:px-6 py-5">
                             {hasChangelog ? (
-                              <SafeMarkdown
-                                content={rawChangelog}
-                                owner={owner}
-                                repo={repo}
-                                branch={defaultBranch}
-                                idPrefix={`latest-changelog-${latestRelease.id}`}
-                              />
+                              latestChangelogViewMode === 'formatted' ? (
+                                <SafeMarkdown
+                                  content={rawChangelog}
+                                  owner={owner}
+                                  repo={repo}
+                                  branch={defaultBranch}
+                                  idPrefix={`latest-changelog-${latestRelease.id}`}
+                                />
+                              ) : (
+                                <pre className="whitespace-pre-wrap break-words font-mono text-xs sm:text-[13px] leading-relaxed text-slate-800 dark:text-slate-200 overflow-x-auto">
+                                  {rawChangelog}
+                                </pre>
+                              )
                             ) : (
                               <p className="text-sm text-slate-600 dark:text-slate-400">
                                 No changelog text was published for{' '}
@@ -2125,43 +2211,14 @@ export default function RepoDetailView({
                           </div>
 
                           <div className="px-4 sm:px-5 py-3 border-t border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#121620] flex flex-wrap items-center justify-between gap-2 text-xs">
-                            <div className="flex flex-wrap items-center gap-3">
-                              {isLongChangelog && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setLatestChangelogFullHeight((prev) => !prev)
-                                  }
-                                  className="font-medium text-[#1D4ED8] dark:text-[#60A5FA] hover:underline underline-offset-2 whitespace-nowrap cursor-pointer"
-                                >
-                                  {latestChangelogFullHeight
-                                    ? 'Scroll within box'
-                                    : 'Expand full height'}
-                                </button>
-                              )}
-                              {hasChangelog && (
-                                <button
-                                  type="button"
-                                  onClick={handleCopyChangelog}
-                                  className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-300 hover:text-[#111318] dark:hover:text-white whitespace-nowrap cursor-pointer"
-                                >
-                                  {changelogCopied ? (
-                                    <>
-                                      <Check
-                                        className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400"
-                                        aria-hidden="true"
-                                      />
-                                      <span>Copied</span>
-                                    </>
-                                  ) : (
-                                    <>
-                                      <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                                      <span>Copy changelog</span>
-                                    </>
-                                  )}
-                                </button>
-                              )}
-                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setLatestChangelogExpanded(false)}
+                              className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-300 hover:text-[#111318] dark:hover:text-white whitespace-nowrap cursor-pointer"
+                            >
+                              <ChevronDown className="w-3.5 h-3.5 rotate-180" aria-hidden="true" />
+                              <span>Collapse changelog</span>
+                            </button>
 
                             <div className="flex flex-wrap items-center gap-3">
                               {releases.length > 1 && (
