@@ -24,6 +24,7 @@ import type {
 const GITHUB_API_ORIGIN = 'https://api.github.com';
 const GITHUB_WEB_ORIGIN = 'https://github.com';
 const CACHE_TTL_MS = 10 * 60 * 1000;
+const TRENDING_CACHE_TTL_MS = 3 * 60 * 1000;
 const AI_BRIEF_CACHE_TTL_MS = 30 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 300;
 const MAX_FILE_PREVIEW_BYTES = 200 * 1024;
@@ -612,6 +613,11 @@ apiRouter.get('/github/trending', async (req: Request, res: Response) => {
   const forceRefresh = req.query.refresh === '1';
   const cacheKey = `trending::${since}::${normalizedLang || 'all'}`;
 
+  res.setHeader(
+    'Cache-Control',
+    forceRefresh ? 'no-store' : 'public, s-maxage=180, stale-while-revalidate=300'
+  );
+
   if (!forceRefresh) {
     const cached = getCached(cacheKey);
     if (cached) {
@@ -648,7 +654,7 @@ apiRouter.get('/github/trending', async (req: Request, res: Response) => {
             fetchedAt: new Date().toISOString(),
             items: parsedItems,
           };
-          setCached(cacheKey, 200, payload);
+          setCached(cacheKey, 200, payload, null, TRENDING_CACHE_TTL_MS);
           res.json(payload);
           return;
         }
@@ -658,17 +664,18 @@ apiRouter.get('/github/trending', async (req: Request, res: Response) => {
     // Fall through to GitHub Search API fallback below
   }
 
-  // Fallback source: GitHub Search API for recently active rising repositories
-  const lookbackDays = since === 'daily' ? 7 : since === 'weekly' ? 14 : 30;
+  // Fallback source: GitHub Search API for freshly active rising repositories
+  const lookbackDays = since === 'daily' ? 2 : since === 'weekly' ? 7 : 30;
+  const minStars = since === 'daily' ? 50 : since === 'weekly' ? 120 : 250;
   const cutoffDate = new Date(Date.now() - lookbackDays * 24 * 60 * 60 * 1000)
     .toISOString()
     .slice(0, 10);
   const langQualifier = rawLang ? ` language:${rawLang}` : '';
   const searchParams = new URLSearchParams({
-    q: `created:>=${cutoffDate}${langQualifier}`,
+    q: `pushed:>=${cutoffDate} stars:>=${minStars} archived:false${langQualifier}`,
     sort: 'stars',
     order: 'desc',
-    per_page: '18',
+    per_page: '25',
     page: '1',
   });
 
@@ -732,7 +739,7 @@ apiRouter.get('/github/trending', async (req: Request, res: Response) => {
     fetchedAt: new Date().toISOString(),
     items: mappedItems,
   };
-  setCached(cacheKey, 200, fallbackPayload);
+  setCached(cacheKey, 200, fallbackPayload, null, TRENDING_CACHE_TTL_MS);
   res.json(fallbackPayload);
 });
 
@@ -835,7 +842,7 @@ const CATEGORY_FEED_SPECS: Record<string, CategoryFeedSpec> = {
 };
 
 const FEED_CATEGORY_SLUG_REGEX = /^[a-z0-9-]{2,48}$/;
-const FEED_SLICE_CACHE_TTL_MS = 15 * 60 * 1000;
+const FEED_SLICE_CACHE_TTL_MS = 5 * 60 * 1000;
 
 interface FeedSliceItem {
   owner: string;
@@ -1217,6 +1224,10 @@ apiRouter.get('/github/trending/feed', async (req: Request, res: Response) => {
     return;
   }
   const forceRefresh = req.query.refresh === '1';
+  res.setHeader(
+    'Cache-Control',
+    forceRefresh ? 'no-store' : 'public, s-maxage=180, stale-while-revalidate=300'
+  );
 
   const payload = await aggregateTrendingCategoryFeed(slugs, since, forceRefresh);
   res.json(payload);

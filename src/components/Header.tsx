@@ -10,6 +10,7 @@ import {
   HelpCircle,
   Home,
   Info,
+  Keyboard,
   Layers,
   LayoutGrid,
   LogIn,
@@ -86,6 +87,7 @@ interface HeaderProps {
   inspectedRepoLabel?: string | null;
   onNavigate: (path: string) => void;
   onOpenQuickSearch?: () => void;
+  onOpenShortcuts?: () => void;
   onOpenRepoModal: () => void;
   onOpenCompare: () => void;
   onOpenLibraryDrawer: () => void;
@@ -98,11 +100,9 @@ const DESKTOP_NAV_ITEMS: Array<{
 }> = [
   { label: 'Apps', path: '/apps', matchViews: ['apps', 'alternatives'] },
   { label: 'Categories', path: '/categories', matchViews: ['categories', 'category-detail'] },
+  { label: 'Trending', path: '/trending', matchViews: ['trending', 'rankings', 'feed'] },
   { label: 'Collections', path: '/collections', matchViews: ['collections', 'collection-detail'] },
-  { label: 'Trending', path: '/trending', matchViews: ['trending', 'rankings'] },
-  { label: 'Feed', path: '/feed', matchViews: ['feed'] },
-  { label: 'Reviews', path: '/reviews', matchViews: ['reviews', 'review-detail'] },
-  { label: 'Members', path: '/members', matchViews: ['members', 'public-profile'] },
+  { label: 'Community', path: '/members', matchViews: ['members', 'public-profile', 'reviews', 'review-detail'] },
 ];
 
 const TABLET_NAV_ITEMS: Array<{
@@ -146,6 +146,7 @@ export default function Header({
   inspectedRepoLabel = null,
   onNavigate,
   onOpenQuickSearch,
+  onOpenShortcuts,
   onOpenRepoModal,
   onOpenCompare,
   onOpenLibraryDrawer,
@@ -310,8 +311,8 @@ export default function Header({
   return (
     <>
       <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#0B0E14]/92 backdrop-blur border-b border-slate-200/80 dark:border-slate-800/80 transition-colors">
-        <div className="max-w-[1280px] 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3 sm:gap-6">
-          {/* Brand wordmark + focused repository context when inspecting a repo */}
+        <div className="max-w-[1280px] 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-4 sm:gap-8">
+          {/* Zone 1: Brand wordmark + focused repository context when inspecting a repo */}
           <div className="flex items-center gap-2.5 min-w-0">
             <a
               href="/"
@@ -335,10 +336,9 @@ export default function Header({
             )}
           </div>
 
-          {/* Storefront inline navigation (hidden while inspecting a repository) */}
+          {/* Zone 2: Clean 5-link editorial primary navigation (hidden while inspecting a repo) */}
           {!isInspectingRepo && (
             <>
-              {/* Tablet compact inline navigation (md to lg) */}
               <nav
                 aria-label="Primary tablet navigation"
                 className="hidden md:flex lg:hidden items-center gap-5 text-sm font-medium text-slate-600 dark:text-slate-400"
@@ -351,9 +351,9 @@ export default function Header({
                       href={item.path}
                       onClick={handleLinkClick(item.path)}
                       aria-current={isActive ? 'page' : undefined}
-                      className={`transition-colors whitespace-nowrap shrink-0 underline-offset-4 ${
+                      className={`py-1 transition-colors whitespace-nowrap shrink-0 underline-offset-[6px] ${
                         isActive
-                          ? 'text-[#111318] dark:text-slate-100 underline decoration-[#1D4ED8] dark:decoration-[#60A5FA]'
+                          ? 'text-[#111318] dark:text-slate-100 underline decoration-2 decoration-[#1D4ED8] dark:decoration-[#60A5FA]'
                           : 'hover:text-[#111318] dark:hover:text-slate-100 hover:underline decoration-slate-300 dark:decoration-slate-600'
                       }`}
                     >
@@ -363,10 +363,9 @@ export default function Header({
                 })}
               </nav>
 
-              {/* Laptop & Desktop full navigation (lg+) */}
               <nav
                 aria-label="Primary"
-                className="hidden lg:flex items-center gap-6 xl:gap-7 text-sm font-medium text-slate-600 dark:text-slate-400"
+                className="hidden lg:flex items-center gap-7 xl:gap-8 text-sm font-medium text-slate-600 dark:text-slate-400"
               >
                 {DESKTOP_NAV_ITEMS.map((item) => {
                   const isActive = item.matchViews.includes(activeView);
@@ -376,9 +375,9 @@ export default function Header({
                       href={item.path}
                       onClick={handleLinkClick(item.path)}
                       aria-current={isActive ? 'page' : undefined}
-                      className={`transition-colors whitespace-nowrap shrink-0 underline-offset-4 ${
+                      className={`py-1 transition-colors whitespace-nowrap shrink-0 underline-offset-[6px] ${
                         isActive
-                          ? 'text-[#111318] dark:text-slate-100 underline decoration-[#1D4ED8] dark:decoration-[#60A5FA]'
+                          ? 'text-[#111318] dark:text-slate-100 underline decoration-2 decoration-[#1D4ED8] dark:decoration-[#60A5FA]'
                           : 'hover:text-[#111318] dark:hover:text-slate-100 hover:underline decoration-slate-300 dark:decoration-slate-600'
                       }`}
                     >
@@ -390,16 +389,16 @@ export default function Header({
             </>
           )}
 
-          {/* Right controls: Focused controls during repo inspection, full controls otherwise */}
-          <div className="flex items-center gap-2 shrink-0">
+          {/* Zone 3: Compact utility triggers + single primary action */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {isInspectingRepo && (
               <a
                 href="/apps"
                 onClick={handleLinkClick('/apps')}
-                className="inline-flex px-3 h-10 items-center justify-center gap-1.5 text-xs sm:text-sm font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700 transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex px-3 h-9 sm:h-10 items-center justify-center gap-1.5 text-xs sm:text-sm font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700 transition-colors whitespace-nowrap shrink-0"
               >
                 <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
-                <span className="hidden xs:inline sm:inline">Directory</span>
+                <span>Directory</span>
               </a>
             )}
 
@@ -408,13 +407,16 @@ export default function Header({
                 type="button"
                 onClick={onOpenQuickSearch}
                 aria-label={`Open quick search (${shortcutHint})`}
-                title={`Quick search (${shortcutHint})`}
-                className="h-10 w-10 sm:w-auto sm:px-3 inline-flex items-center justify-center gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] text-slate-600 dark:text-slate-300 hover:text-[#111318] dark:hover:text-white hover:border-slate-300 dark:hover:border-slate-700 transition-colors shrink-0 whitespace-nowrap cursor-pointer"
+                title={`Quick search (${shortcutHint} or /)`}
+                className="h-9 w-9 sm:h-10 sm:w-auto sm:px-3 inline-flex items-center justify-center gap-2 rounded-lg border border-slate-200/90 dark:border-slate-800 bg-[#F8F9FB] dark:bg-[#121620] text-slate-500 dark:text-slate-400 hover:text-[#111318] dark:hover:text-white hover:border-slate-300 dark:hover:border-slate-700 transition-colors shrink-0 whitespace-nowrap cursor-pointer"
               >
                 <Search className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span className="hidden sm:inline font-mono text-[11px] text-slate-400 dark:text-slate-500">
-                  {shortcutHint}
+                <span className="hidden xl:inline text-xs text-slate-500 dark:text-slate-400 pr-2">
+                  Search...
                 </span>
+                <kbd className="hidden sm:inline font-mono text-[11px] text-slate-400 dark:text-slate-500">
+                  {shortcutHint}
+                </kbd>
               </button>
             )}
 
@@ -424,7 +426,7 @@ export default function Header({
               aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
               aria-pressed={isDark}
               title={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
-              className="w-10 h-10 inline-flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] text-slate-600 dark:text-slate-300 hover:text-[#111318] dark:hover:text-white hover:border-slate-300 dark:hover:border-slate-700 transition-colors shrink-0 cursor-pointer"
+              className="w-9 h-9 sm:w-10 sm:h-10 inline-flex items-center justify-center rounded-lg text-slate-600 dark:text-slate-300 hover:text-[#111318] dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors shrink-0 cursor-pointer"
             >
               {isDark ? (
                 <Sun className="w-4 h-4" aria-hidden="true" />
@@ -438,10 +440,10 @@ export default function Header({
                 href={isSignedIn ? '/dashboard' : '/login'}
                 onClick={handleLinkClick(isSignedIn ? '/dashboard' : '/login')}
                 aria-current={isAccountActive ? 'page' : undefined}
-                className={`hidden sm:inline-flex px-3 h-10 items-center justify-center gap-1.5 text-xs sm:text-sm font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                className={`hidden sm:inline-flex px-2.5 h-10 items-center justify-center gap-1.5 text-xs sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
                   isAccountActive || activeView === 'login' || activeView === 'register'
-                    ? 'border-[#1D4ED8] text-[#1D4ED8] dark:border-[#60A5FA] dark:text-[#60A5FA] bg-blue-50/50 dark:bg-blue-950/30'
-                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700'
+                    ? 'text-[#1D4ED8] dark:text-[#60A5FA] bg-blue-50/70 dark:bg-blue-950/35'
+                    : 'text-slate-700 dark:text-slate-200 hover:text-[#111318] dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/80'
                 }`}
               >
                 {isSignedIn ? (
@@ -451,9 +453,9 @@ export default function Header({
                     {pendingAlertsCount > 0 && (
                       <span
                         title={`${pendingAlertsCount} pending notification or follow request`}
-                        className="ml-0.5 px-1.5 py-0.2 rounded-full bg-[#1D4ED8] dark:bg-[#3B82F6] text-white text-[10px] font-mono font-semibold tabular-nums leading-4"
+                        className="ml-0.5 font-mono text-[11px] font-semibold text-[#1D4ED8] dark:text-[#60A5FA] tabular-nums"
                       >
-                        {pendingAlertsCount > 9 ? '9+' : pendingAlertsCount}
+                        ({pendingAlertsCount > 9 ? '9+' : pendingAlertsCount})
                       </span>
                     )}
                   </>
@@ -470,7 +472,7 @@ export default function Header({
               href="/my-apps"
               onClick={handleLinkClick('/my-apps')}
               aria-current={isLibraryActive ? 'page' : undefined}
-              className={`px-3 sm:px-3.5 h-10 inline-flex items-center justify-center text-xs sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+              className={`px-3 sm:px-3.5 h-9 sm:h-10 inline-flex items-center justify-center text-xs sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 tabular-nums ${
                 isLibraryActive
                   ? 'bg-[#1D4ED8] text-white dark:bg-[#2563EB] dark:text-white'
                   : 'text-white bg-[#111318] hover:bg-[#1D4ED8] dark:bg-slate-100 dark:text-[#0B0E14] dark:hover:bg-[#3B82F6] dark:hover:text-white'
@@ -486,7 +488,7 @@ export default function Header({
                 aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
                 aria-expanded={mobileMenuOpen}
                 aria-controls="mobile-nav-drawer"
-                className="lg:hidden w-10 h-10 inline-flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700 transition-colors shrink-0 cursor-pointer"
+                className="lg:hidden w-9 h-9 sm:w-10 sm:h-10 inline-flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700 transition-colors shrink-0 cursor-pointer"
               >
                 {mobileMenuOpen ? (
                   <X className="w-5 h-5" aria-hidden="true" />
@@ -499,13 +501,13 @@ export default function Header({
         </div>
       </header>
 
-      {/* Mobile Fixed Bottom Navigation Bar (< 640px, hidden while inspecting a repository) */}
+      {/* Compact Mobile Fixed Bottom Navigation Bar (< 640px, hidden while inspecting a repository) */}
       {!isInspectingRepo && (
         <nav
           aria-label="Mobile quick navigation"
-          className="sm:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-[#0E121B]/95 backdrop-blur border-t border-slate-200 dark:border-slate-800"
+          className="sm:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-[#0E121B]/95 backdrop-blur border-t border-slate-200/90 dark:border-slate-800 pb-safe-mobile"
         >
-          <div className="grid grid-cols-4 h-14">
+          <div className="grid grid-cols-4 h-12">
             {bottomNavItems.map((item) => {
               const Icon = item.icon;
               return (
@@ -521,7 +523,7 @@ export default function Header({
                   }`}
                 >
                   <Icon className="w-4 h-4" aria-hidden="true" />
-                  <span className="truncate max-w-full px-1">{item.label}</span>
+                  <span className="truncate max-w-full px-1 leading-none">{item.label}</span>
                 </a>
               );
             })}
@@ -665,6 +667,24 @@ export default function Header({
                     <Compass className="w-4 h-4 shrink-0" aria-hidden="true" />
                     <span>Quick Library Drawer</span>
                   </button>
+                  {onOpenShortcuts && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        onOpenShortcuts();
+                      }}
+                      className="w-full min-h-[44px] px-3 py-2.5 rounded-lg text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/70 flex items-center justify-between gap-3 transition-colors cursor-pointer text-left"
+                    >
+                      <span className="flex items-center gap-3">
+                        <Keyboard className="w-4 h-4 shrink-0" aria-hidden="true" />
+                        <span>Keyboard Shortcuts</span>
+                      </span>
+                      <kbd className="font-mono text-[11px] text-slate-400 dark:text-slate-500">
+                        ?
+                      </kbd>
+                    </button>
+                  )}
                   {mobileInfoLinks.map((item) => {
                     const Icon = item.icon;
                     return (

@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import {
   fetchGitHubTrending,
   fetchStarSparklines,
+  formatRelativeDate,
   getCachedStarSparklines,
   mapTrendingItemToStoreApp,
 } from '../lib/githubApi';
@@ -13,10 +14,13 @@ import type {
   TrendingSince,
 } from '../types/store';
 import AppCard from './AppCard';
+import ViewModeToggle, { type RepoViewMode } from './ViewModeToggle';
 
 interface TrendingReposSectionProps {
   savedSet: Set<string>;
   comparedSet: Set<string>;
+  viewMode?: RepoViewMode;
+  onChangeViewMode?: (next: RepoViewMode) => void;
   onSelectRepo: (app: StoreApp) => void;
   onToggleSave: (app: StoreApp) => void;
   onToggleCompare: (app: StoreApp) => void;
@@ -48,13 +52,25 @@ const INITIAL_VISIBLE_COUNT = 9;
 export default function TrendingReposSection({
   savedSet,
   comparedSet,
+  viewMode: controlledViewMode,
+  onChangeViewMode,
   onSelectRepo,
   onToggleSave,
   onToggleCompare,
 }: TrendingReposSectionProps) {
+  const [localViewMode, setLocalViewMode] = useState<RepoViewMode>('grid');
+  const activeViewMode = controlledViewMode ?? localViewMode;
+  const handleViewModeChange = (next: RepoViewMode) => {
+    if (onChangeViewMode) {
+      onChangeViewMode(next);
+    } else {
+      setLocalViewMode(next);
+    }
+  };
   const [since, setSince] = useState<TrendingSince>('daily');
   const [selectedLanguage, setSelectedLanguage] = useState('');
   const [items, setItems] = useState<TrendingRepoItem[]>([]);
+  const [fetchedAt, setFetchedAt] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -65,6 +81,7 @@ export default function TrendingReposSection({
   const [loadingSparklines, setLoadingSparklines] = useState<Set<string>>(
     () => new Set()
   );
+  const fetchedAtMsRef = useRef<number>(0);
 
   const activePeriod =
     TRENDING_PERIODS.find((p) => p.id === since) ?? TRENDING_PERIODS[0];
@@ -84,6 +101,10 @@ export default function TrendingReposSection({
     try {
       const response = await fetchGitHubTrending(period, language, force);
       setItems(response.items || []);
+      const nextFetchedAt = response.fetchedAt || new Date().toISOString();
+      setFetchedAt(nextFetchedAt);
+      const parsedMs = Date.parse(nextFetchedAt);
+      fetchedAtMsRef.current = Number.isFinite(parsedMs) ? parsedMs : Date.now();
     } catch (err) {
       setError(
         err instanceof Error
@@ -102,6 +123,20 @@ export default function TrendingReposSection({
   useEffect(() => {
     setShowAll(false);
     void loadTrending(since, selectedLanguage, false);
+  }, [since, selectedLanguage]);
+
+  useEffect(() => {
+    const STALE_REVALIDATE_MS = 5 * 60 * 1000;
+    const handleVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (fetchedAtMsRef.current > 0 && Date.now() - fetchedAtMsRef.current >= STALE_REVALIDATE_MS) {
+        void loadTrending(since, selectedLanguage, true);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
   }, [since, selectedLanguage]);
 
   const visibleItems = useMemo(
@@ -168,7 +203,7 @@ export default function TrendingReposSection({
       id="trending"
       className="border-b border-slate-200/80 dark:border-slate-800/80 bg-[#F8F9FB] dark:bg-[#0B0E14]"
     >
-      <div className="max-w-[1280px] mx-auto px-4 sm:px-6 py-10 sm:py-14">
+      <div className="max-w-[1280px] 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 py-10 sm:py-14">
         {/* Heading + Timeframe Switcher + Language Filter */}
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
           <div>
@@ -218,6 +253,12 @@ export default function TrendingReposSection({
               ))}
             </select>
 
+            <ViewModeToggle
+              value={activeViewMode}
+              onChange={handleViewModeChange}
+              ariaLabel="Trending repositories view mode"
+            />
+
             <button
               type="button"
               onClick={() => void loadTrending(since, selectedLanguage, true)}
@@ -249,6 +290,12 @@ export default function TrendingReposSection({
               {selectedLanguage
                 ? ` in ${TRENDING_LANGUAGES.find((l) => l.value === selectedLanguage)?.label ?? selectedLanguage}`
                 : ''}
+              {fetchedAt ? (
+                <span className="text-slate-400 dark:text-slate-500">
+                  {' '}
+                  · Updated {formatRelativeDate(fetchedAt)}
+                </span>
+              ) : null}
             </div>
             {items.length > INITIAL_VISIBLE_COUNT && (
               <button
@@ -267,35 +314,52 @@ export default function TrendingReposSection({
         {/* Content States */}
         <div className="mt-6">
           {loading ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-              {Array.from({ length: 6 }).map((_, idx) => (
-                <div
-                  key={idx}
-                  className="rounded-xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#121620] p-5 flex flex-col justify-between min-h-[272px] animate-pulse"
-                >
-                  <div>
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="h-3 w-24 bg-slate-100 dark:bg-slate-800 rounded" />
-                      <div className="h-3 w-20 bg-slate-100 dark:bg-slate-800 rounded" />
+            activeViewMode === 'list' ? (
+              <div className="rounded-xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#121620] divide-y divide-slate-100 dark:divide-slate-800/80 overflow-hidden animate-pulse">
+                {Array.from({ length: 6 }).map((_, idx) => (
+                  <div
+                    key={idx}
+                    className="px-5 py-4 flex items-center justify-between gap-4"
+                  >
+                    <div className="space-y-2 flex-1 min-w-0">
+                      <div className="h-4 w-56 bg-slate-100 dark:bg-slate-800 rounded" />
+                      <div className="h-3 w-3/4 bg-slate-100 dark:bg-slate-800 rounded" />
                     </div>
-                    <div className="mt-3 h-5 w-2/3 bg-slate-100 dark:bg-slate-800 rounded" />
-                    <div className="mt-2.5 h-3.5 w-full bg-slate-100 dark:bg-slate-800 rounded" />
-                    <div className="mt-1.5 h-3.5 w-4/5 bg-slate-100 dark:bg-slate-800 rounded" />
-                    <div className="mt-3.5 pt-3 border-t border-slate-100 dark:border-slate-800/80">
-                      <div className="flex items-center justify-between mb-1.5">
+                    <div className="h-8 w-36 bg-slate-100 dark:bg-slate-800 rounded-lg shrink-0" />
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+                {Array.from({ length: 6 }).map((_, idx) => (
+                  <div
+                    key={idx}
+                    className="rounded-xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#121620] p-5 flex flex-col justify-between min-h-[272px] animate-pulse"
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="h-3 w-24 bg-slate-100 dark:bg-slate-800 rounded" />
                         <div className="h-3 w-20 bg-slate-100 dark:bg-slate-800 rounded" />
-                        <div className="h-3 w-10 bg-slate-100 dark:bg-slate-800 rounded" />
                       </div>
-                      <div className="h-11 w-full bg-slate-100 dark:bg-slate-800/80 rounded-md" />
+                      <div className="mt-3 h-5 w-2/3 bg-slate-100 dark:bg-slate-800 rounded" />
+                      <div className="mt-2.5 h-3.5 w-full bg-slate-100 dark:bg-slate-800 rounded" />
+                      <div className="mt-1.5 h-3.5 w-4/5 bg-slate-100 dark:bg-slate-800 rounded" />
+                      <div className="mt-3.5 pt-3 border-t border-slate-100 dark:border-slate-800/80">
+                        <div className="flex items-center justify-between mb-1.5">
+                          <div className="h-3 w-20 bg-slate-100 dark:bg-slate-800 rounded" />
+                          <div className="h-3 w-10 bg-slate-100 dark:bg-slate-800 rounded" />
+                        </div>
+                        <div className="h-11 w-full bg-slate-100 dark:bg-slate-800/80 rounded-md" />
+                      </div>
+                    </div>
+                    <div className="mt-4 pt-3.5 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between">
+                      <div className="h-3.5 w-28 bg-slate-100 dark:bg-slate-800 rounded" />
+                      <div className="h-8 w-24 bg-slate-100 dark:bg-slate-800 rounded-lg" />
                     </div>
                   </div>
-                  <div className="mt-4 pt-3.5 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between">
-                    <div className="h-3.5 w-28 bg-slate-100 dark:bg-slate-800 rounded" />
-                    <div className="h-8 w-24 bg-slate-100 dark:bg-slate-800 rounded-lg" />
-                  </div>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )
           ) : error ? (
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] p-10 text-center">
               <p className="font-display text-base font-semibold text-[#111318] dark:text-slate-100">
@@ -331,6 +395,31 @@ export default function TrendingReposSection({
                 Reset Trending Filters
               </button>
             </div>
+          ) : activeViewMode === 'list' ? (
+            <div className="rounded-xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#121620] divide-y divide-slate-100 dark:divide-slate-800/80 overflow-hidden">
+              {visibleItems.map((item) => {
+                const storeApp = mapTrendingItemToStoreApp(item);
+                return (
+                  <AppCard
+                    key={`${since}-${item.fullName}`}
+                    app={storeApp}
+                    variant="trending"
+                    layout="list"
+                    trendingMeta={{
+                      rank: item.rank,
+                      starsDelta: item.starsToday,
+                      periodSuffix: activePeriod.suffix,
+                    }}
+                    showStarSparkline={false}
+                    isSaved={savedSet.has(item.fullName)}
+                    isCompared={comparedSet.has(item.fullName)}
+                    onSelect={onSelectRepo}
+                    onToggleSave={onToggleSave}
+                    onToggleCompare={onToggleCompare}
+                  />
+                );
+              })}
+            </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
               {visibleItems.map((item) => {
@@ -347,6 +436,7 @@ export default function TrendingReposSection({
                     key={`${since}-${item.fullName}`}
                     app={storeApp}
                     variant="trending"
+                    layout="grid"
                     trendingMeta={{
                       rank: item.rank,
                       starsDelta: item.starsToday,

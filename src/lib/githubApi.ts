@@ -643,7 +643,11 @@ export async function fetchGitHubRankings(type: RankingType): Promise<StoreApp[]
   return mapped;
 }
 
-const trendingClientCache = new Map<string, GitHubTrendingResponse>();
+const trendingClientCache = new Map<
+  string,
+  { fetchedAtMs: number; payload: GitHubTrendingResponse }
+>();
+const TRENDING_CLIENT_CACHE_TTL_MS = 5 * 60 * 1000;
 
 export function mapTrendingItemToStoreApp(item: TrendingRepoItem): StoreApp {
   return {
@@ -680,8 +684,12 @@ export async function fetchGitHubTrending(
 
   if (!force) {
     const cached = trendingClientCache.get(cacheKey);
-    if (cached && cached.items.length > 0) {
-      return cached;
+    if (
+      cached &&
+      cached.payload.items.length > 0 &&
+      Date.now() - cached.fetchedAtMs < TRENDING_CLIENT_CACHE_TTL_MS
+    ) {
+      return cached.payload;
     }
   }
 
@@ -696,7 +704,10 @@ export async function fetchGitHubTrending(
   const res = await fetch(`/api/github/trending?${params.toString()}`);
   const data = await handleApiResponse<GitHubTrendingResponse>(res);
   if (data.items && data.items.length > 0) {
-    trendingClientCache.set(cacheKey, data);
+    trendingClientCache.set(cacheKey, {
+      fetchedAtMs: Date.now(),
+      payload: data,
+    });
   }
   return data;
 }
@@ -705,7 +716,7 @@ const trendingCategoryFeedClientCache = new Map<
   string,
   { fetchedAtMs: number; payload: TrendingFeedResponse }
 >();
-const FEED_CLIENT_CACHE_TTL_MS = 10 * 60 * 1000;
+const FEED_CLIENT_CACHE_TTL_MS = 5 * 60 * 1000;
 
 export function mapTrendingFeedItemToStoreApp(item: TrendingFeedItem): StoreApp {
   return {

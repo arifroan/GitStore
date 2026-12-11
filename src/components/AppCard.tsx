@@ -3,11 +3,13 @@ import {
   ArrowUpRight,
   Bookmark,
   Check,
+  Copy,
   Download,
   GitCompareArrows,
   MoreHorizontal,
   Package,
   Scale,
+  Terminal,
 } from 'lucide-react';
 import type { StarSparklineSeries, StoreApp } from '../types/store';
 import {
@@ -31,6 +33,7 @@ interface AppCardProps {
   isSaved: boolean;
   isCompared?: boolean;
   variant?: 'default' | 'trending';
+  layout?: 'grid' | 'list';
   trendingMeta?: AppCardTrendingMeta;
   showStarSparkline?: boolean;
   sparklineData?: StarSparklineSeries | null;
@@ -127,6 +130,7 @@ export default function AppCard({
   isSaved,
   isCompared = false,
   variant = 'default',
+  layout = 'grid',
   trendingMeta,
   showStarSparkline = true,
   sparklineData,
@@ -139,20 +143,50 @@ export default function AppCard({
   onToggleCompare,
 }: AppCardProps) {
   const [imgError, setImgError] = useState(false);
+  const [copiedQuickCmd, setCopiedQuickCmd] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
   const cardRef = useRef<HTMLElement | null>(null);
   const fullName = `${app.owner}/${app.repo}`;
   const isExternalSparkline = sparklineData !== undefined || sparklineLoading;
+  const shouldShowSparkline = showStarSparkline && layout === 'grid';
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const quickCopyText =
+    app.installHint?.command || `git clone https://github.com/${app.owner}/${app.repo}.git`;
+  const quickCopyLabel = app.installHint?.command
+    ? `Copy ${app.installHint.label} install command`
+    : `Copy git clone command for ${fullName}`;
+
+  const handleCopyQuickCommand = () => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(quickCopyText).catch(() => undefined);
+    }
+    setCopiedQuickCmd(true);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopiedQuickCmd(false);
+    }, 1800);
+  };
 
   const [autoSparkline, setAutoSparkline] = useState<
     StarSparklineSeries | null | undefined
   >(() =>
-    showStarSparkline && !isExternalSparkline
+    shouldShowSparkline && !isExternalSparkline
       ? getCachedStarSparkline(fullName)
       : undefined
   );
 
   useEffect(() => {
-    if (!showStarSparkline || isExternalSparkline) return;
+    if (!shouldShowSparkline || isExternalSparkline) return;
 
     const cached = getCachedStarSparkline(fullName);
     if (cached !== undefined) {
@@ -196,7 +230,7 @@ export default function AppCard({
     return () => {
       cancelled = true;
     };
-  }, [fullName, showStarSparkline, isExternalSparkline]);
+  }, [fullName, shouldShowSparkline, isExternalSparkline]);
 
   const resolvedSparklineData = isExternalSparkline ? sparklineData : autoSparkline;
   const resolvedSparklineLoading = isExternalSparkline
@@ -225,12 +259,207 @@ export default function AppCard({
   const strokeOffset =
     RING_CIRCUMFERENCE - (health.score / 100) * RING_CIRCUMFERENCE;
 
+  // Compact List Row layout (shared cleanly by Curated, Trending, and Search views)
+  if (layout === 'list') {
+    const displayTitle = variant === 'trending' ? app.repo : app.name;
+    return (
+      <article
+        ref={cardRef}
+        onContextMenu={handleCardContextMenu}
+        className={`group relative px-4 sm:px-5 py-3.5 bg-white dark:bg-[#121620] hover:bg-[#F8F9FB] dark:hover:bg-[#161C29] transition-colors duration-150 flex flex-col lg:flex-row lg:items-center justify-between gap-3 sm:gap-4 ${
+          isMenuOpen ? 'bg-blue-50/40 dark:bg-blue-950/20' : ''
+        }`}
+      >
+        {/* Left: Rank/Identity + Title + Single-line Tagline */}
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 min-w-0">
+            {variant === 'trending' && trendingMeta && (
+              <span className="font-mono text-xs font-semibold text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
+                #{trendingMeta.rank}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => onSelect(app)}
+              className="font-display text-sm sm:text-[15px] font-semibold text-[#111318] dark:text-slate-100 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] transition-colors truncate max-w-full text-left cursor-pointer"
+            >
+              {displayTitle}
+            </button>
+            <span className="font-mono text-xs text-slate-400 dark:text-slate-500 truncate max-w-[220px]">
+              {fullName}
+            </span>
+            {variant === 'trending' &&
+              trendingMeta &&
+              typeof trendingMeta.starsDelta === 'number' &&
+              trendingMeta.starsDelta > 0 && (
+                <span className="font-mono text-xs font-medium text-emerald-700 dark:text-emerald-400 tabular-nums whitespace-nowrap shrink-0">
+                  +{trendingMeta.starsDelta.toLocaleString('en-US')} {trendingMeta.periodSuffix}
+                </span>
+              )}
+          </div>
+
+          <p className="mt-1 text-xs sm:text-sm text-slate-600 dark:text-slate-400 truncate">
+            {app.tagline || 'Open-source repository on GitHub.'}
+          </p>
+
+          {/* Compact unboxed inline metadata */}
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
+            {variant !== 'trending' && (
+              <>
+                <span>{app.category}</span>
+                <span aria-hidden="true">·</span>
+              </>
+            )}
+            <span>{app.language}</span>
+            {app.license && (
+              <>
+                <span aria-hidden="true">·</span>
+                {showLicenseChip && isLicenseFilterable && normalizedLicenseKey ? (
+                  <button
+                    type="button"
+                    onClick={() => onFilterByLicense?.(normalizedLicenseKey)}
+                    aria-pressed={isLicenseActive}
+                    className={`font-mono hover:underline cursor-pointer ${
+                      isLicenseActive
+                        ? 'text-[#1D4ED8] dark:text-[#60A5FA] font-semibold'
+                        : 'text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {app.license}
+                  </button>
+                ) : (
+                  <span className="font-mono">{app.license}</span>
+                )}
+              </>
+            )}
+            {variant !== 'trending' && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className={`font-mono font-medium tabular-nums ${toneStyle.text}`}>
+                  Grade {health.grade} ({health.score})
+                </span>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Right: Tabular Metrics + Inline Quick Actions */}
+        <div className="flex items-center justify-between lg:justify-end gap-3 shrink-0 pt-2 lg:pt-0 border-t lg:border-t-0 border-slate-100 dark:border-slate-800/70">
+          <div className="flex items-center gap-2 font-mono text-xs text-slate-700 dark:text-slate-300 tabular-nums whitespace-nowrap">
+            <span>{formatCompactNumber(app.stars)} stars</span>
+            {variant === 'trending' && typeof app.forks === 'number' && (
+              <>
+                <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                  ·
+                </span>
+                <span className="text-slate-500 dark:text-slate-400">
+                  {formatCompactNumber(app.forks)} forks
+                </span>
+              </>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleCopyQuickCommand}
+              aria-label={copiedQuickCmd ? 'Copied command to clipboard' : quickCopyLabel}
+              title={copiedQuickCmd ? 'Copied!' : `${quickCopyLabel}: ${quickCopyText}`}
+              className={`inline-flex items-center justify-center w-9 h-9 sm:w-8 sm:h-8 rounded-lg border transition-colors cursor-pointer ${
+                copiedQuickCmd
+                  ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400'
+                  : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0E121B] text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-700'
+              }`}
+            >
+              {copiedQuickCmd ? (
+                <Check className="w-3.5 h-3.5" aria-hidden="true" />
+              ) : app.installHint?.command ? (
+                <Terminal className="w-3.5 h-3.5" aria-hidden="true" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+            </button>
+
+            {onToggleCompare && (
+              <button
+                type="button"
+                onClick={() => onToggleCompare(app)}
+                aria-pressed={isCompared}
+                aria-label={
+                  isCompared
+                    ? `Remove ${fullName} from comparison`
+                    : `Select ${fullName} to compare`
+                }
+                title={isCompared ? 'Selected for comparison' : 'Compare repository'}
+                className={`inline-flex items-center justify-center w-9 h-9 sm:w-8 sm:h-8 rounded-lg border transition-colors cursor-pointer ${
+                  isCompared
+                    ? 'border-[#1D4ED8]/35 bg-[#1D4ED8]/8 text-[#1D4ED8] dark:border-[#60A5FA]/40 dark:bg-[#3B82F6]/15 dark:text-[#60A5FA]'
+                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0E121B] text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-700'
+                }`}
+              >
+                <GitCompareArrows className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => onToggleSave(app)}
+              aria-label={
+                isSaved ? `Remove ${fullName} from library` : `Save ${fullName} to library`
+              }
+              title={isSaved ? 'Saved in Library' : 'Save to Library'}
+              className={`inline-flex items-center justify-center w-9 h-9 sm:w-8 sm:h-8 rounded-lg border transition-colors cursor-pointer ${
+                isSaved
+                  ? 'border-[#1D4ED8]/35 bg-[#1D4ED8]/8 text-[#1D4ED8] dark:border-[#60A5FA]/40 dark:bg-[#3B82F6]/15 dark:text-[#60A5FA]'
+                  : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0E121B] text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-700'
+              }`}
+            >
+              {isSaved ? (
+                <Check className="w-3.5 h-3.5" aria-hidden="true" />
+              ) : (
+                <Bookmark className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+            </button>
+
+            {quickActions && (
+              <button
+                type="button"
+                data-quick-menu-trigger="true"
+                onClick={(e) => quickActions.openQuickMenuFromElement(app, e.currentTarget)}
+                aria-haspopup="menu"
+                aria-expanded={isMenuOpen}
+                aria-label={`Quick actions for ${fullName}`}
+                title="Quick actions (or right-click row)"
+                className={`inline-flex items-center justify-center w-9 h-9 sm:w-8 sm:h-8 rounded-lg border transition-colors cursor-pointer ${
+                  isMenuOpen
+                    ? 'border-[#1D4ED8]/40 bg-[#1D4ED8]/10 text-[#1D4ED8] dark:border-[#60A5FA]/40 dark:bg-[#3B82F6]/20 dark:text-[#60A5FA]'
+                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0E121B] text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-700'
+                }`}
+              >
+                <MoreHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => onSelect(app)}
+              className="inline-flex items-center gap-1 px-3 h-9 sm:h-8 text-xs font-medium text-[#111318] dark:text-slate-100 bg-[#ECEFF4] dark:bg-[#1B2230] hover:bg-[#1D4ED8] dark:hover:bg-[#2563EB] hover:text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <span>Inspect</span>
+              <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      </article>
+    );
+  }
+
   if (variant === 'trending') {
     return (
       <article
         ref={cardRef}
         onContextMenu={handleCardContextMenu}
-        className={`group relative flex flex-col justify-between rounded-xl border bg-white dark:bg-[#121620] p-5 shadow-xs transition-[transform,box-shadow,border-color] duration-300 ease-[cubic-bezier(0.34,1.56,0.64,1)] will-change-transform hover:z-10 hover:-translate-y-1.5 hover:scale-[1.018] hover:shadow-lg hover:shadow-slate-900/10 dark:hover:shadow-black/45 active:translate-y-0 active:scale-[0.995] active:duration-100 motion-reduce:transition-none motion-reduce:hover:transform-none motion-reduce:active:transform-none ${
+        className={`group relative flex flex-col justify-between rounded-xl border bg-white dark:bg-[#121620] p-5 transition-[transform,box-shadow,border-color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] will-change-transform hover:-translate-y-0.5 hover:shadow-md hover:shadow-slate-900/8 dark:hover:shadow-black/35 motion-reduce:transition-none motion-reduce:hover:transform-none ${
           isMenuOpen
             ? 'border-[#1D4ED8]/50 dark:border-[#60A5FA]/50'
             : 'border-slate-200/90 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
@@ -388,7 +617,7 @@ export default function AppCard({
     <article
       ref={cardRef}
       onContextMenu={handleCardContextMenu}
-      className={`group relative flex flex-col bg-white dark:bg-[#121620] border rounded-xl overflow-hidden shadow-xs transition-[transform,box-shadow,border-color] duration-300 ease-[cubic-bezier(0.34,1.56,0.64,1)] will-change-transform hover:z-10 hover:-translate-y-1.5 hover:scale-[1.018] hover:shadow-lg hover:shadow-slate-900/10 dark:hover:shadow-black/45 active:translate-y-0 active:scale-[0.995] active:duration-100 motion-reduce:transition-none motion-reduce:hover:transform-none motion-reduce:active:transform-none ${
+      className={`group relative flex flex-col bg-white dark:bg-[#121620] border rounded-xl overflow-hidden transition-[transform,box-shadow,border-color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] will-change-transform hover:-translate-y-0.5 hover:shadow-md hover:shadow-slate-900/8 dark:hover:shadow-black/35 motion-reduce:transition-none motion-reduce:hover:transform-none ${
         isMenuOpen
           ? 'border-[#1D4ED8]/50 dark:border-[#60A5FA]/50'
           : 'border-slate-200/90 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
@@ -599,6 +828,26 @@ export default function AppCard({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleCopyQuickCommand}
+              aria-label={copiedQuickCmd ? 'Copied command to clipboard' : quickCopyLabel}
+              title={copiedQuickCmd ? 'Copied!' : `${quickCopyLabel}: ${quickCopyText}`}
+              className={`inline-flex items-center justify-center w-9 h-9 sm:w-8 sm:h-8 rounded-lg border transition-colors cursor-pointer ${
+                copiedQuickCmd
+                  ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400'
+                  : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-700'
+              }`}
+            >
+              {copiedQuickCmd ? (
+                <Check className="w-3.5 h-3.5" aria-hidden="true" />
+              ) : app.installHint?.command ? (
+                <Terminal className="w-3.5 h-3.5" aria-hidden="true" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+            </button>
+
             {onToggleCompare && (
               <button
                 type="button"
@@ -610,7 +859,7 @@ export default function AppCard({
                     : `Select ${app.name} to compare`
                 }
                 title={isCompared ? 'Selected for comparison' : 'Compare repository'}
-                className={`inline-flex items-center justify-center w-8 h-8 rounded-lg border transition-colors cursor-pointer ${
+                className={`inline-flex items-center justify-center w-9 h-9 sm:w-8 sm:h-8 rounded-lg border transition-colors cursor-pointer ${
                   isCompared
                     ? 'border-[#1D4ED8]/30 bg-[#1D4ED8]/8 text-[#1D4ED8] dark:border-[#60A5FA]/40 dark:bg-[#3B82F6]/15 dark:text-[#60A5FA]'
                     : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-700'
@@ -624,7 +873,7 @@ export default function AppCard({
               type="button"
               onClick={() => onToggleSave(app)}
               aria-label={isSaved ? `Remove ${app.name} from library` : `Save ${app.name} to library`}
-              className={`inline-flex items-center justify-center w-8 h-8 rounded-lg border transition-colors cursor-pointer ${
+              className={`inline-flex items-center justify-center w-9 h-9 sm:w-8 sm:h-8 rounded-lg border transition-colors cursor-pointer ${
                 isSaved
                   ? 'border-[#1D4ED8]/30 bg-[#1D4ED8]/8 text-[#1D4ED8] dark:border-[#60A5FA]/40 dark:bg-[#3B82F6]/15 dark:text-[#60A5FA]'
                   : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-700'
@@ -639,7 +888,7 @@ export default function AppCard({
               rel="noopener noreferrer"
               aria-label={`Download ${app.name} source zip`}
               title="Download source ZIP"
-              className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-700 transition-colors"
+              className="hidden sm:inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-700 transition-colors"
             >
               <Download className="w-3.5 h-3.5" />
             </a>
@@ -653,7 +902,7 @@ export default function AppCard({
                 aria-expanded={isMenuOpen}
                 aria-label={`Quick actions for ${app.name}`}
                 title="Quick actions (or right-click card)"
-                className={`inline-flex items-center justify-center w-8 h-8 rounded-lg border transition-colors cursor-pointer ${
+                className={`inline-flex items-center justify-center w-9 h-9 sm:w-8 sm:h-8 rounded-lg border transition-colors cursor-pointer ${
                   isMenuOpen
                     ? 'border-[#1D4ED8]/40 bg-[#1D4ED8]/10 text-[#1D4ED8] dark:border-[#60A5FA]/40 dark:bg-[#3B82F6]/20 dark:text-[#60A5FA]'
                     : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-700'
@@ -666,7 +915,7 @@ export default function AppCard({
             <button
               type="button"
               onClick={() => onSelect(app)}
-              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-[#111318] dark:text-slate-100 bg-[#F1F3F7] dark:bg-[#1B2230] hover:bg-[#1D4ED8] dark:hover:bg-[#2563EB] hover:text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1 px-3 h-9 sm:h-8 text-xs font-medium text-[#111318] dark:text-slate-100 bg-[#F1F3F7] dark:bg-[#1B2230] hover:bg-[#1D4ED8] dark:hover:bg-[#2563EB] hover:text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <span>View</span>
               <ArrowUpRight className="w-3.5 h-3.5" />

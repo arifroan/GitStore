@@ -1264,6 +1264,41 @@
         }
       },
       "required": ["categorySlug", "ownerUid", "categoryName", "since", "createdAt", "updatedAt"]
+    },
+    "RepoArchiveDownloads": {
+      "title": "RepoArchiveDownloads",
+      "description": "Per-repository counter tracking ZIP and TAR source archive downloads initiated from GitiHub.",
+      "type": "object",
+      "properties": {
+        "repoKey": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 160,
+          "pattern": "^[a-zA-Z0-9_.-]+$",
+          "description": "Normalized repository document key matching the document ID."
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 205,
+          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+          "description": "Canonical GitHub owner/repo slug."
+        },
+        "zipCount": {
+          "type": "number",
+          "description": "Total tracked ZIP source archive downloads."
+        },
+        "tarCount": {
+          "type": "number",
+          "description": "Total tracked TAR source archive downloads."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the download counter was last incremented."
+        }
+      },
+      "required": ["repoKey", "fullName", "zipCount", "tarCount", "updatedAt"]
     }
   },
   "firestore": {
@@ -1350,6 +1385,10 @@
     "/moderationReports/{reportId}": {
       "schema": { "$ref": "#/entities/ModerationReport" },
       "description": "Write-only moderation reports protecting reporter privacy."
+    },
+    "/repoArchiveDownloads/{repoKey}": {
+      "schema": { "$ref": "#/entities/RepoArchiveDownloads" },
+      "description": "Publicly readable per-repository ZIP and TAR source archive download counters incremented atomically."
     }
   }
 }

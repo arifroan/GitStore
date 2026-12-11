@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -15,6 +15,7 @@ import type {
   StoreCategory,
 } from '../types/store';
 import AppCard from './AppCard';
+import ViewModeToggle, { type RepoViewMode } from './ViewModeToggle';
 
 export interface CuratedCatalogState {
   category: StoreCategory;
@@ -50,6 +51,8 @@ interface CuratedCatalogSectionProps {
   onToggleCompare: (app: StoreApp) => void;
   onOpenCompare: () => void;
   onSearchLiveGitHub: (query: string) => void;
+  viewMode?: RepoViewMode;
+  onChangeViewMode?: (next: RepoViewMode) => void;
 }
 
 function buildPaginationItems(currentPage: number, totalPages: number): Array<number | 'ellipsis'> {
@@ -81,7 +84,18 @@ export default function CuratedCatalogSection({
   onToggleCompare,
   onOpenCompare,
   onSearchLiveGitHub,
+  viewMode: controlledViewMode,
+  onChangeViewMode,
 }: CuratedCatalogSectionProps) {
+  const [localViewMode, setLocalViewMode] = useState<RepoViewMode>('grid');
+  const activeViewMode = controlledViewMode ?? localViewMode;
+  const handleViewModeChange = (next: RepoViewMode) => {
+    if (onChangeViewMode) {
+      onChangeViewMode(next);
+    } else {
+      setLocalViewMode(next);
+    }
+  };
   const { category, query, platform, language, license, sortBy, page } = state;
 
   // Dynamic language & license option lists sorted by repo count (then name)
@@ -267,11 +281,11 @@ export default function CuratedCatalogSection({
         </div>
       </div>
 
-      {/* Interactive 10-Category Tabs with Live Tabular Item Counts */}
+      {/* Interactive Category Tabs with Live Tabular Item Counts */}
       <div
         role="tablist"
         aria-label="App categories"
-        className="mt-6 flex items-center gap-1 p-1 bg-[#ECEFF4] dark:bg-[#191F2C] rounded-lg overflow-x-auto"
+        className="mt-6 flex items-center gap-1 p-1 bg-[#ECEFF4] dark:bg-[#191F2C] rounded-lg overflow-x-auto refined-scrollbar scroll-fade-x"
       >
         {STORE_CATEGORIES.map((cat) => {
           const count = categoryCounts[cat] ?? 0;
@@ -362,7 +376,7 @@ export default function CuratedCatalogSection({
           </select>
         </div>
 
-        <div className="flex items-center justify-between md:justify-end gap-3 text-xs text-slate-500 dark:text-slate-400">
+        <div className="flex flex-wrap items-center justify-between md:justify-end gap-3 text-xs text-slate-500 dark:text-slate-400">
           <span className="font-mono tabular-nums whitespace-nowrap">
             {totalItems === 0
               ? '0 matching apps'
@@ -379,6 +393,12 @@ export default function CuratedCatalogSection({
               <span>Reset filters</span>
             </button>
           )}
+
+          <ViewModeToggle
+            value={activeViewMode}
+            onChange={handleViewModeChange}
+            ariaLabel="Curated catalog view mode"
+          />
         </div>
       </div>
 
@@ -412,19 +432,37 @@ export default function CuratedCatalogSection({
         </div>
       ) : (
         <>
-          <div className="mt-8 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {pagedApps.map((app) => (
-              <AppCard
-                key={app.id}
-                app={app}
-                isSaved={savedSet.has(app.id)}
-                isCompared={comparedSet.has(app.id)}
-                onSelect={onSelectApp}
-                onToggleSave={onToggleSave}
-                onToggleCompare={onToggleCompare}
-              />
-            ))}
-          </div>
+          {activeViewMode === 'list' ? (
+            <div className="mt-6 rounded-xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#121620] divide-y divide-slate-100 dark:divide-slate-800/80 overflow-hidden">
+              {pagedApps.map((app) => (
+                <AppCard
+                  key={app.id}
+                  app={app}
+                  layout="list"
+                  isSaved={savedSet.has(app.id)}
+                  isCompared={comparedSet.has(app.id)}
+                  onSelect={onSelectApp}
+                  onToggleSave={onToggleSave}
+                  onToggleCompare={onToggleCompare}
+                />
+              ))}
+            </div>
+          ) : (
+            <div className="mt-8 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+              {pagedApps.map((app) => (
+                <AppCard
+                  key={app.id}
+                  app={app}
+                  layout="grid"
+                  isSaved={savedSet.has(app.id)}
+                  isCompared={comparedSet.has(app.id)}
+                  onSelect={onSelectApp}
+                  onToggleSave={onToggleSave}
+                  onToggleCompare={onToggleCompare}
+                />
+              ))}
+            </div>
+          )}
 
           {/* Crisp Paginated Navigation Footer */}
           {totalPages > 1 && (

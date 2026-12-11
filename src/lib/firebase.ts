@@ -17,6 +17,7 @@ import {
   limit,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   Timestamp,
@@ -2430,6 +2431,129 @@ export async function fetchRepoCommunityData(
     return { voterUids, reviews };
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, `${votesPath} | ${reviewsPath}`);
+  }
+}
+
+export interface RepoArchiveDownloadCounts {
+  zipCount: number;
+  tarCount: number;
+}
+
+/**
+ * Fetches persisted GitiHub ZIP and TAR source archive download counts for a repository.
+ */
+export async function fetchRepoArchiveDownloadStats(
+  owner: string,
+  repo: string
+): Promise<RepoArchiveDownloadCounts> {
+  const safeOwner = clampString(owner, 100);
+  const safeRepo = clampString(repo, 100);
+  const repoKey = toRepoCommunityKey(safeOwner, safeRepo);
+  if (!REPO_KEY_REGEX.test(repoKey)) {
+    return { zipCount: 0, tarCount: 0 };
+  }
+
+  const docPath = `repoArchiveDownloads/${repoKey}`;
+  try {
+    const snap = await getDoc(doc(db, 'repoArchiveDownloads', repoKey));
+    if (!snap.exists()) {
+      return { zipCount: 0, tarCount: 0 };
+    }
+    const data = snap.data();
+    const zipCount =
+      typeof data.zipCount === 'number' && Number.isFinite(data.zipCount) && data.zipCount >= 0
+        ? Math.floor(data.zipCount)
+        : 0;
+    const tarCount =
+      typeof data.tarCount === 'number' && Number.isFinite(data.tarCount) && data.tarCount >= 0
+        ? Math.floor(data.tarCount)
+        : 0;
+    return { zipCount, tarCount };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, docPath);
+  }
+}
+
+/**
+ * Atomically increments the persisted ZIP or TAR source archive download count
+ * at /repoArchiveDownloads/{repoKey} by +1 for verified signed-in users.
+ */
+export async function recordRepoArchiveDownload(
+  user: User | null,
+  owner: string,
+  repo: string,
+  format: 'zip' | 'tar'
+): Promise<RepoArchiveDownloadCounts | null> {
+  if (!user || !user.emailVerified || !VALID_ID_REGEX.test(user.uid)) {
+    return null;
+  }
+
+  const safeOwner = clampString(owner, 100);
+  const safeRepo = clampString(repo, 100);
+  const fullName = `${safeOwner}/${safeRepo}`;
+  const repoKey = toRepoCommunityKey(safeOwner, safeRepo);
+  if (
+    !SLUG_SEGMENT_REGEX.test(safeOwner) ||
+    !SLUG_SEGMENT_REGEX.test(safeRepo) ||
+    !REPO_KEY_REGEX.test(repoKey)
+  ) {
+    return null;
+  }
+
+  const docPath = `repoArchiveDownloads/${repoKey}`;
+  const counterRef = doc(db, 'repoArchiveDownloads', repoKey);
+  const userRef = doc(db, 'users', user.uid);
+
+  try {
+    const userSnap = await getDoc(userRef);
+    if (!userSnap.exists()) {
+      return null;
+    }
+
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(counterRef);
+      if (!snap.exists()) {
+        const nextZip = format === 'zip' ? 1 : 0;
+        const nextTar = format === 'tar' ? 1 : 0;
+        tx.set(counterRef, {
+          repoKey,
+          fullName,
+          zipCount: nextZip,
+          tarCount: nextTar,
+          updatedAt: serverTimestamp(),
+        });
+        return { zipCount: nextZip, tarCount: nextTar };
+      }
+
+      const data = snap.data();
+      const curZip =
+        typeof data.zipCount === 'number' && Number.isFinite(data.zipCount) && data.zipCount >= 0
+          ? Math.floor(data.zipCount)
+          : 0;
+      const curTar =
+        typeof data.tarCount === 'number' && Number.isFinite(data.tarCount) && data.tarCount >= 0
+          ? Math.floor(data.tarCount)
+          : 0;
+
+      if (format === 'zip' && curZip >= 100000000) {
+        return { zipCount: curZip, tarCount: curTar };
+      }
+      if (format === 'tar' && curTar >= 100000000) {
+        return { zipCount: curZip, tarCount: curTar };
+      }
+
+      const nextZip = curZip + (format === 'zip' ? 1 : 0);
+      const nextTar = curTar + (format === 'tar' ? 1 : 0);
+
+      tx.update(counterRef, {
+        zipCount: nextZip,
+        tarCount: nextTar,
+        updatedAt: serverTimestamp(),
+      });
+      return { zipCount: nextZip, tarCount: nextTar };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, docPath);
   }
 }
 

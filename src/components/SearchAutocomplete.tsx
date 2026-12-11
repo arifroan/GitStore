@@ -917,9 +917,10 @@ export default function SearchAutocomplete({
               title={inputHasNewReleaseDot ? inputIndicatorTitle : undefined}
               autoComplete="off"
               spellCheck={false}
-              className="w-full pl-10 pr-9 py-3 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0E121B] text-[#111318] dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[#1D4ED8] dark:focus:border-[#60A5FA] focus:outline-none"
+              data-hero-search-input={!embedded ? 'true' : undefined}
+              className="w-full pl-10 pr-10 py-3 text-sm rounded-lg border border-slate-300/90 dark:border-slate-700 bg-white dark:bg-[#0E121B] text-[#111318] dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 shadow-2xs transition-[border-color,box-shadow] duration-150 focus:border-[#1D4ED8] dark:focus:border-[#60A5FA] focus:ring-4 focus:ring-[#1D4ED8]/10 dark:focus:ring-[#60A5FA]/15 focus:outline-none"
             />
-            {value && (
+            {value ? (
               <button
                 type="button"
                 onClick={() => {
@@ -928,11 +929,19 @@ export default function SearchAutocomplete({
                   setIsOpen(true);
                 }}
                 aria-label="Clear search"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 w-6 h-6 inline-flex items-center justify-center rounded text-slate-400 dark:text-slate-500 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 w-7 h-7 inline-flex items-center justify-center rounded text-slate-400 dark:text-slate-500 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
-            )}
+            ) : !embedded ? (
+              <kbd
+                aria-hidden="true"
+                title="Press / to focus search"
+                className="hidden sm:inline-flex items-center justify-center absolute right-3 top-1/2 -translate-y-1/2 min-w-[22px] h-5 px-1.5 rounded border border-slate-200 dark:border-slate-700 bg-[#F8F9FB] dark:bg-[#191F2C] font-mono text-[11px] text-slate-400 dark:text-slate-500 pointer-events-none"
+              >
+                /
+              </kbd>
+            ) : null}
           </div>
           <button
             type="submit"

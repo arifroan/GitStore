@@ -3,7 +3,6 @@ import { ChevronRight, Menu, Settings } from 'lucide-react';
 import type { DashboardSectionId } from '../../lib/profileRoutes';
 import { isPlainLeftClick } from '../../lib/profileRoutes';
 import { DASHBOARD_SECTIONS, getDashboardSectionMeta } from './types';
-import GitHubApiStatusIndicator from './GitHubApiStatusIndicator';
 
 interface DashboardHeaderProps {
   activeSection: DashboardSectionId;
@@ -77,7 +76,6 @@ export default function DashboardHeader({
 
         {/* Right Quick Actions */}
         <div className="flex items-center flex-wrap gap-2 shrink-0">
-          <GitHubApiStatusIndicator />
           {actions}
           <a
             href="/settings"

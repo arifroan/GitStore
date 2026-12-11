@@ -3,6 +3,8 @@ import { motion, useReducedMotion } from 'motion/react';
 import {
   ArrowRight,
   ArrowUpRight,
+  ChevronLeft,
+  ChevronRight,
   Compass,
   Download,
   Flame,
@@ -74,6 +76,8 @@ import PrivacyCentreView from './components/PrivacyCentreView';
 import MemberDirectoryView from './components/MemberDirectoryView';
 import OpenRepoModal from './components/OpenRepoModal';
 import QuickSearchModal from './components/QuickSearchModal';
+import KeyboardShortcutsModal from './components/KeyboardShortcutsModal';
+import ViewModeToggle, { type RepoViewMode } from './components/ViewModeToggle';
 import AuthModal from './components/AuthModal';
 import TopRankingsSection from './components/TopRankingsSection';
 import TrendingReposSection from './components/TrendingReposSection';
@@ -240,6 +244,7 @@ const SEARCH_HISTORY_STORAGE_KEY = 'gitistore_search_history_v1';
 const REPO_VISITS_STORAGE_KEY = 'gitistore_repo_visits_v1';
 const FEED_SUBSCRIPTIONS_STORAGE_KEY = 'gitihub_feed_subscriptions_v1';
 const FEED_READ_KEYS_STORAGE_KEY = 'gitihub_feed_read_keys_v1';
+const REPO_VIEW_MODE_STORAGE_KEY = 'gitihub_repo_view_mode';
 const MAX_FEED_READ_KEYS = 500;
 const MAX_SEARCH_HISTORY = 12;
 const MAX_REPO_VISITS = 60;
@@ -577,6 +582,26 @@ export default function App() {
     }
   });
 
+  const [repoViewMode, setRepoViewMode] = useState<RepoViewMode>(() => {
+    try {
+      const saved = localStorage.getItem(REPO_VIEW_MODE_STORAGE_KEY);
+      return saved === 'list' ? 'list' : 'grid';
+    } catch {
+      return 'grid';
+    }
+  });
+  const [shortcutsModalOpen, setShortcutsModalOpen] = useState(false);
+  const [spotlightIndex, setSpotlightIndex] = useState(0);
+
+  const handleChangeRepoViewMode = useCallback((next: RepoViewMode) => {
+    setRepoViewMode(next);
+    try {
+      localStorage.setItem(REPO_VIEW_MODE_STORAGE_KEY, next);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, []);
+
   const libraryRef = useRef<LibraryItem[]>(library);
   const collectionsRef = useRef<LibraryCollection[]>(collections);
   const feedSubscriptionsRef = useRef<CategoryFeedSubscription[]>(feedSubscriptions);
@@ -676,25 +701,6 @@ export default function App() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  // Global Command+K / Control+K keyboard shortcut to toggle Quick Search from anywhere
-  useEffect(() => {
-    const handleGlobalKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        setQuickSearchOpen((prev) => {
-          const next = !prev;
-          if (next) {
-            setLibraryOpen(false);
-            setOpenRepoModalOpen(false);
-            setStackFinderOpen(false);
-          }
-          return next;
-        });
-      }
-    };
-    window.addEventListener('keydown', handleGlobalKeyDown);
-    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
-  }, []);
 
   // Load up to 3 real public curators for the homepage Featured Curators section
   useEffect(() => {
@@ -3751,8 +3757,153 @@ export default function App() {
     [clearShareUrlParams]
   );
 
-  // Spotlight app for Hero right column
-  const spotlightApp = CURATED_APPS[0];
+  // Global keyboard shortcuts: Cmd/Ctrl+K, /, ?, V (view toggle), and G-navigation chords
+  const gChordTimerRef = useRef<number | null>(null);
+  const gChordActiveRef = useRef(false);
+
+  useEffect(() => {
+    const resetGChord = () => {
+      gChordActiveRef.current = false;
+      if (gChordTimerRef.current !== null) {
+        window.clearTimeout(gChordTimerRef.current);
+        gChordTimerRef.current = null;
+      }
+    };
+
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        resetGChord();
+        setShortcutsModalOpen(false);
+        setQuickSearchOpen((prev) => {
+          const next = !prev;
+          if (next) {
+            setLibraryOpen(false);
+            setOpenRepoModalOpen(false);
+            setStackFinderOpen(false);
+          }
+          return next;
+        });
+        return;
+      }
+
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      const target = e.target as HTMLElement | null;
+      const isTypingTarget =
+        Boolean(target) &&
+        (target!.tagName === 'INPUT' ||
+          target!.tagName === 'TEXTAREA' ||
+          target!.tagName === 'SELECT' ||
+          target!.isContentEditable);
+
+      if (isTypingTarget) return;
+
+      const hasBlockingModal =
+        authModalOpen ||
+        openRepoModalOpen ||
+        compareModalOpen ||
+        stackFinderOpen ||
+        libraryOpen;
+
+      if (e.key === '?' && !hasBlockingModal) {
+        e.preventDefault();
+        resetGChord();
+        setQuickSearchOpen(false);
+        setShortcutsModalOpen((prev) => !prev);
+        return;
+      }
+
+      if (hasBlockingModal || quickSearchOpen || shortcutsModalOpen) return;
+
+      const lower = e.key.toLowerCase();
+
+      if (gChordActiveRef.current) {
+        resetGChord();
+        if (lower === 'h') {
+          e.preventDefault();
+          navigateToPath('/');
+          return;
+        }
+        if (lower === 'a') {
+          e.preventDefault();
+          navigateToPath('/apps');
+          return;
+        }
+        if (lower === 't') {
+          e.preventDefault();
+          navigateToPath('/trending');
+          return;
+        }
+        if (lower === 'c') {
+          e.preventDefault();
+          navigateToPath('/categories');
+          return;
+        }
+        if (lower === 'l') {
+          e.preventDefault();
+          navigateToPath('/my-apps');
+          return;
+        }
+      }
+
+      if (e.key === '/') {
+        e.preventDefault();
+        const heroInput = document.querySelector<HTMLInputElement>(
+          '[data-hero-search-input="true"]'
+        );
+        if (heroInput && heroInput.offsetParent !== null) {
+          heroInput.focus();
+          heroInput.select();
+        } else {
+          setQuickSearchOpen(true);
+        }
+        return;
+      }
+
+      if (lower === 'v') {
+        e.preventDefault();
+        handleChangeRepoViewMode(repoViewMode === 'grid' ? 'list' : 'grid');
+        return;
+      }
+
+      if (lower === 'g') {
+        gChordActiveRef.current = true;
+        if (gChordTimerRef.current !== null) {
+          window.clearTimeout(gChordTimerRef.current);
+        }
+        gChordTimerRef.current = window.setTimeout(() => {
+          gChordActiveRef.current = false;
+          gChordTimerRef.current = null;
+        }, 800);
+      }
+    };
+
+    window.addEventListener('keydown', handleGlobalKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleGlobalKeyDown);
+      resetGChord();
+    };
+  }, [
+    authModalOpen,
+    compareModalOpen,
+    handleChangeRepoViewMode,
+    libraryOpen,
+    navigateToPath,
+    openRepoModalOpen,
+    quickSearchOpen,
+    repoViewMode,
+    shortcutsModalOpen,
+    stackFinderOpen,
+  ]);
+
+  // Featured flagship apps for Hero Spotlight switcher
+  const spotlightApps = useMemo(() => {
+    const featured = CURATED_APPS.filter((a) => a.featured).slice(0, 3);
+    return featured.length > 0 ? featured : CURATED_APPS.slice(0, 3);
+  }, []);
+  const safeSpotlightIndex = spotlightIndex % Math.max(spotlightApps.length, 1);
+  const spotlightApp = spotlightApps[safeSpotlightIndex] ?? CURATED_APPS[0];
 
   const pageLoadingFallback = (
     <div className="max-w-xl mx-auto px-6 py-20 text-center">
@@ -3787,7 +3938,7 @@ export default function App() {
       onToggleCompare={handleToggleCompare}
       onOpenInCompare={handleOpenInCompare}
     >
-    <div className="min-h-screen flex flex-col overflow-x-clip bg-[#F8F9FB] dark:bg-[#0B0E14] text-[#111318] dark:text-slate-100 transition-colors">
+    <div className="min-h-screen flex flex-col overflow-x-clip bg-[#F8F9FB] dark:bg-[#0B0E14] text-[#111318] dark:text-slate-100 pb-12 sm:pb-0 transition-colors">
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:px-4 focus:py-2 focus:rounded-lg focus:bg-[#111318] focus:text-white focus:text-sm focus:font-medium"
@@ -3805,6 +3956,7 @@ export default function App() {
         inspectedRepoLabel={selectedRepo ? `${selectedRepo.owner}/${selectedRepo.repo}` : null}
         onNavigate={navigateToPath}
         onOpenQuickSearch={() => setQuickSearchOpen(true)}
+        onOpenShortcuts={() => setShortcutsModalOpen(true)}
         onOpenRepoModal={handleOpenRepoModal}
         onOpenCompare={() => setCompareModalOpen(true)}
         onOpenLibraryDrawer={() => setLibraryOpen(true)}
@@ -4291,6 +4443,8 @@ export default function App() {
             <TrendingReposSection
               savedSet={savedSet}
               comparedSet={comparedSet}
+              viewMode={repoViewMode}
+              onChangeViewMode={handleChangeRepoViewMode}
               onSelectRepo={(selected) =>
                 openRepository(selected.owner, selected.repo, selected)
               }
@@ -4552,6 +4706,12 @@ export default function App() {
                           ))}
                         </div>
 
+                        <ViewModeToggle
+                          value={repoViewMode}
+                          onChange={handleChangeRepoViewMode}
+                          ariaLabel="Search results view mode"
+                        />
+
                         <button
                           type="button"
                           onClick={clearSearch}
@@ -4572,21 +4732,38 @@ export default function App() {
                     />
 
                     {searchLoading ? (
-                      <div className="mt-8 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                        {Array.from({ length: 6 }).map((_, idx) => (
-                          <div
-                            key={idx}
-                            className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] overflow-hidden animate-pulse"
-                          >
-                            <div className="aspect-[4/3] bg-slate-100 dark:bg-slate-800" />
-                            <div className="p-5 space-y-3">
-                              <div className="h-3 bg-slate-100 dark:bg-slate-800 rounded w-1/2" />
-                              <div className="h-5 bg-slate-100 dark:bg-slate-800 rounded w-2/3" />
-                              <div className="h-4 bg-slate-100 dark:bg-slate-800 rounded w-full" />
+                      repoViewMode === 'list' ? (
+                        <div className="mt-8 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] divide-y divide-slate-200/80 dark:divide-slate-800/80 overflow-hidden">
+                          {Array.from({ length: 6 }).map((_, idx) => (
+                            <div
+                              key={idx}
+                              className="px-4 py-3.5 flex items-center justify-between gap-4 animate-pulse"
+                            >
+                              <div className="flex-1 space-y-2">
+                                <div className="h-4 bg-slate-100 dark:bg-slate-800 rounded w-1/3" />
+                                <div className="h-3 bg-slate-100 dark:bg-slate-800 rounded w-2/3" />
+                              </div>
+                              <div className="hidden sm:block h-4 bg-slate-100 dark:bg-slate-800 rounded w-24" />
                             </div>
-                          </div>
-                        ))}
-                      </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="mt-8 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                          {Array.from({ length: 6 }).map((_, idx) => (
+                            <div
+                              key={idx}
+                              className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] overflow-hidden animate-pulse"
+                            >
+                              <div className="aspect-[4/3] bg-slate-100 dark:bg-slate-800" />
+                              <div className="p-5 space-y-3">
+                                <div className="h-3 bg-slate-100 dark:bg-slate-800 rounded w-1/2" />
+                                <div className="h-5 bg-slate-100 dark:bg-slate-800 rounded w-2/3" />
+                                <div className="h-4 bg-slate-100 dark:bg-slate-800 rounded w-full" />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )
                     ) : searchError ? (
                       <div className="mt-8 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] p-8 sm:p-10 text-center">
                         <p className="font-display text-lg font-semibold text-[#111318] dark:text-slate-100">
@@ -4630,11 +4807,18 @@ export default function App() {
                       </div>
                     ) : (
                       <>
-                        <div className="mt-8 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                        <div
+                          className={
+                            repoViewMode === 'list'
+                              ? 'mt-8 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] divide-y divide-slate-200/80 dark:divide-slate-800/80 overflow-hidden'
+                              : 'mt-8 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6'
+                          }
+                        >
                           {searchResults.map((app) => (
                             <AppCard
                               key={app.id}
                               app={app}
+                              layout={repoViewMode}
                               isSaved={savedSet.has(app.id)}
                               isCompared={comparedSet.has(app.id)}
                               showLicenseChip
@@ -4709,6 +4893,8 @@ export default function App() {
                       setAppsHubsOpen(false);
                       setCatalogState(next);
                     }}
+                    viewMode={repoViewMode}
+                    onChangeViewMode={handleChangeRepoViewMode}
                     savedSet={savedSet}
                     comparedSet={comparedSet}
                     compareCount={compareList.length}
@@ -4726,33 +4912,33 @@ export default function App() {
           </>
         ) : (
           <>
-            {/* Home Page Section 1: Storefront Hero (Balanced 2-column split, items-stretch) */}
+            {/* Home Page Section 1: Storefront Hero (Balanced 2-column editorial split) */}
             <section className="border-b border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#0E121B]">
-              <div className="max-w-[1280px] mx-auto px-4 sm:px-6 py-10 sm:py-12 lg:py-16">
+              <div className="max-w-[1280px] 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 py-9 sm:py-12 lg:py-14">
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-stretch">
                   {/* Left: Editorial Headline + Live GitHub Search & Repo URL Bar */}
-                  <div className="relative z-10 lg:col-span-7 flex flex-col justify-between py-1">
+                  <div className="relative z-10 lg:col-span-7 flex flex-col justify-center py-1">
                     <div>
                       <motion.div
                         initial={prefersReducedMotion ? false : { opacity: 0, y: 12 }}
                         animate={{ opacity: 1, y: 0 }}
-                        transition={{ duration: 0.42, ease: heroEase }}
+                        transition={{ duration: 0.4, ease: heroEase }}
                       >
-                        <p className="text-xs font-medium text-[#1D4ED8] dark:text-[#60A5FA] tracking-wide">
+                        <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-[#1D4ED8] dark:text-[#60A5FA]">
                           Open-Source Software Directory
                         </p>
-                        <h1 className="mt-3 font-display text-[clamp(2rem,4vw,3.5rem)] font-bold leading-[1.08] tracking-tight text-[#111318] dark:text-slate-100 text-balance max-w-2xl">
+                        <h1 className="mt-3 font-display text-[clamp(2.25rem,4vw,3.5rem)] font-bold leading-[1.06] tracking-tight text-[#111318] dark:text-slate-100 text-balance max-w-2xl">
                           Open-source software, ready to install.
                         </h1>
                         <p className="mt-4 text-sm sm:text-base text-slate-600 dark:text-slate-400 leading-relaxed max-w-xl">
-                          Search every public repository on GitHub, inspect AI briefs, documentation, and source trees, and organize installs across custom collections.
+                          Search every public repository on GitHub, inspect documentation, source trees, and release builds, and organize installs across custom collections.
                         </p>
                       </motion.div>
 
                       <motion.div
                         initial={prefersReducedMotion ? false : { opacity: 0, y: 10 }}
                         animate={{ opacity: 1, y: 0 }}
-                        transition={{ duration: 0.42, delay: 0.08, ease: heroEase }}
+                        transition={{ duration: 0.4, delay: 0.08, ease: heroEase }}
                       >
                         {/* Unified Live Search with History & Word Suggestions */}
                         <SearchAutocomplete
@@ -4855,72 +5041,64 @@ export default function App() {
                         )}
                       </motion.div>
                     </div>
-
-                    {/* Clean quantitative proof strip below copy */}
-                    <motion.div
-                      initial={prefersReducedMotion ? false : { opacity: 0, y: 8 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      transition={{ duration: 0.4, delay: 0.16, ease: heroEase }}
-                      className="mt-8 sm:mt-10 pt-6 border-t border-slate-100 dark:border-slate-800/80 grid grid-cols-1 sm:grid-cols-3 gap-4 sm:gap-6 max-w-lg"
-                    >
-                      <div>
-                        <div className="font-mono text-lg font-semibold text-[#111318] dark:text-slate-100 tabular-nums">
-                          {CURATED_APPS.length}+
-                        </div>
-                        <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                          Curated apps in {STORE_CATEGORIES.length - 1} domains
-                        </div>
-                      </div>
-                      <div>
-                        <div className="font-mono text-lg font-semibold text-[#111318] dark:text-slate-100 tabular-nums">
-                          Direct
-                        </div>
-                        <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                          ZIP, TAR & OS installers
-                        </div>
-                      </div>
-                      <div>
-                        <div className="font-mono text-lg font-semibold text-[#111318] dark:text-slate-100 tabular-nums">
-                          Live API
-                        </div>
-                        <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                          Health grades & release radar
-                        </div>
-                      </div>
-                    </motion.div>
                   </div>
 
-                  {/* Right: Featured Release Spotlight Card */}
+                  {/* Right: Featured Release Spotlight Showcase with Multi-Pick Switcher */}
                   <div className="lg:col-span-5 flex">
                     <motion.div
-                      initial={prefersReducedMotion ? false : { opacity: 0, y: 14, scale: 0.985 }}
-                      animate={{ opacity: 1, y: 0, scale: 1 }}
-                      transition={{ duration: 0.5, delay: 0.1, ease: heroEase }}
-                      className="relative w-full min-h-[280px] sm:min-h-[320px] lg:h-full rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-[#ECEFF4] dark:bg-[#191F2C] group"
+                      initial={prefersReducedMotion ? false : { opacity: 0, y: 12 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{ duration: 0.42, delay: 0.08, ease: heroEase }}
+                      className="relative w-full min-h-[290px] sm:min-h-[330px] lg:min-h-[360px] lg:h-full rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-[#ECEFF4] dark:bg-[#191F2C] group"
                     >
-                      <motion.div
-                        initial={prefersReducedMotion ? false : { scale: 1.05 }}
-                        animate={{ scale: 1 }}
-                        transition={{ duration: 0.75, delay: 0.1, ease: heroEase }}
-                        className="w-full h-full"
-                      >
-                        <img
-                          src={HERO_SHOWCASE_IMAGE}
-                          alt="Featured open-source workstation showcase"
-                          referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.02]"
-                        />
-                      </motion.div>
+                      <img
+                        key={spotlightApp.id}
+                        src={
+                          safeSpotlightIndex === 0
+                            ? HERO_SHOWCASE_IMAGE
+                            : spotlightApp.coverImage || HERO_SHOWCASE_IMAGE
+                        }
+                        alt={`${spotlightApp.name} featured open-source showcase`}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.02]"
+                      />
                       <div
-                        className="absolute inset-0 bg-gradient-to-t from-[#0D1017]/90 via-[#0D1017]/35 to-transparent"
+                        className="absolute inset-0 bg-gradient-to-t from-[#0D1017]/95 via-[#0D1017]/40 to-[#0D1017]/20"
                         aria-hidden="true"
                       />
-                      <motion.div
-                        initial={prefersReducedMotion ? false : { opacity: 0, y: 10 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        transition={{ duration: 0.42, delay: 0.22, ease: heroEase }}
-                        className="absolute inset-x-0 bottom-0 p-5 sm:p-6 text-white"
-                      >
+
+                      {spotlightApps.length > 1 && (
+                        <div className="absolute top-3.5 right-3.5 z-10 flex items-center gap-1.5">
+                          <span className="font-mono text-[11px] text-white/85 tabular-nums px-2 py-1 rounded-md bg-black/45 backdrop-blur-xs">
+                            0{safeSpotlightIndex + 1} / 0{spotlightApps.length}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSpotlightIndex(
+                                (prev) =>
+                                  (prev - 1 + spotlightApps.length) % spotlightApps.length
+                              )
+                            }
+                            aria-label="Previous spotlight app"
+                            className="w-7 h-7 rounded-md bg-black/45 hover:bg-black/65 text-white flex items-center justify-center transition-colors cursor-pointer"
+                          >
+                            <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSpotlightIndex((prev) => (prev + 1) % spotlightApps.length)
+                            }
+                            aria-label="Next spotlight app"
+                            className="w-7 h-7 rounded-md bg-black/45 hover:bg-black/65 text-white flex items-center justify-center transition-colors cursor-pointer"
+                          >
+                            <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
+                      )}
+
+                      <div className="absolute inset-x-0 bottom-0 p-5 sm:p-6 text-white">
                         <div className="flex flex-wrap items-center gap-2 text-xs text-white/80 font-mono tabular-nums">
                           <span>Editor’s Spotlight</span>
                           <span aria-hidden="true">·</span>
@@ -4966,8 +5144,36 @@ export default function App() {
                             <span>Source ZIP</span>
                           </a>
                         </div>
-                      </motion.div>
+                      </div>
                     </motion.div>
+                  </div>
+                </div>
+
+                {/* Full-width quantitative proof strip anchored cleanly beneath the hero */}
+                <div className="mt-8 sm:mt-10 pt-6 border-t border-slate-200/80 dark:border-slate-800/80 grid grid-cols-1 sm:grid-cols-3 gap-5 sm:gap-8">
+                  <div className="flex items-baseline sm:block justify-between gap-3">
+                    <div className="font-mono text-lg sm:text-xl font-semibold text-[#111318] dark:text-slate-100 tabular-nums">
+                      {CURATED_APPS.length.toLocaleString('en-US')}+
+                    </div>
+                    <div className="text-xs text-slate-600 dark:text-slate-400 sm:mt-0.5">
+                      Curated apps across {STORE_CATEGORIES.length - 1} domains
+                    </div>
+                  </div>
+                  <div className="flex items-baseline sm:block justify-between gap-3 sm:border-l sm:border-slate-200/80 sm:dark:border-slate-800/80 sm:pl-8">
+                    <div className="font-mono text-lg sm:text-xl font-semibold text-[#111318] dark:text-slate-100 tabular-nums">
+                      Direct
+                    </div>
+                    <div className="text-xs text-slate-600 dark:text-slate-400 sm:mt-0.5">
+                      ZIP, TAR &amp; OS installers with live checksums
+                    </div>
+                  </div>
+                  <div className="flex items-baseline sm:block justify-between gap-3 sm:border-l sm:border-slate-200/80 sm:dark:border-slate-800/80 sm:pl-8">
+                    <div className="font-mono text-lg sm:text-xl font-semibold text-[#111318] dark:text-slate-100 tabular-nums">
+                      Live API
+                    </div>
+                    <div className="text-xs text-slate-600 dark:text-slate-400 sm:mt-0.5">
+                      Health grades, release radar &amp; full changelogs
+                    </div>
                   </div>
                 </div>
               </div>
@@ -4988,7 +5194,10 @@ export default function App() {
               <div className="max-w-[1280px] 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 py-12 sm:py-14">
                 <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
                   <div>
-                    <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#111318] dark:text-slate-100">
+                    <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-[#1D4ED8] dark:text-[#60A5FA]">
+                      01 · Software Domains
+                    </p>
+                    <h2 className="mt-1.5 font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#111318] dark:text-slate-100">
                       Browse Software Categories
                     </h2>
                     <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
@@ -5021,7 +5230,7 @@ export default function App() {
                           e.preventDefault();
                           navigateToPath(`/categories/${cat.slug}`);
                         }}
-                        className="group rounded-xl border border-slate-200 dark:border-slate-800 bg-[#F8F9FB] dark:bg-[#121620] hover:border-[#1D4ED8]/50 dark:hover:border-[#60A5FA]/50 p-4 flex flex-col justify-between transition-colors"
+                        className="group rounded-xl border border-slate-200 dark:border-slate-800 bg-[#F8F9FB] dark:bg-[#121620] hover:border-[#1D4ED8]/50 dark:hover:border-[#60A5FA]/50 hover:-translate-y-0.5 hover:shadow-sm p-4 flex flex-col justify-between transition-[transform,box-shadow,border-color] duration-200"
                       >
                         <div>
                           <div className="flex items-center justify-between gap-2">
@@ -5052,7 +5261,10 @@ export default function App() {
               <div className="max-w-[1280px] 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 py-12 sm:py-14">
                 <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
                   <div>
-                    <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#111318] dark:text-slate-100">
+                    <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-[#1D4ED8] dark:text-[#60A5FA]">
+                      02 · Storefront Destinations
+                    </p>
+                    <h2 className="mt-1.5 font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#111318] dark:text-slate-100">
                       Explore Storefront Sections
                     </h2>
                     <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
@@ -5116,7 +5328,7 @@ export default function App() {
                           e.preventDefault();
                           navigateToPath(card.path);
                         }}
-                        className="group rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] hover:border-slate-300 dark:hover:border-slate-700 p-5 flex flex-col justify-between transition-colors"
+                        className="group rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] hover:border-slate-300 dark:hover:border-slate-700 hover:-translate-y-0.5 hover:shadow-sm p-5 flex flex-col justify-between transition-[transform,box-shadow,border-color] duration-200"
                       >
                         <div>
                           <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 font-mono">
@@ -5295,6 +5507,9 @@ export default function App() {
         onSelectRepo={handleSelectSuggestedRepo}
         onSelectGitiHubUser={handleOpenPublicProfile}
         onSelectGitHubUser={handleOpenGitHubUser}
+        onNavigate={navigateToPath}
+        onOpenCompare={() => setCompareModalOpen(true)}
+        onOpenShortcuts={() => setShortcutsModalOpen(true)}
         onClear={clearSearch}
         history={searchHistory}
         onRemoveHistoryItem={handleRemoveSearchHistoryItem}
@@ -5311,6 +5526,12 @@ export default function App() {
         onToggleFollowMember={handleToggleFollowMember}
         onCancelFollowRequest={handleCancelFollowRequest}
         isOffline={isOffline}
+      />
+
+      {/* Keyboard Shortcuts Reference Modal (?) */}
+      <KeyboardShortcutsModal
+        open={shortcutsModalOpen}
+        onClose={() => setShortcutsModalOpen(false)}
       />
 
       {/* Open Any Repo Modal */}

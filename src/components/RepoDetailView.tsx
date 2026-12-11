@@ -99,6 +99,7 @@ import ContributorsModal from './ContributorsModal';
 import RepoHealthCard from './RepoHealthCard';
 import RepoCommunityPanel from './RepoCommunityPanel';
 import RepoAlternativesSection from './RepoAlternativesSection';
+import ArchiveDownloadBadge, { summarizeReleaseArchiveDownloads } from './ArchiveDownloadBadge';
 import { computeRepoHealth } from '../lib/repoHealth';
 import {
   buildInstallSuggestions,
@@ -109,10 +110,13 @@ import {
 import { assessMaintenanceRisk } from '../lib/repoAlternatives';
 import {
   deleteRepoReview,
+  fetchRepoArchiveDownloadStats,
   fetchRepoCommunityData,
   publishSharedRepoLink,
+  recordRepoArchiveDownload,
   toggleRepoUpvote,
   upsertRepoReview,
+  type RepoArchiveDownloadCounts,
 } from '../lib/firebase';
 import {
   buildCloudRepoShareUrl,
@@ -366,6 +370,8 @@ export default function RepoDetailView({
   const [targetInstallOS, setTargetInstallOS] = useState<DetectedOS>(detectedOS);
   const [installMethodId, setInstallMethodId] = useState<string>('');
   const [copiedCmd, setCopiedCmd] = useState(false);
+  const [ghCliMode, setGhCliMode] = useState<'clone' | 'release'>('clone');
+  const [ghCliCopied, setGhCliCopied] = useState(false);
   const [cloneCopied, setCloneCopied] = useState(false);
   const [copyLinkStatus, setCopyLinkStatus] = useState<'idle' | 'generating' | 'copied'>('idle');
   const [shareStatus, setShareStatus] = useState<'idle' | 'shared' | 'copied'>('idle');
@@ -373,6 +379,7 @@ export default function RepoDetailView({
   const shareToastTimerRef = useRef<number | null>(null);
   const cloneCopiedTimerRef = useRef<number | null>(null);
   const cmdCopiedTimerRef = useRef<number | null>(null);
+  const ghCliCopiedTimerRef = useRef<number | null>(null);
   const copyLinkTimerRef = useRef<number | null>(null);
   const copyLinkRequestIdRef = useRef(0);
   const cachedShareLinkRef = useRef<{ key: string; url: string; mode: 'cloud' | 'url' } | null>(null);
@@ -397,6 +404,9 @@ export default function RepoDetailView({
   const [communityLoading, setCommunityLoading] = useState(true);
   const [communityError, setCommunityError] = useState<string | null>(null);
   const [upvoting, setUpvoting] = useState(false);
+  const [trackedArchiveDownloads, setTrackedArchiveDownloads] =
+    useState<RepoArchiveDownloadCounts>({ zipCount: 0, tarCount: 0 });
+  const [archiveDownloadsLoading, setArchiveDownloadsLoading] = useState(true);
 
   useEffect(() => {
     let cancelled = false;
@@ -430,6 +440,8 @@ export default function RepoDetailView({
     setAnalyticsError(null);
     setAnalyticsLoaded(false);
     setCopiedCmd(false);
+    setGhCliMode('clone');
+    setGhCliCopied(false);
     setCloneCopied(false);
     copyLinkRequestIdRef.current += 1;
     cachedShareLinkRef.current = null;
@@ -447,6 +459,10 @@ export default function RepoDetailView({
     if (cmdCopiedTimerRef.current !== null) {
       window.clearTimeout(cmdCopiedTimerRef.current);
       cmdCopiedTimerRef.current = null;
+    }
+    if (ghCliCopiedTimerRef.current !== null) {
+      window.clearTimeout(ghCliCopiedTimerRef.current);
+      ghCliCopiedTimerRef.current = null;
     }
     if (copyLinkTimerRef.current !== null) {
       window.clearTimeout(copyLinkTimerRef.current);
@@ -621,10 +637,28 @@ export default function RepoDetailView({
       }
     }
 
+    async function loadArchiveDownloads() {
+      setArchiveDownloadsLoading(true);
+      setTrackedArchiveDownloads({ zipCount: 0, tarCount: 0 });
+      try {
+        const stats = await fetchRepoArchiveDownloadStats(owner, repo);
+        if (!cancelled) {
+          setTrackedArchiveDownloads(stats);
+        }
+      } catch {
+        // Non-blocking: fall back to GitHub release archive counts if Firestore is temporarily unreachable
+      } finally {
+        if (!cancelled) {
+          setArchiveDownloadsLoading(false);
+        }
+      }
+    }
+
     loadAll();
     loadStarGrowth();
     loadStarHistory();
     void loadCommunity();
+    void loadArchiveDownloads();
     return () => {
       cancelled = true;
     };
@@ -842,6 +876,35 @@ export default function RepoDetailView({
     return 'Download Source (.zip)';
   }, [selectedAsset, selectedAssetId, selectedPlatform]);
 
+  const releaseArchiveSummary = useMemo(
+    () => summarizeReleaseArchiveDownloads(releases),
+    [releases]
+  );
+
+  const totalZipArchiveDownloads =
+    releaseArchiveSummary.zipDownloads + trackedArchiveDownloads.zipCount;
+  const totalTarArchiveDownloads =
+    releaseArchiveSummary.tarDownloads + trackedArchiveDownloads.tarCount;
+
+  const handlePrimaryDownloadClick = useCallback(() => {
+    // Only track source archive downloads in Firestore; GitHub counts release asset downloads natively
+    if (selectedAsset) return;
+    const format: 'zip' | 'tar' = selectedAssetId === 'source-tar' ? 'tar' : 'zip';
+    setTrackedArchiveDownloads((prev) => ({
+      zipCount: prev.zipCount + (format === 'zip' ? 1 : 0),
+      tarCount: prev.tarCount + (format === 'tar' ? 1 : 0),
+    }));
+    void recordRepoArchiveDownload(user ?? null, owner, repo, format)
+      .then((updated) => {
+        if (updated) {
+          setTrackedArchiveDownloads(updated);
+        }
+      })
+      .catch(() => {
+        // Non-blocking: never interrupt the browser download
+      });
+  }, [selectedAsset, selectedAssetId, user, owner, repo]);
+
   const installSuggestions = useMemo(
     () =>
       buildInstallSuggestions({
@@ -884,6 +947,11 @@ export default function RepoDetailView({
   const activeInstallCommand =
     activeInstallSuggestion?.command || `git clone https://github.com/${owner}/${repo}.git`;
 
+  const ghCliCommand =
+    ghCliMode === 'release' && latestRelease?.tag_name
+      ? `gh release download ${latestRelease.tag_name} -R ${owner}/${repo}`
+      : `gh repo clone ${owner}/${repo}`;
+
   useEffect(() => {
     return () => {
       if (shareToastTimerRef.current !== null) {
@@ -894,6 +962,9 @@ export default function RepoDetailView({
       }
       if (cmdCopiedTimerRef.current !== null) {
         window.clearTimeout(cmdCopiedTimerRef.current);
+      }
+      if (ghCliCopiedTimerRef.current !== null) {
+        window.clearTimeout(ghCliCopiedTimerRef.current);
       }
       if (copyLinkTimerRef.current !== null) {
         window.clearTimeout(copyLinkTimerRef.current);
@@ -945,6 +1016,21 @@ export default function RepoDetailView({
         cmdCopiedTimerRef.current = null;
       }, 2200);
       showToastFeedback('Copied!', activeInstallCommand);
+    }
+  };
+
+  const handleCopyGhCliCommand = async () => {
+    const ok = await copyTextWithFallback(ghCliCommand);
+    if (ok) {
+      setGhCliCopied(true);
+      if (ghCliCopiedTimerRef.current !== null) {
+        window.clearTimeout(ghCliCopiedTimerRef.current);
+      }
+      ghCliCopiedTimerRef.current = window.setTimeout(() => {
+        setGhCliCopied(false);
+        ghCliCopiedTimerRef.current = null;
+      }, 2200);
+      showToastFeedback('GitHub CLI command copied', ghCliCommand);
     }
   };
 
@@ -1823,6 +1909,21 @@ export default function RepoDetailView({
                 <p className="mt-2 text-[15px] text-slate-600 dark:text-slate-400 leading-relaxed max-w-2xl">
                   {displayDesc}
                 </p>
+
+                <ArchiveDownloadBadge
+                  zipDownloads={totalZipArchiveDownloads}
+                  tarDownloads={totalTarArchiveDownloads}
+                  loading={loading && releases.length === 0 && archiveDownloadsLoading}
+                  onClick={() => {
+                    if (releases.length > 0) {
+                      handleSelectTab('releases');
+                    } else {
+                      document
+                        .getElementById('repo-download-card')
+                        ?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                    }
+                  }}
+                />
               </div>
             </div>
 
@@ -2957,7 +3058,10 @@ export default function RepoDetailView({
 
           {/* Right Sticky Contiguous Download & Metadata Modules (4 cols) */}
           <aside className="lg:col-span-4 lg:sticky lg:top-[136px] space-y-5">
-            <div className="bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 p-6">
+            <div
+              id="repo-download-card"
+              className="bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 p-6"
+            >
               <div className="flex items-baseline justify-between gap-3">
                 <h2 className="font-display text-lg font-semibold text-[#111318] dark:text-slate-100">
                   Get {displayName}
@@ -3061,6 +3165,7 @@ export default function RepoDetailView({
               <a
                 href={activeDownloadUrl}
                 rel="noopener noreferrer"
+                onClick={handlePrimaryDownloadClick}
                 className="mt-5 w-full py-3 px-4 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] dark:bg-[#2563EB] dark:hover:bg-[#3B82F6] text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
               >
                 <Download className="w-4 h-4 shrink-0" />
@@ -3269,6 +3374,86 @@ export default function RepoDetailView({
                       <Copy className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                     )}
                     <span>{copiedCmd ? 'Copied!' : 'Quick Copy'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Dedicated Quick-Copy GitHub CLI (gh) Snippet Box */}
+              <div className="mt-5 pt-5 border-t border-slate-100 dark:border-slate-800/80">
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                    <Terminal className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0" aria-hidden="true" />
+                    <span>GitHub CLI</span>
+                  </span>
+                  {latestRelease?.tag_name ? (
+                    <div
+                      role="group"
+                      aria-label="GitHub CLI command type"
+                      className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#0E121B] border border-slate-200/80 dark:border-slate-800"
+                    >
+                      {(
+                        [
+                          { id: 'clone', label: 'Clone' },
+                          { id: 'release', label: 'Release' },
+                        ] as const
+                      ).map((mode) => {
+                        const active = ghCliMode === mode.id;
+                        return (
+                          <button
+                            key={mode.id}
+                            type="button"
+                            onClick={() => {
+                              setGhCliMode(mode.id);
+                              setGhCliCopied(false);
+                            }}
+                            aria-pressed={active}
+                            className={`px-2 py-0.5 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                              active
+                                ? 'bg-white dark:bg-[#1B2232] text-[#111318] dark:text-slate-100 shadow-2xs'
+                                : 'text-slate-500 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-200'
+                            }`}
+                          >
+                            {mode.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500">
+                      gh cli
+                    </span>
+                  )}
+                </div>
+
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-[#F8F9FB] dark:bg-[#0E121B] pl-3 pr-1.5 py-1.5 flex items-center gap-2">
+                  <span
+                    aria-hidden="true"
+                    className="font-mono text-xs text-slate-400 dark:text-slate-500 select-none shrink-0"
+                  >
+                    $
+                  </span>
+                  <code
+                    title={ghCliCommand}
+                    className="flex-1 min-w-0 font-mono text-xs text-[#111318] dark:text-slate-100 truncate select-all"
+                  >
+                    {ghCliCommand}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyGhCliCommand()}
+                    aria-label={`Copy GitHub CLI command: ${ghCliCommand}`}
+                    className={`px-2.5 py-1.5 rounded-md text-xs font-medium inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      ghCliCopied
+                        ? 'bg-emerald-600 text-white dark:bg-emerald-500 dark:text-[#0B0E14]'
+                        : 'bg-white dark:bg-[#161C29] border border-slate-200 dark:border-slate-700 text-[#111318] dark:text-slate-100 hover:border-[#1D4ED8] hover:text-[#1D4ED8] dark:hover:border-[#60A5FA] dark:hover:text-[#60A5FA]'
+                    }`}
+                  >
+                    {ghCliCopied ? (
+                      <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    )}
+                    <span>{ghCliCopied ? 'Copied' : 'Copy'}</span>
                   </button>
                 </div>
               </div>

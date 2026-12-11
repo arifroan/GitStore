@@ -6,6 +6,7 @@ import { buildBatch63CuratedApps } from './curatedCatalogBatch63';
 import { buildBatch101CuratedApps } from './curatedCatalogBatch101';
 import { buildTop250Part1Apps } from './curatedCatalogTop250Part1';
 import { buildTop250Part2Apps } from './curatedCatalogTop250Part2';
+import { buildBatch209CuratedApps } from './curatedCatalogBatch209';
 
 export const HERO_SHOWCASE_IMAGE =
   '/src/assets/images/hero_storefront_showcase_1795208095338.jpg';
@@ -63,7 +64,7 @@ const CORE_CURATED_APPS: StoreApp[] = [
     openIssues: 2140,
     weeklyCommits: 128,
     latestVersion: 'v0.178.5',
-    updatedAt: '2026-11-18T14:20:00Z',
+    updatedAt: '2026-12-10T14:20:00Z',
     defaultBranch: 'main',
     homepage: 'https://zed.dev',
     installHint: {
@@ -90,7 +91,7 @@ const CORE_CURATED_APPS: StoreApp[] = [
     openIssues: 1420,
     weeklyCommits: 62,
     latestVersion: 'v0.6.4',
-    updatedAt: '2026-11-19T09:15:00Z',
+    updatedAt: '2026-12-10T09:15:00Z',
     defaultBranch: 'main',
     homepage: 'https://ollama.com',
     installHint: {
@@ -117,7 +118,7 @@ const CORE_CURATED_APPS: StoreApp[] = [
     openIssues: 620,
     weeklyCommits: 38,
     latestVersion: '31.0.2',
-    updatedAt: '2026-11-16T21:00:00Z',
+    updatedAt: '2026-12-09T21:00:00Z',
     defaultBranch: 'master',
     homepage: 'https://obsproject.com',
     installHint: {
@@ -144,7 +145,7 @@ const CORE_CURATED_APPS: StoreApp[] = [
     openIssues: 980,
     weeklyCommits: 94,
     latestVersion: '0.6.9',
-    updatedAt: '2026-11-19T18:30:00Z',
+    updatedAt: '2026-12-10T18:30:00Z',
     defaultBranch: 'main',
     homepage: 'https://docs.astral.sh/uv/',
     installHint: {
@@ -170,7 +171,7 @@ const CORE_CURATED_APPS: StoreApp[] = [
     openIssues: 1290,
     weeklyCommits: 24,
     latestVersion: 'v1.40.0',
-    updatedAt: '2026-11-17T11:45:00Z',
+    updatedAt: '2026-12-09T11:45:00Z',
     defaultBranch: 'main',
     homepage: 'https://www.usebruno.com',
     installHint: {
@@ -196,7 +197,7 @@ const CORE_CURATED_APPS: StoreApp[] = [
     openIssues: 510,
     weeklyCommits: 11,
     latestVersion: 'v1.17.0',
-    updatedAt: '2026-11-15T16:10:00Z',
+    updatedAt: '2026-12-08T16:10:00Z',
     defaultBranch: 'main',
     homepage: 'https://localsend.org',
     installHint: {
@@ -222,7 +223,7 @@ const CORE_CURATED_APPS: StoreApp[] = [
     openIssues: 480,
     weeklyCommits: 84,
     latestVersion: 'v1.130.3',
-    updatedAt: '2026-11-19T12:00:00Z',
+    updatedAt: '2026-12-10T12:00:00Z',
     defaultBranch: 'main',
     homepage: 'https://immich.app',
     installHint: {
@@ -248,7 +249,7 @@ const CORE_CURATED_APPS: StoreApp[] = [
     openIssues: 290,
     weeklyCommits: 165,
     latestVersion: 'v4.4.0',
-    updatedAt: '2026-11-18T08:00:00Z',
+    updatedAt: '2026-12-09T08:00:00Z',
     defaultBranch: 'main',
     homepage: 'https://www.blender.org',
     installHint: {
@@ -274,7 +275,7 @@ const CORE_CURATED_APPS: StoreApp[] = [
     openIssues: 790,
     weeklyCommits: 112,
     latestVersion: 'b4920',
-    updatedAt: '2026-11-20T05:10:00Z',
+    updatedAt: '2026-12-10T05:10:00Z',
     defaultBranch: 'master',
     installHint: {
       label: 'Homebrew',
@@ -299,7 +300,7 @@ const CORE_CURATED_APPS: StoreApp[] = [
     openIssues: 540,
     weeklyCommits: 46,
     latestVersion: 'v1.1.3',
-    updatedAt: '2026-11-17T19:40:00Z',
+    updatedAt: '2026-12-09T19:40:00Z',
     defaultBranch: 'main',
     homepage: 'https://ghostty.org',
     installHint: {
@@ -325,7 +326,7 @@ const CORE_CURATED_APPS: StoreApp[] = [
     openIssues: 1620,
     weeklyCommits: 16,
     latestVersion: 'v0.18.0',
-    updatedAt: '2026-11-14T15:25:00Z',
+    updatedAt: '2026-12-08T15:25:00Z',
     defaultBranch: 'master',
     homepage: 'https://excalidraw.com',
     installHint: {
@@ -351,7 +352,7 @@ const CORE_CURATED_APPS: StoreApp[] = [
     openIssues: 42,
     weeklyCommits: 19,
     latestVersion: 'v0.26.2',
-    updatedAt: '2026-11-19T07:50:00Z',
+    updatedAt: '2026-12-10T07:50:00Z',
     defaultBranch: 'master',
     homepage: 'https://pocketbase.io',
     installHint: {
@@ -383,6 +384,7 @@ export const CURATED_APPS: StoreApp[] = deduplicateApps([
   ...buildBatch101CuratedApps(CATEGORY_COVERS),
   ...buildTop250Part1Apps(CATEGORY_COVERS),
   ...buildTop250Part2Apps(CATEGORY_COVERS),
+  ...buildBatch209CuratedApps(CATEGORY_COVERS),
 ]);
 
 export const QUICK_LOOKUP_EXAMPLES = [

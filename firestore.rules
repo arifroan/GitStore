@@ -635,6 +635,22 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    // --- Validation Blueprint: RepoArchiveDownloads ---
+    function isValidRepoArchiveDownloads(data, repoKey) {
+      return data.keys().hasAll(['repoKey', 'fullName', 'zipCount', 'tarCount', 'updatedAt'])
+        && data.keys().hasOnly(['repoKey', 'fullName', 'zipCount', 'tarCount', 'updatedAt'])
+        && isValidRepoKey(data.repoKey)
+        && data.repoKey == repoKey
+        && isValidRepoSlug(data.fullName)
+        && data.zipCount is int
+        && data.zipCount >= 0
+        && data.zipCount <= 100000000
+        && data.tarCount is int
+        && data.tarCount >= 0
+        && data.tarCount <= 100000000
+        && data.updatedAt is timestamp;
+    }
+
     // --- Validation Blueprint: RepoReview ---
     function isValidRepoReview(data, repoKey, userId) {
       return data.keys().hasAll([
@@ -1393,6 +1409,37 @@ service cloud.firestore {
         && isValidRepoKey(repoKey)
         && isValidId(userId)
         && existing().ownerUid == request.auth.uid;
+    }
+
+    // --- Collection: /repoArchiveDownloads/{repoKey} ---
+    match /repoArchiveDownloads/{repoKey} {
+      allow get: if isValidRepoKey(repoKey);
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidRepoKey(repoKey)
+        && isValidRepoArchiveDownloads(incoming(), repoKey)
+        && (
+          (incoming().zipCount == 1 && incoming().tarCount == 0)
+          || (incoming().zipCount == 0 && incoming().tarCount == 1)
+        )
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow update: if isVerifiedUser()
+        && isValidRepoKey(repoKey)
+        && isValidRepoArchiveDownloads(incoming(), repoKey)
+        && incoming().repoKey == existing().repoKey
+        && incoming().fullName == existing().fullName
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['zipCount', 'tarCount', 'updatedAt'])
+        && (
+          (incoming().zipCount == existing().zipCount + 1 && incoming().tarCount == existing().tarCount)
+          || (incoming().tarCount == existing().tarCount + 1 && incoming().zipCount == existing().zipCount)
+        )
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow delete: if false;
     }
 
     // --- Collection: /repoReviews/{repoKey}/reviews/{userId} ---
