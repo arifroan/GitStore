@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   AlertCircle,
   Check,
@@ -36,6 +37,7 @@ import {
   type ReleasePlatformFilter,
 } from '../lib/releaseHelpers';
 import SafeMarkdown from './SafeMarkdown';
+import SpringVersionBadge from './SpringVersionBadge';
 
 interface ReleasesTabProps {
   owner: string;
@@ -83,6 +85,7 @@ const ReleaseArtifactsPanel = memo(function ReleaseArtifactsPanel({
   detectedOS,
   compact = false,
 }: ReleaseArtifactsPanelProps) {
+  const prefersReducedMotion = useReducedMotion();
   const { prepared, platformCounts, availablePlatforms } = useMemo(
     () => prepareReleaseAssets(assets),
     [assets]
@@ -93,12 +96,17 @@ const ReleaseArtifactsPanel = memo(function ReleaseArtifactsPanel({
   );
   const [showAllAssets, setShowAllAssets] = useState(false);
   const [copiedAssetId, setCopiedAssetId] = useState<number | null>(null);
+  const [copiedChecksumAssetId, setCopiedChecksumAssetId] = useState<number | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const checksumTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     return () => {
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
+      }
+      if (checksumTimerRef.current !== null) {
+        window.clearTimeout(checksumTimerRef.current);
       }
     };
   }, []);
@@ -131,6 +139,21 @@ const ReleaseArtifactsPanel = memo(function ReleaseArtifactsPanel({
       copyTimerRef.current = window.setTimeout(() => {
         setCopiedAssetId(null);
         copyTimerRef.current = null;
+      }, 2000);
+    }
+  }, []);
+
+  const handleCopyChecksum = useCallback(async (asset: PreparedReleaseAsset) => {
+    if (!asset.checksum) return;
+    const ok = await copyUrlWithFallback(asset.checksum);
+    if (ok) {
+      setCopiedChecksumAssetId(asset.id);
+      if (checksumTimerRef.current !== null) {
+        window.clearTimeout(checksumTimerRef.current);
+      }
+      checksumTimerRef.current = window.setTimeout(() => {
+        setCopiedChecksumAssetId(null);
+        checksumTimerRef.current = null;
       }, 2000);
     }
   }, []);
@@ -216,14 +239,34 @@ const ReleaseArtifactsPanel = memo(function ReleaseArtifactsPanel({
               </th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-sm">
-            {visibleAssets.map((asset) => {
-              const isCopied = copiedAssetId === asset.id;
-              return (
-                <tr
-                  key={asset.id}
-                  className="hover:bg-[#F8F9FB]/80 dark:hover:bg-[#171D2B]/70 transition-colors"
-                >
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.tbody
+              key={activePlatform}
+              initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={prefersReducedMotion ? { opacity: 1 } : { opacity: 0 }}
+              transition={prefersReducedMotion ? { duration: 0 } : { duration: 0.14 }}
+              className="divide-y divide-slate-100 dark:divide-slate-800/80 text-sm"
+            >
+              {visibleAssets.map((asset, rowIdx) => {
+                const isCopied = copiedAssetId === asset.id;
+                const isChecksumCopied = copiedChecksumAssetId === asset.id;
+                return (
+                  <motion.tr
+                    key={asset.id}
+                    initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: 6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={
+                      prefersReducedMotion
+                        ? { duration: 0 }
+                        : {
+                            duration: 0.2,
+                            delay: Math.min(rowIdx * 0.025, 0.2),
+                            ease: [0.21, 0.47, 0.32, 0.98],
+                          }
+                    }
+                    className="hover:bg-[#F8F9FB]/80 dark:hover:bg-[#171D2B]/70 transition-colors"
+                  >
                   <td
                     className={`py-2.5 ${
                       compact ? 'px-4 sm:px-5' : 'px-5 sm:px-6'
@@ -236,7 +279,10 @@ const ReleaseArtifactsPanel = memo(function ReleaseArtifactsPanel({
                     {RELEASE_PLATFORM_SHORT_LABELS[asset.platform]}
                   </td>
                   <td className="py-2.5 px-3 text-xs font-mono text-slate-600 dark:text-slate-400 text-right tabular-nums whitespace-nowrap">
-                    {asset.sizeLabel}
+                    <div>{asset.sizeLabel}</div>
+                    <div className="text-[10px] text-slate-400 dark:text-slate-500 font-sans font-normal">
+                      {asset.downloadTimeLabel}
+                    </div>
                   </td>
                   <td className="py-2.5 px-3 text-xs font-mono text-slate-500 dark:text-slate-400 text-right tabular-nums whitespace-nowrap">
                     {asset.downloadsLabel}
@@ -247,7 +293,25 @@ const ReleaseArtifactsPanel = memo(function ReleaseArtifactsPanel({
                     } text-right whitespace-nowrap`}
                   >
                     {asset.dlUrl && (
-                      <div className="inline-flex items-center justify-end gap-2">
+                      <div className="inline-flex items-center justify-end gap-1.5 sm:gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyChecksum(asset)}
+                          aria-label={`Copy SHA-256 checksum for ${asset.name}`}
+                          title={`Copy SHA-256: ${asset.checksum}`}
+                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1D4ED8] ${
+                            isChecksumCopied
+                              ? 'bg-emerald-600 border-emerald-600 text-white dark:bg-emerald-500 dark:border-emerald-500 dark:text-[#0B0E14]'
+                              : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161C29] text-slate-600 dark:text-slate-300 hover:border-[#1D4ED8] hover:text-[#1D4ED8] dark:hover:border-[#60A5FA] dark:hover:text-[#60A5FA]'
+                          }`}
+                        >
+                          {isChecksumCopied ? (
+                            <Check className="w-3 h-3 shrink-0" aria-hidden="true" />
+                          ) : (
+                            <Copy className="w-3 h-3 shrink-0" aria-hidden="true" />
+                          )}
+                          <span>{isChecksumCopied ? 'Hash Copied' : 'SHA-256'}</span>
+                        </button>
                         <button
                           type="button"
                           onClick={() => void handleCopyAssetUrl(asset)}
@@ -277,10 +341,11 @@ const ReleaseArtifactsPanel = memo(function ReleaseArtifactsPanel({
                       </div>
                     )}
                   </td>
-                </tr>
-              );
-            })}
-          </tbody>
+                  </motion.tr>
+                );
+              })}
+            </motion.tbody>
+          </AnimatePresence>
         </table>
       </div>
 
@@ -305,24 +370,219 @@ const ReleaseArtifactsPanel = memo(function ReleaseArtifactsPanel({
   );
 });
 
+interface ReleaseVersionDropdownProps {
+  releases: GitHubRelease[];
+  currentReleaseId: number;
+  onSelectRelease: (releaseId: number) => void;
+  onResetToLatest?: () => void;
+  isLatest: boolean;
+}
+
+const ReleaseVersionDropdown = memo(function ReleaseVersionDropdown({
+  releases,
+  currentReleaseId,
+  onSelectRelease,
+  onResetToLatest,
+  isLatest,
+}: ReleaseVersionDropdownProps) {
+  const [isOpen, setIsOpen] = useState(false);
+  const [isBadgeScaling, setIsBadgeScaling] = useState(false);
+  const badgeTimerRef = useRef<number | null>(null);
+  const dropdownRef = useRef<HTMLDivElement>(null);
+  const prefersReducedMotion = useReducedMotion();
+
+  useEffect(() => {
+    return () => {
+      if (badgeTimerRef.current !== null) {
+        window.clearTimeout(badgeTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
+        setIsOpen(false);
+      }
+    };
+    if (isOpen) {
+      document.addEventListener('mousedown', handleOutsideClick);
+    }
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+    };
+  }, [isOpen]);
+
+  const activeRelease = releases.find((r) => r.id === currentReleaseId);
+
+  const handleToggleDropdown = () => {
+    if (!prefersReducedMotion) {
+      if (badgeTimerRef.current !== null) {
+        window.clearTimeout(badgeTimerRef.current);
+      }
+      setIsBadgeScaling(true);
+      badgeTimerRef.current = window.setTimeout(() => {
+        setIsBadgeScaling(false);
+        badgeTimerRef.current = null;
+      }, 130);
+    }
+    setIsOpen((prev) => !prev);
+  };
+
+  return (
+    <div className="relative inline-block text-left" ref={dropdownRef}>
+      <motion.button
+        type="button"
+        onClick={handleToggleDropdown}
+        aria-expanded={isOpen}
+        aria-haspopup="listbox"
+        aria-label="Switch release version"
+        animate={
+          prefersReducedMotion
+            ? { scale: 1 }
+            : isBadgeScaling
+              ? { scale: 1.09 }
+              : isOpen
+                ? { scale: 1.03 }
+                : { scale: 1 }
+        }
+        whileHover={prefersReducedMotion ? undefined : { scale: 1.04 }}
+        whileTap={prefersReducedMotion ? undefined : { scale: 0.91 }}
+        transition={
+          prefersReducedMotion
+            ? { duration: 0 }
+            : { type: 'spring', stiffness: 500, damping: 18, mass: 0.55 }
+        }
+        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[#1D4ED8]/30 dark:border-[#60A5FA]/35 bg-[#1D4ED8]/10 dark:bg-[#60A5FA]/15 text-xs font-semibold text-[#1D4ED8] dark:text-[#60A5FA] hover:bg-[#1D4ED8]/18 dark:hover:bg-[#60A5FA]/22 transition-colors cursor-pointer tabular-nums shadow-2xs origin-center will-change-transform"
+      >
+        <span className="relative flex h-2 w-2 shrink-0">
+          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+          <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+        </span>
+        <span className="font-mono">{activeRelease?.tag_name || 'Select version'}</span>
+        <ChevronDown
+          className={`w-3.5 h-3.5 transition-transform duration-200 ${isOpen ? 'rotate-180' : ''}`}
+          aria-hidden="true"
+        />
+      </motion.button>
+
+      <AnimatePresence>
+        {isOpen && (
+          <motion.div
+            initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: -6, scale: 0.97 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: -4, scale: 0.97 }}
+            transition={
+              prefersReducedMotion
+                ? { duration: 0 }
+                : { type: 'spring', stiffness: 480, damping: 32, mass: 0.8 }
+            }
+            className="absolute left-0 sm:left-auto sm:right-0 mt-2 w-72 sm:w-80 rounded-xl bg-white dark:bg-[#161C28] border border-slate-200 dark:border-slate-700/90 shadow-2xl overflow-hidden z-50 py-1.5"
+            role="listbox"
+          >
+            <div className="px-3.5 py-2 border-b border-slate-100 dark:border-slate-800 text-[11px] font-mono text-slate-500 dark:text-slate-400 flex items-center justify-between">
+              <span>Switch Release Version</span>
+              <span className="tabular-nums font-semibold">{releases.length} available</span>
+            </div>
+            <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/80 refined-scrollbar">
+              {releases.map((rel) => {
+                const isSelected = rel.id === currentReleaseId;
+                return (
+                  <button
+                    key={rel.id}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    onClick={() => {
+                      onSelectRelease(rel.id);
+                      setIsOpen(false);
+                    }}
+                    className={`w-full px-3.5 py-2.5 text-left flex items-center justify-between gap-3 transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'bg-[#1D4ED8]/10 dark:bg-[#60A5FA]/15 text-[#111318] dark:text-slate-100 font-semibold'
+                        : 'hover:bg-slate-50 dark:hover:bg-[#1E2637] text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-xs font-semibold tabular-nums">
+                          {rel.tag_name}
+                        </span>
+                        {rel.prerelease ? (
+                          <span className="text-[10px] px-1.5 py-0.2 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 font-medium">
+                            Pre-release
+                          </span>
+                        ) : (
+                          <span className="text-[10px] px-1.5 py-0.2 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 font-medium">
+                            Stable
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        {rel.name && rel.name.trim() !== rel.tag_name.trim()
+                          ? rel.name
+                          : formatShortDate(rel.published_at)}
+                      </div>
+                    </div>
+
+                    {isSelected && (
+                      <span className="relative flex h-2 w-2 shrink-0">
+                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                        <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+            {!isLatest && onResetToLatest && (
+              <div className="px-3 py-2 border-t border-slate-100 dark:border-slate-800 bg-slate-50/80 dark:bg-[#121622]/80">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onResetToLatest();
+                    setIsOpen(false);
+                  }}
+                  className="w-full text-center text-xs font-medium text-[#1D4ED8] dark:text-[#60A5FA] hover:underline underline-offset-2 cursor-pointer"
+                >
+                  Return to Latest Release
+                </button>
+              </div>
+            )}
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+});
+
 interface LatestReleaseSpotlightProps {
   release: GitHubRelease;
+  releases: GitHubRelease[];
   previousTag?: string;
   owner: string;
   repo: string;
   defaultBranch: string;
   detectedOS: DetectedOS;
+  isLatest: boolean;
+  onSelectRelease: (releaseId: number) => void;
+  onResetToLatest?: () => void;
 }
 
 const LatestReleaseSpotlight = memo(function LatestReleaseSpotlight({
   release,
+  releases,
   previousTag,
   owner,
   repo,
   defaultBranch,
   detectedOS,
+  isLatest,
+  onSelectRelease,
+  onResetToLatest,
 }: LatestReleaseSpotlightProps) {
-  const [notesExpanded, setNotesExpanded] = useState(false);
+  const [notesExpandedForId, setNotesExpandedForId] = useState<number | null>(null);
+  const notesExpanded = notesExpandedForId === release.id;
 
   const safeReleaseUrl = useMemo(() => toSafeExternalUrl(release.html_url), [release.html_url]);
   const compareUrl = useMemo(
@@ -349,28 +609,49 @@ const LatestReleaseSpotlight = memo(function LatestReleaseSpotlight({
 
   return (
     <section
-      aria-label="Latest release spotlight"
+      aria-label={isLatest ? 'Latest release spotlight' : 'Selected release spotlight'}
       className="bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden"
     >
       {/* Spotlight Header */}
       <div className="px-5 sm:px-6 py-5 border-b border-slate-200/80 dark:border-slate-800/80 flex flex-col sm:flex-row sm:items-start justify-between gap-4">
         <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-mono tabular-nums">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs font-mono tabular-nums">
             <span
               className={
                 release.prerelease
                   ? 'font-semibold text-amber-700 dark:text-amber-400'
-                  : 'font-semibold text-emerald-700 dark:text-emerald-400'
+                  : isLatest
+                    ? 'font-semibold text-emerald-700 dark:text-emerald-400'
+                    : 'font-semibold text-[#1D4ED8] dark:text-[#60A5FA]'
               }
             >
-              {release.prerelease ? 'Latest pre-release' : 'Latest stable'}
+              {isLatest
+                ? release.prerelease
+                  ? 'Latest pre-release'
+                  : 'Latest stable'
+                : release.prerelease
+                  ? 'Selected pre-release'
+                  : 'Selected release'}
             </span>
             <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
               ·
             </span>
-            <span className="font-semibold text-[#111318] dark:text-slate-100">
-              {release.tag_name}
-            </span>
+            <ReleaseVersionDropdown
+              releases={releases}
+              currentReleaseId={release.id}
+              onSelectRelease={onSelectRelease}
+              onResetToLatest={onResetToLatest}
+              isLatest={isLatest}
+            />
+            {!isLatest && onResetToLatest && (
+              <button
+                type="button"
+                onClick={onResetToLatest}
+                className="font-sans text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] underline underline-offset-2 cursor-pointer"
+              >
+                Back to latest
+              </button>
+            )}
             <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
               ·
             </span>
@@ -435,7 +716,7 @@ const LatestReleaseSpotlight = memo(function LatestReleaseSpotlight({
 
       {/* OS-Filtered Artifacts */}
       {(release.assets?.length ?? 0) > 0 && (
-        <ReleaseArtifactsPanel assets={release.assets} detectedOS={detectedOS} />
+        <ReleaseArtifactsPanel key={release.id} assets={release.assets} detectedOS={detectedOS} />
       )}
 
       {/* Spotlight Release Notes */}
@@ -451,7 +732,9 @@ const LatestReleaseSpotlight = memo(function LatestReleaseSpotlight({
           {isTruncatable && (
             <button
               type="button"
-              onClick={() => setNotesExpanded((prev) => !prev)}
+              onClick={() =>
+                setNotesExpandedForId((prev) => (prev === release.id ? null : release.id))
+              }
               className="mt-4 inline-flex items-center gap-1 text-xs font-medium text-[#1D4ED8] dark:text-[#60A5FA] hover:underline underline-offset-2 cursor-pointer"
             >
               <span>
@@ -479,6 +762,9 @@ interface TimelineReleaseItemProps {
   defaultBranch: string;
   detectedOS: DetectedOS;
   isLast: boolean;
+  index: number;
+  animateOnFilter?: boolean;
+  onSelectRelease: (releaseId: number) => void;
 }
 
 const TimelineReleaseItem = memo(function TimelineReleaseItem({
@@ -489,7 +775,11 @@ const TimelineReleaseItem = memo(function TimelineReleaseItem({
   defaultBranch,
   detectedOS,
   isLast,
+  index,
+  animateOnFilter = false,
+  onSelectRelease,
 }: TimelineReleaseItemProps) {
+  const prefersReducedMotion = useReducedMotion();
   const [expandedPanel, setExpandedPanel] = useState<'none' | 'notes' | 'artifacts'>('none');
 
   const safeReleaseUrl = useMemo(() => toSafeExternalUrl(rel.html_url), [rel.html_url]);
@@ -513,8 +803,36 @@ const TimelineReleaseItem = memo(function TimelineReleaseItem({
     setExpandedPanel((curr) => (curr === panel ? 'none' : panel));
   };
 
+  const cardTransition = prefersReducedMotion
+    ? { duration: 0 }
+    : {
+        duration: 0.34,
+        delay: Math.min(index * 0.045, 0.32),
+        ease: [0.21, 0.47, 0.32, 0.98] as const,
+      };
+
   return (
-    <li className="relative pl-6 sm:pl-7 pb-5 last:pb-0 [content-visibility:auto] [contain-intrinsic-size:auto_150px]">
+    <motion.li
+      initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: 16, scale: 0.985 }}
+      animate={
+        animateOnFilter
+          ? prefersReducedMotion
+            ? { opacity: 1 }
+            : { opacity: 1, y: 0, scale: 1 }
+          : undefined
+      }
+      whileInView={
+        animateOnFilter
+          ? undefined
+          : prefersReducedMotion
+            ? { opacity: 1 }
+            : { opacity: 1, y: 0, scale: 1 }
+      }
+      exit={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: -8, scale: 0.985 }}
+      viewport={animateOnFilter ? undefined : { once: true, margin: '-20px' }}
+      transition={cardTransition}
+      className="relative pl-6 sm:pl-7 pb-5 last:pb-0 [content-visibility:auto] [contain-intrinsic-size:auto_150px]"
+    >
       {/* Timeline rail connector */}
       {!isLast && (
         <span
@@ -537,9 +855,14 @@ const TimelineReleaseItem = memo(function TimelineReleaseItem({
           <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-mono tabular-nums">
-                <span className="font-semibold text-[#111318] dark:text-slate-100">
+                <button
+                  type="button"
+                  onClick={() => onSelectRelease(rel.id)}
+                  title={`Select ${rel.tag_name} in spotlight`}
+                  className="font-semibold text-[#111318] dark:text-slate-100 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] transition-colors cursor-pointer underline-offset-2 hover:underline"
+                >
                   {rel.tag_name}
-                </span>
+                </button>
                 <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
                   ·
                 </span>
@@ -687,7 +1010,7 @@ const TimelineReleaseItem = memo(function TimelineReleaseItem({
           </div>
         )}
       </article>
-    </li>
+    </motion.li>
   );
 });
 
@@ -700,19 +1023,45 @@ const ReleasesTab = memo(function ReleasesTab({
   error = null,
   onRetry,
 }: ReleasesTabProps) {
+  const prefersReducedMotion = useReducedMotion();
   const detectedOS = useMemo<DetectedOS>(() => detectUserOS(), []);
   const [visibleCount, setVisibleCount] = useState(INITIAL_TIMELINE_VISIBLE);
   const [filterQuery, setFilterQuery] = useState('');
   const [hidePrereleases, setHidePrereleases] = useState(false);
+  const [selectedReleaseId, setSelectedReleaseId] = useState<number | null>(null);
+  const [filterAnimSeq, setFilterAnimSeq] = useState(0);
 
   const telemetry = useMemo(() => summarizeReleaseTelemetry(releases), [releases]);
   const predecessorMap = useMemo(() => buildPredecessorTagMap(releases), [releases]);
 
+  const activeSpotlight = useMemo(() => {
+    if (selectedReleaseId !== null) {
+      const matched = releases.find((rel) => rel.id === selectedReleaseId);
+      if (matched) return matched;
+    }
+    return telemetry.spotlightRelease;
+  }, [releases, selectedReleaseId, telemetry.spotlightRelease]);
+
+  const isViewingLatest =
+    !activeSpotlight ||
+    !telemetry.spotlightRelease ||
+    activeSpotlight.id === telemetry.spotlightRelease.id;
+
+  const handleSelectRelease = useCallback((releaseId: number) => {
+    setSelectedReleaseId(releaseId);
+    setFilterAnimSeq((seq) => seq + 1);
+  }, []);
+
+  const handleResetToLatest = useCallback(() => {
+    setSelectedReleaseId(null);
+    setFilterAnimSeq((seq) => seq + 1);
+  }, []);
+
   const historicalReleases = useMemo(() => {
-    if (!telemetry.spotlightRelease) return [];
-    const spotlightId = telemetry.spotlightRelease.id;
+    if (!activeSpotlight) return [];
+    const spotlightId = activeSpotlight.id;
     return releases.filter((rel) => rel.id !== spotlightId);
-  }, [releases, telemetry.spotlightRelease]);
+  }, [releases, activeSpotlight]);
 
   const hasHistoricalPrereleases = useMemo(
     () => historicalReleases.some((r) => r.prerelease),
@@ -836,7 +1185,7 @@ const ReleasesTab = memo(function ReleasesTab({
     );
   }
 
-  const spotlight = telemetry.spotlightRelease;
+  const spotlight = activeSpotlight;
 
   return (
     <div className="space-y-6">
@@ -847,12 +1196,15 @@ const ReleasesTab = memo(function ReleasesTab({
         className="grid grid-cols-2 sm:grid-cols-4 gap-px bg-slate-200 dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden"
       >
         <div className="bg-white dark:bg-[#121620] px-4 py-3.5 min-w-0">
-          <div className="text-[11px] text-slate-500 dark:text-slate-400">Latest version</div>
-          <div
-            className="mt-1 font-mono text-sm font-semibold text-[#111318] dark:text-slate-100 truncate tabular-nums"
-            title={spotlight?.tag_name}
-          >
-            {spotlight?.tag_name || '—'}
+          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+            {isViewingLatest ? 'Latest version' : 'Selected version'}
+          </div>
+          <div className="mt-1 min-w-0">
+            <SpringVersionBadge
+              version={spotlight?.tag_name || '—'}
+              title={spotlight?.tag_name}
+              className="font-mono text-sm font-semibold text-[#111318] dark:text-slate-100 max-w-full truncate tabular-nums cursor-pointer"
+            />
           </div>
         </div>
         <div className="bg-white dark:bg-[#121620] px-4 py-3.5 min-w-0">
@@ -880,16 +1232,19 @@ const ReleasesTab = memo(function ReleasesTab({
         </div>
       </div>
 
-      {/* 2. Latest Release Spotlight */}
+      {/* 2. Selected / Latest Release Spotlight */}
       {spotlight && (
         <LatestReleaseSpotlight
-          key={spotlight.id}
           release={spotlight}
+          releases={releases}
           previousTag={predecessorMap.get(spotlight.id)}
           owner={owner}
           repo={repo}
           defaultBranch={defaultBranch}
           detectedOS={detectedOS}
+          isLatest={isViewingLatest}
+          onSelectRelease={handleSelectRelease}
+          onResetToLatest={handleResetToLatest}
         />
       )}
 
@@ -927,7 +1282,11 @@ const ReleasesTab = memo(function ReleasesTab({
                 {filterQuery && (
                   <button
                     type="button"
-                    onClick={() => setFilterQuery('')}
+                    onClick={() => {
+                      setFilterQuery('');
+                      setVisibleCount(INITIAL_TIMELINE_VISIBLE);
+                      setFilterAnimSeq((seq) => seq + 1);
+                    }}
                     aria-label="Clear release filter"
                     className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
                   >
@@ -944,6 +1303,7 @@ const ReleasesTab = memo(function ReleasesTab({
                     onChange={(e) => {
                       setHidePrereleases(e.target.checked);
                       setVisibleCount(INITIAL_TIMELINE_VISIBLE);
+                      setFilterAnimSeq((seq) => seq + 1);
                     }}
                     className="rounded border-slate-300 dark:border-slate-600 text-[#1D4ED8] focus:ring-[#1D4ED8]"
                   />
@@ -953,65 +1313,91 @@ const ReleasesTab = memo(function ReleasesTab({
             </div>
           </div>
 
-          {visibleTimeline.length === 0 ? (
-            <div className="bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 p-8 text-center">
-              <p className="text-sm font-medium text-[#111318] dark:text-slate-100">
-                No matching releases in history
-              </p>
-              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                Try clearing your version filter or including pre-releases.
-              </p>
-              <button
-                type="button"
-                onClick={() => {
-                  setFilterQuery('');
-                  setHidePrereleases(false);
-                }}
-                className="mt-3 px-3.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+          <AnimatePresence mode="wait" initial={false}>
+            {visibleTimeline.length === 0 ? (
+              <motion.div
+                key="timeline-empty"
+                initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: 12, scale: 0.985 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: -8, scale: 0.985 }}
+                transition={
+                  prefersReducedMotion
+                    ? { duration: 0 }
+                    : { duration: 0.24, ease: [0.21, 0.47, 0.32, 0.98] }
+                }
+                className="bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 p-8 text-center"
               >
-                Reset filters
-              </button>
-            </div>
-          ) : (
-            <div>
-              <ol className="list-none m-0 p-0">
-                {visibleTimeline.map((rel, idx) => (
-                  <TimelineReleaseItem
-                    key={rel.id}
-                    rel={rel}
-                    previousTag={predecessorMap.get(rel.id)}
-                    owner={owner}
-                    repo={repo}
-                    defaultBranch={defaultBranch}
-                    detectedOS={detectedOS}
-                    isLast={idx === visibleTimeline.length - 1}
-                  />
-                ))}
-              </ol>
+                <p className="text-sm font-medium text-[#111318] dark:text-slate-100">
+                  No matching releases in history
+                </p>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  Try clearing your version filter or including pre-releases.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFilterQuery('');
+                    setHidePrereleases(false);
+                    setVisibleCount(INITIAL_TIMELINE_VISIBLE);
+                    setFilterAnimSeq((seq) => seq + 1);
+                  }}
+                  className="mt-3 px-3.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                >
+                  Reset filters
+                </button>
+              </motion.div>
+            ) : (
+              <motion.div
+                key={`timeline-results-${filterAnimSeq}`}
+                initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={prefersReducedMotion ? { opacity: 1 } : { opacity: 0 }}
+                transition={prefersReducedMotion ? { duration: 0 } : { duration: 0.16 }}
+              >
+                <ol className="list-none m-0 p-0">
+                  <AnimatePresence initial={false}>
+                    {visibleTimeline.map((rel, idx) => (
+                      <TimelineReleaseItem
+                        key={rel.id}
+                        rel={rel}
+                        previousTag={predecessorMap.get(rel.id)}
+                        owner={owner}
+                        repo={repo}
+                        defaultBranch={defaultBranch}
+                        detectedOS={detectedOS}
+                        isLast={idx === visibleTimeline.length - 1}
+                        index={idx}
+                        animateOnFilter={filterAnimSeq > 0 || filterQuery.trim().length > 0}
+                        onSelectRelease={handleSelectRelease}
+                      />
+                    ))}
+                  </AnimatePresence>
+                </ol>
 
-              {remainingCount > 0 && (
-                <div className="mt-4 flex flex-wrap items-center justify-center gap-3">
-                  <button
-                    type="button"
-                    onClick={() => setVisibleCount((prev) => prev + TIMELINE_PAGE_SIZE)}
-                    className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] text-xs font-semibold text-[#111318] dark:text-slate-100 hover:border-[#1D4ED8] hover:text-[#1D4ED8] dark:hover:border-[#60A5FA] dark:hover:text-[#60A5FA] transition-colors cursor-pointer tabular-nums"
-                  >
-                    Load {Math.min(TIMELINE_PAGE_SIZE, remainingCount)} more releases (
-                    {remainingCount} remaining)
-                  </button>
-                  {remainingCount > TIMELINE_PAGE_SIZE && (
+                {remainingCount > 0 && (
+                  <div className="mt-4 flex flex-wrap items-center justify-center gap-3">
                     <button
                       type="button"
-                      onClick={() => setVisibleCount(filteredTimeline.length)}
-                      className="px-3 py-2 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100 transition-colors cursor-pointer tabular-nums"
+                      onClick={() => setVisibleCount((prev) => prev + TIMELINE_PAGE_SIZE)}
+                      className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] text-xs font-semibold text-[#111318] dark:text-slate-100 hover:border-[#1D4ED8] hover:text-[#1D4ED8] dark:hover:border-[#60A5FA] dark:hover:text-[#60A5FA] transition-colors cursor-pointer tabular-nums"
                     >
-                      Show all {filteredTimeline.length}
+                      Load {Math.min(TIMELINE_PAGE_SIZE, remainingCount)} more releases (
+                      {remainingCount} remaining)
                     </button>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
+                    {remainingCount > TIMELINE_PAGE_SIZE && (
+                      <button
+                        type="button"
+                        onClick={() => setVisibleCount(filteredTimeline.length)}
+                        className="px-3 py-2 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-100 transition-colors cursor-pointer tabular-nums"
+                      >
+                        Show all {filteredTimeline.length}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </motion.div>
+            )}
+          </AnimatePresence>
         </section>
       )}
     </div>

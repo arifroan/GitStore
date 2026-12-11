@@ -463,6 +463,18 @@ const SPOTLIGHT_SPRING = {
   mass: 0.85,
 };
 
+const SPOTLIGHT_IMAGE_TRANSITION = {
+  opacity: { duration: 0.42, ease: [0.22, 1, 0.36, 1] as const },
+  scale: { duration: 0.64, ease: [0.22, 1, 0.36, 1] as const },
+};
+
+const SPOTLIGHT_HOVER_SPRING = {
+  type: 'spring' as const,
+  stiffness: 400,
+  damping: 24,
+  mass: 0.72,
+};
+
 const HERO_BADGE_LIST_VARIANTS: Variants = {
   hidden: { opacity: 0 },
   visible: {
@@ -728,6 +740,7 @@ export default function App() {
   });
   const [shortcutsModalOpen, setShortcutsModalOpen] = useState(false);
   const [spotlightIndex, setSpotlightIndex] = useState(0);
+  const [isSpotlightHovered, setIsSpotlightHovered] = useState(false);
 
   const handleChangeRepoViewMode = useCallback((next: RepoViewMode) => {
     setRepoViewMode(next);
@@ -5339,32 +5352,79 @@ export default function App() {
                   {/* Right: Featured Release Spotlight Showcase with Multi-Pick Switcher */}
                   <div className="lg:col-span-5 flex">
                     <motion.div
-                      initial={prefersReducedMotion ? false : { opacity: 0, y: 16, scale: 0.975 }}
-                      animate={{ opacity: 1, y: 0, scale: 1 }}
-                      transition={{ ...SPOTLIGHT_SPRING, delay: 0.1 }}
-                      className="relative w-full min-h-[290px] sm:min-h-[330px] lg:min-h-[360px] lg:h-full rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-[#ECEFF4] dark:bg-[#191F2C] group"
+                      initial={
+                        prefersReducedMotion ? false : { opacity: 0, y: 16, scale: 0.975 }
+                      }
+                      animate={{
+                        opacity: 1,
+                        y: 0,
+                        scale: 1,
+                        transition: prefersReducedMotion
+                          ? { duration: 0 }
+                          : { ...SPOTLIGHT_SPRING, delay: 0.1 },
+                      }}
+                      whileHover={
+                        prefersReducedMotion
+                          ? undefined
+                          : {
+                              y: -4,
+                              boxShadow:
+                                '0 20px 40px -14px rgba(29, 78, 216, 0.24), 0 0 24px -4px rgba(59, 130, 246, 0.28)',
+                            }
+                      }
+                      onHoverStart={() => setIsSpotlightHovered(true)}
+                      onHoverEnd={() => setIsSpotlightHovered(false)}
+                      transition={
+                        prefersReducedMotion ? { duration: 0 } : SPOTLIGHT_HOVER_SPRING
+                      }
+                      className={`relative w-full min-h-[290px] sm:min-h-[330px] lg:min-h-[360px] lg:h-full rounded-xl overflow-hidden border bg-[#ECEFF4] dark:bg-[#191F2C] group transition-colors duration-200 will-change-transform ${
+                        isSpotlightHovered && !prefersReducedMotion
+                          ? 'border-[#3B82F6]/55 dark:border-[#60A5FA]/60'
+                          : 'border-slate-200 dark:border-slate-800'
+                      }`}
                     >
-                      <AnimatePresence mode="wait" initial={false}>
-                        <motion.img
-                          key={spotlightApp.id}
-                          src={
-                            safeSpotlightIndex === 0
-                              ? HERO_SHOWCASE_IMAGE
-                              : spotlightApp.coverImage || HERO_SHOWCASE_IMAGE
-                          }
-                          alt={`${spotlightApp.name} featured open-source showcase`}
-                          referrerPolicy="no-referrer"
-                          initial={prefersReducedMotion ? false : { opacity: 0, scale: 1.03 }}
-                          animate={{ opacity: 1, scale: 1 }}
-                          exit={prefersReducedMotion ? undefined : { opacity: 0, scale: 0.99 }}
-                          transition={
-                            prefersReducedMotion ? { duration: 0 } : SPOTLIGHT_SPRING
-                          }
-                          className="w-full h-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.02]"
-                        />
-                      </AnimatePresence>
+                      <motion.div
+                        aria-hidden="true"
+                        initial={false}
+                        animate={{
+                          opacity: isSpotlightHovered && !prefersReducedMotion ? 1 : 0,
+                        }}
+                        transition={
+                          prefersReducedMotion ? { duration: 0 } : SPOTLIGHT_HOVER_SPRING
+                        }
+                        className="pointer-events-none absolute inset-0 z-20 rounded-xl ring-1 ring-inset ring-[#3B82F6]/50 dark:ring-[#60A5FA]/55 shadow-[inset_0_0_24px_rgba(59,130,246,0.2)] dark:shadow-[inset_0_0_26px_rgba(96,165,250,0.24)]"
+                      />
+                      <div className="absolute inset-0 z-0 overflow-hidden transition-transform duration-500 ease-out group-hover:scale-[1.02] will-change-transform">
+                        <AnimatePresence initial={false}>
+                          <motion.img
+                            key={spotlightApp.id}
+                            src={
+                              safeSpotlightIndex === 0
+                                ? HERO_SHOWCASE_IMAGE
+                                : spotlightApp.coverImage || HERO_SHOWCASE_IMAGE
+                            }
+                            alt={`${spotlightApp.name} featured open-source showcase`}
+                            referrerPolicy="no-referrer"
+                            initial={
+                              prefersReducedMotion ? false : { opacity: 0, scale: 1.09 }
+                            }
+                            animate={{ opacity: 1, scale: 1 }}
+                            exit={
+                              prefersReducedMotion
+                                ? { opacity: 0 }
+                                : { opacity: 0, scale: 0.96 }
+                            }
+                            transition={
+                              prefersReducedMotion
+                                ? { duration: 0 }
+                                : SPOTLIGHT_IMAGE_TRANSITION
+                            }
+                            className="absolute inset-0 w-full h-full object-cover will-change-transform"
+                          />
+                        </AnimatePresence>
+                      </div>
                       <div
-                        className="absolute inset-0 bg-gradient-to-t from-[#0D1017]/95 via-[#0D1017]/40 to-[#0D1017]/20"
+                        className="absolute inset-0 z-[1] bg-gradient-to-t from-[#0D1017]/95 via-[#0D1017]/40 to-[#0D1017]/20 pointer-events-none"
                         aria-hidden="true"
                       />
 
@@ -5410,7 +5470,7 @@ export default function App() {
                         </motion.div>
                       )}
 
-                      <div className="absolute inset-x-0 bottom-0 p-5 sm:p-6 text-white">
+                      <div className="absolute inset-x-0 bottom-0 z-10 p-5 sm:p-6 text-white">
                         <AnimatePresence mode="wait">
                           <motion.div
                             key={spotlightApp.id}

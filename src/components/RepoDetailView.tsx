@@ -91,6 +91,7 @@ import SimilarReposSection from './SimilarReposSection';
 import LicenseBadgeTooltip from './LicenseBadgeTooltip';
 import ReadmeTab from './ReadmeTab';
 import ReleasesTab from './ReleasesTab';
+import SpringVersionBadge from './SpringVersionBadge';
 import RepoHealthCard from './RepoHealthCard';
 import RepoCommunityPanel from './RepoCommunityPanel';
 
@@ -2292,9 +2293,10 @@ export default function RepoDetailView({
                           <span className="font-display text-sm font-semibold text-[#111318] dark:text-slate-100">
                             Latest Release Changelog
                           </span>
-                          <span className="font-mono text-xs font-medium text-[#1D4ED8] dark:text-[#60A5FA] tabular-nums">
-                            {latestRelease.tag_name}
-                          </span>
+                          <SpringVersionBadge
+                            version={latestRelease.tag_name}
+                            className="px-1.5 py-0.5 rounded-md bg-[#1D4ED8]/8 dark:bg-[#60A5FA]/12 font-mono text-xs font-medium text-[#1D4ED8] dark:text-[#60A5FA] tabular-nums"
+                          />
                           {releaseTitle && (
                             <>
                               <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
@@ -3065,9 +3067,10 @@ export default function RepoDetailView({
                 <h2 className="font-display text-lg font-semibold text-[#111318] dark:text-slate-100">
                   Get {displayName}
                 </h2>
-                <span className="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                  {latestRelease?.tag_name || initialApp?.latestVersion || defaultBranch}
-                </span>
+                <SpringVersionBadge
+                  version={latestRelease?.tag_name || initialApp?.latestVersion || defaultBranch}
+                  className="px-2 py-0.5 rounded-md border border-slate-200/90 dark:border-slate-700/80 bg-[#F8F9FB] dark:bg-[#161C29] font-mono text-xs font-medium text-slate-600 dark:text-slate-300 tabular-nums cursor-pointer"
+                />
               </div>
 
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">

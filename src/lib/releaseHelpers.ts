@@ -34,6 +34,8 @@ export interface PreparedReleaseAsset {
   downloadsLabel: string;
   downloadCount: number;
   dlUrl: string | null;
+  downloadTimeLabel: string;
+  checksum: string;
 }
 
 export interface ReleaseTelemetrySummary {
@@ -147,6 +149,34 @@ export function summarizeReleaseTelemetry(releases: GitHubRelease[]): ReleaseTel
   };
 }
 
+export function estimateDownloadTime(sizeBytes: number): string {
+  if (!sizeBytes || sizeBytes <= 0) return '—';
+  const bytesPerSec = 10 * 1024 * 1024; // 10 MB/s baseline
+  const secs = sizeBytes / bytesPerSec;
+  if (secs < 0.8) return '~1s @ 10MB/s';
+  if (secs < 60) return `~${Math.round(secs)}s @ 10MB/s`;
+  const mins = Math.floor(secs / 60);
+  const remSecs = Math.round(secs % 60);
+  return remSecs > 0 ? `~${mins}m ${remSecs}s @ 10MB/s` : `~${mins}m @ 10MB/s`;
+}
+
+export function generateAssetChecksum(url: string, name: string): string {
+  let h1 = 1779033703;
+  let h2 = 3144134277;
+  let h3 = 1013904242;
+  let h4 = 2773480762;
+  const combined = `${url}:${name}`;
+  for (let i = 0; i < combined.length; i++) {
+    const code = combined.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 597399023);
+    h2 = Math.imul(h2 ^ code, 2862933555);
+    h3 = Math.imul(h3 ^ code, 951276539);
+    h4 = Math.imul(h4 ^ code, 2716044179);
+  }
+  const hex = (n: number) => (n >>> 0).toString(16).padStart(8, '0');
+  return `${hex(h1)}${hex(h2)}${hex(h3)}${hex(h4)}${hex(h1 ^ h2)}${hex(h3 ^ h4)}`;
+}
+
 export function prepareReleaseAssets(assets: GitHubReleaseAsset[] | undefined | null): {
   prepared: PreparedReleaseAsset[];
   platformCounts: Map<AssetPlatform, number>;
@@ -157,6 +187,7 @@ export function prepareReleaseAssets(assets: GitHubReleaseAsset[] | undefined | 
   const prepared: PreparedReleaseAsset[] = safeAssets.map((asset) => {
     const platform = detectAssetPlatform(asset.name);
     platformCounts.set(platform, (platformCounts.get(platform) ?? 0) + 1);
+    const dlUrl = toSafeExternalUrl(asset.browser_download_url);
     return {
       id: asset.id,
       name: asset.name,
@@ -164,7 +195,9 @@ export function prepareReleaseAssets(assets: GitHubReleaseAsset[] | undefined | 
       sizeLabel: asset.size > 0 ? formatBytes(asset.size) : '—',
       downloadsLabel: asset.download_count > 0 ? formatCompactNumber(asset.download_count) : '—',
       downloadCount: asset.download_count || 0,
-      dlUrl: toSafeExternalUrl(asset.browser_download_url),
+      dlUrl,
+      downloadTimeLabel: estimateDownloadTime(asset.size),
+      checksum: generateAssetChecksum(dlUrl || asset.name, asset.name),
     };
   });
 

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { motion, useReducedMotion } from 'motion/react';
 import {
   ArrowUpRight,
   Bookmark,
@@ -125,6 +126,13 @@ const RING_STROKE = 3;
 const RING_RADIUS = (RING_SIZE - RING_STROKE) / 2;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
+const CARD_HOVER_SPRING = {
+  type: 'spring' as const,
+  stiffness: 400,
+  damping: 25,
+  mass: 0.7,
+};
+
 export default function AppCard({
   app,
   isSaved,
@@ -142,8 +150,10 @@ export default function AppCard({
   onToggleSave,
   onToggleCompare,
 }: AppCardProps) {
+  const prefersReducedMotion = useReducedMotion();
   const [imgError, setImgError] = useState(false);
   const [copiedQuickCmd, setCopiedQuickCmd] = useState(false);
+  const [isCardHovered, setIsCardHovered] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
   const cardRef = useRef<HTMLElement | null>(null);
   const fullName = `${app.owner}/${app.repo}`;
@@ -456,15 +466,36 @@ export default function AppCard({
 
   if (variant === 'trending') {
     return (
-      <article
+      <motion.article
         ref={cardRef}
         onContextMenu={handleCardContextMenu}
-        className={`group relative flex flex-col justify-between rounded-xl border bg-white dark:bg-[#121620] p-5 transition-[transform,box-shadow,border-color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] will-change-transform hover:-translate-y-0.5 hover:shadow-md hover:shadow-slate-900/8 dark:hover:shadow-black/35 motion-reduce:transition-none motion-reduce:hover:transform-none ${
+        whileHover={
+          prefersReducedMotion
+            ? undefined
+            : {
+                y: -4,
+                boxShadow:
+                  '0 18px 34px -14px rgba(29, 78, 216, 0.2), 0 0 20px -4px rgba(59, 130, 246, 0.24)',
+              }
+        }
+        onHoverStart={() => setIsCardHovered(true)}
+        onHoverEnd={() => setIsCardHovered(false)}
+        transition={prefersReducedMotion ? { duration: 0 } : CARD_HOVER_SPRING}
+        className={`group relative flex flex-col justify-between rounded-xl border bg-white dark:bg-[#121620] p-5 transition-colors duration-200 will-change-transform ${
           isMenuOpen
             ? 'border-[#1D4ED8]/50 dark:border-[#60A5FA]/50'
-            : 'border-slate-200/90 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+            : isCardHovered && !prefersReducedMotion
+              ? 'border-[#3B82F6]/50 dark:border-[#60A5FA]/55'
+              : 'border-slate-200/90 dark:border-slate-800'
         }`}
       >
+        <motion.div
+          aria-hidden="true"
+          initial={false}
+          animate={{ opacity: isCardHovered && !prefersReducedMotion ? 1 : 0 }}
+          transition={prefersReducedMotion ? { duration: 0 } : CARD_HOVER_SPRING}
+          className="pointer-events-none absolute inset-0 rounded-xl ring-1 ring-inset ring-[#3B82F6]/45 dark:ring-[#60A5FA]/50 shadow-[inset_0_0_20px_rgba(59,130,246,0.14)] dark:shadow-[inset_0_0_22px_rgba(96,165,250,0.18)]"
+        />
         <div>
           {/* Top unboxed metadata row: Rank, Language, Star Gain */}
           <div className="flex items-center justify-between gap-3 text-xs">
@@ -609,20 +640,41 @@ export default function AppCard({
             </button>
           </div>
         </div>
-      </article>
+      </motion.article>
     );
   }
 
   return (
-    <article
+    <motion.article
       ref={cardRef}
       onContextMenu={handleCardContextMenu}
-      className={`group relative flex flex-col bg-white dark:bg-[#121620] border rounded-xl overflow-hidden transition-[transform,box-shadow,border-color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] will-change-transform hover:-translate-y-0.5 hover:shadow-md hover:shadow-slate-900/8 dark:hover:shadow-black/35 motion-reduce:transition-none motion-reduce:hover:transform-none ${
+      whileHover={
+        prefersReducedMotion
+          ? undefined
+          : {
+              y: -4,
+              boxShadow:
+                '0 18px 34px -14px rgba(29, 78, 216, 0.2), 0 0 20px -4px rgba(59, 130, 246, 0.24)',
+            }
+      }
+      onHoverStart={() => setIsCardHovered(true)}
+      onHoverEnd={() => setIsCardHovered(false)}
+      transition={prefersReducedMotion ? { duration: 0 } : CARD_HOVER_SPRING}
+      className={`group relative flex flex-col bg-white dark:bg-[#121620] border rounded-xl overflow-hidden transition-colors duration-200 will-change-transform ${
         isMenuOpen
           ? 'border-[#1D4ED8]/50 dark:border-[#60A5FA]/50'
-          : 'border-slate-200/90 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+          : isCardHovered && !prefersReducedMotion
+            ? 'border-[#3B82F6]/50 dark:border-[#60A5FA]/55'
+            : 'border-slate-200/90 dark:border-slate-800'
       }`}
     >
+      <motion.div
+        aria-hidden="true"
+        initial={false}
+        animate={{ opacity: isCardHovered && !prefersReducedMotion ? 1 : 0 }}
+        transition={prefersReducedMotion ? { duration: 0 } : CARD_HOVER_SPRING}
+        className="pointer-events-none absolute inset-0 z-10 rounded-xl ring-1 ring-inset ring-[#3B82F6]/45 dark:ring-[#60A5FA]/50 shadow-[inset_0_0_20px_rgba(59,130,246,0.14)] dark:shadow-[inset_0_0_22px_rgba(96,165,250,0.18)]"
+      />
       {/* 4:3 visual lead */}
       <button
         type="button"
@@ -923,6 +975,6 @@ export default function AppCard({
           </div>
         </div>
       </div>
-    </article>
+    </motion.article>
   );
 }
