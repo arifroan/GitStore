@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { motion, useReducedMotion } from 'motion/react';
+import { AnimatePresence, motion, useReducedMotion, type Variants } from 'motion/react';
 import {
+  Activity,
   ArrowRight,
   ArrowUpRight,
   ChevronLeft,
@@ -65,27 +66,11 @@ import Header from './components/Header';
 import Footer from './components/Footer';
 import PageHeader from './components/PageHeader';
 import AppCard from './components/AppCard';
-import RepoDetailView, { type RepoBreadcrumbItem } from './components/RepoDetailView';
-import LibraryDrawer from './components/LibraryDrawer';
-import LibraryWorkspaceView from './components/LibraryWorkspaceView';
-import ProfileView, { type ProfileTabId } from './components/ProfileView';
-import PublicCuratorProfileView from './components/PublicCuratorProfileView';
-import { GitHubUserProfileView } from './components/GitHubUserProfileView';
-import ProfileEditorView from './components/ProfileEditorView';
-import PrivacyCentreView from './components/PrivacyCentreView';
-import MemberDirectoryView from './components/MemberDirectoryView';
-import OpenRepoModal from './components/OpenRepoModal';
-import QuickSearchModal from './components/QuickSearchModal';
-import KeyboardShortcutsModal from './components/KeyboardShortcutsModal';
+import type { RepoBreadcrumbItem } from './components/RepoDetailView';
+import type { ProfileTabId } from './components/ProfileView';
 import ViewModeToggle, { type RepoViewMode } from './components/ViewModeToggle';
-import AuthModal from './components/AuthModal';
-import TopRankingsSection from './components/TopRankingsSection';
-import TrendingReposSection from './components/TrendingReposSection';
-import TrendingFeedReader from './components/TrendingFeedReader';
 import TopicHubsStrip from './components/TopicHubsStrip';
-import OpenSourceAlternativesSection from './components/OpenSourceAlternativesSection';
 import DiscoveryHubSection from './components/DiscoveryHubSection';
-import StackFinderModal from './components/StackFinderModal';
 import CuratedCatalogSection, {
   INITIAL_CURATED_CATALOG_STATE,
   type CuratedCatalogState,
@@ -96,8 +81,6 @@ import AdvancedSearchFilters, {
 } from './components/AdvancedSearchFilters';
 import SearchAutocomplete from './components/SearchAutocomplete';
 import CompareBar from './components/CompareBar';
-import RepoCompareModal from './components/RepoCompareModal';
-import SharedLibraryView from './components/SharedLibraryView';
 import { NetworkToast, OfflineStatusBar } from './components/NetworkStatusUI';
 import { useNetworkStatus } from './hooks/useNetworkStatus';
 import {
@@ -133,48 +116,115 @@ import { applyRouteSeo } from './lib/seo';
 import ProfileCard, { toMemberCardProfile } from './components/ProfileCard';
 import { evaluateReputation } from './lib/reputation';
 
-const CategoriesPage = lazy(() => import('./pages/CategoriesPage'));
-const CollectionsPage = lazy(() => import('./pages/CollectionsPage'));
-const ReviewsPage = lazy(() => import('./pages/ReviewsPage'));
-const LoginPage = lazy(() =>
-  import('./pages/AuthPages').then((m) => ({ default: m.LoginPage }))
+// Reusable dynamic import loaders so both React.lazy and hover/focus prefetch share identical chunks
+const loadCategoriesPage = () => import('./pages/CategoriesPage');
+const loadCollectionsPage = () => import('./pages/CollectionsPage');
+const loadReviewsPage = () => import('./pages/ReviewsPage');
+const loadSubmitAppPage = () => import('./pages/SubmitAppPage');
+const loadAuthPages = () => import('./pages/AuthPages');
+const loadSettingsPages = () => import('./pages/SettingsPages');
+const loadInfoPages = () => import('./pages/InfoPages');
+const loadRepoDetailView = () => import('./components/RepoDetailView');
+const loadLibraryDrawer = () => import('./components/LibraryDrawer');
+const loadLibraryWorkspaceView = () => import('./components/LibraryWorkspaceView');
+const loadProfileView = () => import('./components/ProfileView');
+const loadPublicCuratorProfileView = () => import('./components/PublicCuratorProfileView');
+const loadGitHubUserProfileView = () => import('./components/GitHubUserProfileView');
+const loadProfileEditorView = () => import('./components/ProfileEditorView');
+const loadPrivacyCentreView = () => import('./components/PrivacyCentreView');
+const loadMemberDirectoryView = () => import('./components/MemberDirectoryView');
+const loadTopRankingsSection = () => import('./components/TopRankingsSection');
+const loadTrendingReposSection = () => import('./components/TrendingReposSection');
+const loadTrendingFeedReader = () => import('./components/TrendingFeedReader');
+const loadOpenSourceAlternativesSection = () => import('./components/OpenSourceAlternativesSection');
+const loadSharedLibraryView = () => import('./components/SharedLibraryView');
+const loadQuickSearchModal = () => import('./components/QuickSearchModal');
+const loadKeyboardShortcutsModal = () => import('./components/KeyboardShortcutsModal');
+const loadOpenRepoModal = () => import('./components/OpenRepoModal');
+const loadAuthModal = () => import('./components/AuthModal');
+const loadRepoCompareModal = () => import('./components/RepoCompareModal');
+const loadStackFinderModal = () => import('./components/StackFinderModal');
+
+const prefetchedRouteKeys = new Set<string>();
+function prefetchRouteChunk(path: string): void {
+  const normalized = path.split('?')[0].replace(/\/+$/, '') || '/';
+  if (prefetchedRouteKeys.has(normalized)) return;
+
+  let loader: (() => Promise<unknown>) | null = null;
+  if (normalized === '/submit' || normalized === '/submit-app') loader = loadSubmitAppPage;
+  else if (normalized === '/categories' || normalized.startsWith('/categories/')) loader = loadCategoriesPage;
+  else if (normalized === '/collections' || normalized.startsWith('/collections/')) loader = loadCollectionsPage;
+  else if (normalized === '/reviews' || normalized.startsWith('/reviews/')) loader = loadReviewsPage;
+  else if (normalized === '/trending') loader = loadTrendingReposSection;
+  else if (normalized === '/feed') loader = loadTrendingFeedReader;
+  else if (normalized === '/alternatives') loader = loadOpenSourceAlternativesSection;
+  else if (normalized === '/rankings') loader = loadTopRankingsSection;
+  else if (normalized === '/members') loader = loadMemberDirectoryView;
+  else if (normalized === '/my-apps' || normalized === '/my-collections' || normalized === '/library') loader = loadLibraryWorkspaceView;
+  else if (normalized === '/dashboard' || normalized.startsWith('/dashboard/')) loader = loadProfileView;
+  else if (normalized === '/login' || normalized === '/register' || normalized === '/forgot-password') loader = loadAuthPages;
+  else if (normalized === '/settings' || normalized.startsWith('/settings/')) loader = loadSettingsPages;
+  else if (normalized.startsWith('/apps/') || normalized.startsWith('/repo/')) loader = loadRepoDetailView;
+
+  if (loader) {
+    prefetchedRouteKeys.add(normalized);
+    void loader().catch(() => {
+      prefetchedRouteKeys.delete(normalized);
+    });
+  }
+}
+
+const CategoriesPage = lazy(loadCategoriesPage);
+const CollectionsPage = lazy(loadCollectionsPage);
+const ReviewsPage = lazy(loadReviewsPage);
+const SubmitAppPage = lazy(loadSubmitAppPage);
+const RepoDetailView = lazy(loadRepoDetailView);
+const LibraryDrawer = lazy(loadLibraryDrawer);
+const LibraryWorkspaceView = lazy(loadLibraryWorkspaceView);
+const ProfileView = lazy(loadProfileView);
+const PublicCuratorProfileView = lazy(loadPublicCuratorProfileView);
+const GitHubUserProfileView = lazy(() =>
+  loadGitHubUserProfileView().then((m) => ({ default: m.GitHubUserProfileView }))
 );
-const RegisterPage = lazy(() =>
-  import('./pages/AuthPages').then((m) => ({ default: m.RegisterPage }))
-);
+const ProfileEditorView = lazy(loadProfileEditorView);
+const PrivacyCentreView = lazy(loadPrivacyCentreView);
+const MemberDirectoryView = lazy(loadMemberDirectoryView);
+const TopRankingsSection = lazy(loadTopRankingsSection);
+const TrendingReposSection = lazy(loadTrendingReposSection);
+const TrendingFeedReader = lazy(loadTrendingFeedReader);
+const OpenSourceAlternativesSection = lazy(loadOpenSourceAlternativesSection);
+const SharedLibraryView = lazy(loadSharedLibraryView);
+const QuickSearchModal = lazy(loadQuickSearchModal);
+const KeyboardShortcutsModal = lazy(loadKeyboardShortcutsModal);
+const OpenRepoModal = lazy(loadOpenRepoModal);
+const AuthModal = lazy(loadAuthModal);
+const RepoCompareModal = lazy(loadRepoCompareModal);
+const StackFinderModal = lazy(loadStackFinderModal);
+const LoginPage = lazy(() => loadAuthPages().then((m) => ({ default: m.LoginPage })));
+const RegisterPage = lazy(() => loadAuthPages().then((m) => ({ default: m.RegisterPage })));
 const ForgotPasswordPage = lazy(() =>
-  import('./pages/AuthPages').then((m) => ({ default: m.ForgotPasswordPage }))
+  loadAuthPages().then((m) => ({ default: m.ForgotPasswordPage }))
 );
 const ResetPasswordPage = lazy(() =>
-  import('./pages/AuthPages').then((m) => ({ default: m.ResetPasswordPage }))
+  loadAuthPages().then((m) => ({ default: m.ResetPasswordPage }))
 );
 const SettingsHubPage = lazy(() =>
-  import('./pages/SettingsPages').then((m) => ({ default: m.SettingsHubPage }))
+  loadSettingsPages().then((m) => ({ default: m.SettingsHubPage }))
 );
 const AppearanceSettingsPage = lazy(() =>
-  import('./pages/SettingsPages').then((m) => ({ default: m.AppearanceSettingsPage }))
+  loadSettingsPages().then((m) => ({ default: m.AppearanceSettingsPage }))
 );
 const SecuritySettingsPage = lazy(() =>
-  import('./pages/SettingsPages').then((m) => ({ default: m.SecuritySettingsPage }))
+  loadSettingsPages().then((m) => ({ default: m.SecuritySettingsPage }))
 );
-const AboutPage = lazy(() =>
-  import('./pages/InfoPages').then((m) => ({ default: m.AboutPage }))
-);
-const ContactPage = lazy(() =>
-  import('./pages/InfoPages').then((m) => ({ default: m.ContactPage }))
-);
-const HelpPage = lazy(() =>
-  import('./pages/InfoPages').then((m) => ({ default: m.HelpPage }))
-);
+const AboutPage = lazy(() => loadInfoPages().then((m) => ({ default: m.AboutPage })));
+const ContactPage = lazy(() => loadInfoPages().then((m) => ({ default: m.ContactPage })));
+const HelpPage = lazy(() => loadInfoPages().then((m) => ({ default: m.HelpPage })));
 const PrivacyPolicyPage = lazy(() =>
-  import('./pages/InfoPages').then((m) => ({ default: m.PrivacyPolicyPage }))
+  loadInfoPages().then((m) => ({ default: m.PrivacyPolicyPage }))
 );
-const TermsPage = lazy(() =>
-  import('./pages/InfoPages').then((m) => ({ default: m.TermsPage }))
-);
-const NotFoundPage = lazy(() =>
-  import('./pages/InfoPages').then((m) => ({ default: m.NotFoundPage }))
-);
+const TermsPage = lazy(() => loadInfoPages().then((m) => ({ default: m.TermsPage })));
+const NotFoundPage = lazy(() => loadInfoPages().then((m) => ({ default: m.NotFoundPage })));
 import {
   buildAccountDataExport,
   DEFAULT_PRIVACY_SETTINGS,
@@ -399,9 +449,93 @@ interface RepoBrowseOrigin {
   }>;
 }
 
+const HERO_SPRING = {
+  type: 'spring' as const,
+  stiffness: 360,
+  damping: 28,
+  mass: 0.78,
+};
+
+const SPOTLIGHT_SPRING = {
+  type: 'spring' as const,
+  stiffness: 320,
+  damping: 27,
+  mass: 0.85,
+};
+
+const HERO_BADGE_LIST_VARIANTS: Variants = {
+  hidden: { opacity: 0 },
+  visible: {
+    opacity: 1,
+    transition: {
+      staggerChildren: 0.055,
+      delayChildren: 0.14,
+    },
+  },
+};
+
+const HERO_BADGE_ITEM_VARIANTS: Variants = {
+  hidden: { opacity: 0, y: 10, scale: 0.96 },
+  visible: {
+    opacity: 1,
+    y: 0,
+    scale: 1,
+    transition: HERO_SPRING,
+  },
+};
+
+const HERO_CAPABILITY_LIST_VARIANTS: Variants = {
+  hidden: { opacity: 0 },
+  visible: {
+    opacity: 1,
+    transition: {
+      staggerChildren: 0.08,
+      delayChildren: 0.2,
+    },
+  },
+};
+
+const HERO_CAPABILITY_ITEM_VARIANTS: Variants = {
+  hidden: { opacity: 0, y: 14, scale: 0.98 },
+  visible: {
+    opacity: 1,
+    y: 0,
+    scale: 1,
+    transition: HERO_SPRING,
+  },
+};
+
+const SPOTLIGHT_CONTENT_LIST_VARIANTS: Variants = {
+  hidden: { opacity: 0 },
+  visible: {
+    opacity: 1,
+    transition: {
+      staggerChildren: 0.055,
+      delayChildren: 0.04,
+    },
+  },
+  exit: {
+    opacity: 0,
+    transition: { duration: 0.12 },
+  },
+};
+
+const SPOTLIGHT_CONTENT_ITEM_VARIANTS: Variants = {
+  hidden: { opacity: 0, y: 10 },
+  visible: {
+    opacity: 1,
+    y: 0,
+    transition: SPOTLIGHT_SPRING,
+  },
+  exit: {
+    opacity: 0,
+    y: -6,
+    transition: { duration: 0.12 },
+  },
+};
+
 export default function App() {
   const prefersReducedMotion = useReducedMotion();
-  const heroEase: [number, number, number, number] = [0.16, 1, 0.3, 1];
 
   // Navigation & Selected Repo State (hydrated from /apps/:owner/:repo, /repo/:owner/:repo, or /apps/:slug)
   const [selectedRepo, setSelectedRepo] = useState<{
@@ -526,6 +660,8 @@ export default function App() {
     'local' | 'syncing' | 'synced' | 'unverified' | 'error'
   >('local');
   const [syncError, setRawSyncError] = useState<string | null>(null);
+  const [cloudSyncRetryNonce, setCloudSyncRetryNonce] = useState(0);
+  const cloudAutoRetryCountRef = useRef(0);
   const setSyncError = useCallback((next: string | null) => {
     setRawSyncError(next ? formatUserFacingFirestoreError(next) : null);
   }, []);
@@ -1096,6 +1232,7 @@ export default function App() {
     }
 
     let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let unsubscribeLibrary: (() => void) | null = null;
     let unsubscribeCollections: (() => void) | null = null;
     let unsubscribeOrgs: (() => void) | null = null;
@@ -1249,6 +1386,7 @@ export default function App() {
           user,
           (remoteItems) => {
             if (!cancelled) {
+              cloudAutoRetryCountRef.current = 0;
               setLibrary(remoteItems);
               setSyncStatus('synced');
               setSyncError(null);
@@ -1336,16 +1474,48 @@ export default function App() {
         );
       } catch (err) {
         if (!cancelled) {
+          initFailed = true;
           setSyncStatus('error');
           setSyncError(formatFriendlySyncError(err));
+          const rawMsg = err instanceof Error ? err.message : String(err ?? '');
+          const isTransientNetworkError =
+            /client is offline|unavailable|network|failed to fetch/i.test(rawMsg);
+          if (
+            isTransientNetworkError &&
+            (typeof navigator === 'undefined' || navigator.onLine !== false) &&
+            cloudAutoRetryCountRef.current < 2
+          ) {
+            cloudAutoRetryCountRef.current += 1;
+            retryTimer = setTimeout(() => {
+              if (!cancelled) {
+                setCloudSyncRetryNonce((n) => n + 1);
+              }
+            }, 3500);
+          }
         }
       }
+    }
+
+    let initFailed = false;
+    const handleOnlineReconnect = () => {
+      if (!cancelled && initFailed) {
+        cloudAutoRetryCountRef.current = 0;
+        setCloudSyncRetryNonce((n) => n + 1);
+      }
+    };
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', handleOnlineReconnect);
     }
 
     void initCloudSync();
 
     return () => {
       cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', handleOnlineReconnect);
+      }
       if (unsubscribeLibrary) unsubscribeLibrary();
       if (unsubscribeCollections) unsubscribeCollections();
       if (unsubscribeOrgs) unsubscribeOrgs();
@@ -1356,7 +1526,7 @@ export default function App() {
       if (unsubscribeBlocked) unsubscribeBlocked();
       if (unsubscribeFeedSubs) unsubscribeFeedSubs();
     };
-  }, [authReady, user]);
+  }, [authReady, user, cloudSyncRetryNonce]);
 
   const persistGuestFeedSubscriptions = useCallback((next: CategoryFeedSubscription[]) => {
     try {
@@ -3121,6 +3291,15 @@ export default function App() {
             { label: 'Rankings', path: '/rankings' },
           ],
         });
+      } else if (activeRoute.kind === 'submit') {
+        setRepoBrowseOrigin({
+          backLabel: 'Submit App',
+          backPath: '/submit',
+          crumbs: [
+            { label: 'Home', path: '/' },
+            { label: 'Submit App', path: '/submit' },
+          ],
+        });
       } else if (activeRoute.kind === 'reviews' || activeRoute.kind === 'review-detail') {
         setRepoBrowseOrigin({
           backLabel: 'Reviews',
@@ -3906,11 +4085,36 @@ export default function App() {
   const spotlightApp = spotlightApps[safeSpotlightIndex] ?? CURATED_APPS[0];
 
   const pageLoadingFallback = (
-    <div className="max-w-xl mx-auto px-6 py-20 text-center">
-      <div className="mx-auto w-7 h-7 rounded-full border-2 border-slate-200 dark:border-slate-700 border-t-[#1D4ED8] dark:border-t-[#60A5FA] animate-spin" />
-      <p className="mt-3 text-xs font-medium text-slate-500 dark:text-slate-400">
-        Loading page...
-      </p>
+    <div
+      role="status"
+      aria-label="Loading view"
+      className="min-h-[60vh] bg-[#F8F9FB] dark:bg-[#0B0E14]"
+    >
+      <div className="border-b border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#0E121B]">
+        <div className="max-w-[1280px] 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-3 animate-pulse">
+          <div className="h-3 w-24 rounded bg-slate-200/80 dark:bg-slate-800" />
+          <div className="h-7 w-64 sm:w-80 rounded bg-slate-200/90 dark:bg-slate-800" />
+          <div className="h-4 w-full max-w-lg rounded bg-slate-100 dark:bg-slate-800/70" />
+        </div>
+      </div>
+      <div className="max-w-[1280px] 2xl:max-w-[1440px] mx-auto px-4 sm:px-6 py-8 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 animate-pulse">
+        {[0, 1, 2, 3, 4, 5].map((idx) => (
+          <div
+            key={idx}
+            className="h-44 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-[#121620] p-5 space-y-3"
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-lg bg-slate-100 dark:bg-slate-800" />
+              <div className="flex-1 space-y-2">
+                <div className="h-4 w-32 rounded bg-slate-200/80 dark:bg-slate-800" />
+                <div className="h-3 w-24 rounded bg-slate-100 dark:bg-slate-800/70" />
+              </div>
+            </div>
+            <div className="h-3 w-full rounded bg-slate-100 dark:bg-slate-800/70" />
+            <div className="h-3 w-3/4 rounded bg-slate-100 dark:bg-slate-800/70" />
+          </div>
+        ))}
+      </div>
     </div>
   );
 
@@ -3955,6 +4159,7 @@ export default function App() {
         isInspectingRepo={isInspectingRepo}
         inspectedRepoLabel={selectedRepo ? `${selectedRepo.owner}/${selectedRepo.repo}` : null}
         onNavigate={navigateToPath}
+        onPrefetchRoute={prefetchRouteChunk}
         onOpenQuickSearch={() => setQuickSearchOpen(true)}
         onOpenShortcuts={() => setShortcutsModalOpen(true)}
         onOpenRepoModal={handleOpenRepoModal}
@@ -4012,60 +4217,62 @@ export default function App() {
             }));
 
             return (
-              <RepoDetailView
-                owner={selectedRepo.owner}
-                repo={selectedRepo.repo}
-                initialApp={selectedRepo.initialApp}
-                breadcrumbs={repoBreadcrumbs}
-                backLabel={effectiveOrigin.backLabel}
-                isSaved={savedSet.has(`${selectedRepo.owner}/${selectedRepo.repo}`)}
-                savedItem={
-                  library.find(
-                    (i) => i.fullName === `${selectedRepo.owner}/${selectedRepo.repo}`
-                  ) ?? null
-                }
-                collections={collections}
-                isCompared={comparedSet.has(`${selectedRepo.owner}/${selectedRepo.repo}`)}
-                comparedSet={comparedSet}
-                user={user}
-                githubUsername={githubUsername}
-                currentUsername={userProfile.publicProfileSlug}
-                currentPhotoUrl={userProfile.photoUrl ?? user?.photoURL ?? null}
-                currentMembershipLevel={userReputation.level}
-                blockedUids={blockedUids}
-                sharedFinding={sharedRepoFinding}
-                onDismissSharedFinding={() => {
-                  setSharedRepoFinding(null);
-                  setActiveRepoShareRoute(null);
-                  clearShareUrlParams();
-                }}
-                onOpenAuth={() => (user ? setLibraryOpen(true) : setAuthModalOpen(true))}
-                onOpenMemberProfile={handleOpenPublicProfile}
-                onBlockAuthor={(authorUid, authorName, authorUsername) =>
-                  handleBlockMember({
-                    ownerUid: authorUid,
-                    displayName: authorName,
-                    slug: authorUsername,
-                  })
-                }
-                onReportReview={handleSubmitModerationReport}
-                onBack={() =>
-                  returnToContext(effectiveOrigin.backPath, {
-                    preserveSearchMode: effectiveOrigin.preserveSearchMode,
-                  })
-                }
-                onSelectRepo={(nextOwner, nextRepo, nextInitialApp) => {
-                  setSharedRepoFinding(null);
-                  setActiveRepoShareRoute(null);
-                  clearShareUrlParams();
-                  openRepository(nextOwner, nextRepo, nextInitialApp);
-                }}
-                onToggleSave={handleToggleSave}
-                onUpdateItemCuration={handleUpdateItemCuration}
-                onToggleCompare={handleToggleCompare}
-                onOpenCompare={() => setCompareModalOpen(true)}
-                onReleaseSnapshot={recordRepoVisit}
-              />
+              <Suspense fallback={pageLoadingFallback}>
+                <RepoDetailView
+                  owner={selectedRepo.owner}
+                  repo={selectedRepo.repo}
+                  initialApp={selectedRepo.initialApp}
+                  breadcrumbs={repoBreadcrumbs}
+                  backLabel={effectiveOrigin.backLabel}
+                  isSaved={savedSet.has(`${selectedRepo.owner}/${selectedRepo.repo}`)}
+                  savedItem={
+                    library.find(
+                      (i) => i.fullName === `${selectedRepo.owner}/${selectedRepo.repo}`
+                    ) ?? null
+                  }
+                  collections={collections}
+                  isCompared={comparedSet.has(`${selectedRepo.owner}/${selectedRepo.repo}`)}
+                  comparedSet={comparedSet}
+                  user={user}
+                  githubUsername={githubUsername}
+                  currentUsername={userProfile.publicProfileSlug}
+                  currentPhotoUrl={userProfile.photoUrl ?? user?.photoURL ?? null}
+                  currentMembershipLevel={userReputation.level}
+                  blockedUids={blockedUids}
+                  sharedFinding={sharedRepoFinding}
+                  onDismissSharedFinding={() => {
+                    setSharedRepoFinding(null);
+                    setActiveRepoShareRoute(null);
+                    clearShareUrlParams();
+                  }}
+                  onOpenAuth={() => (user ? setLibraryOpen(true) : setAuthModalOpen(true))}
+                  onOpenMemberProfile={handleOpenPublicProfile}
+                  onBlockAuthor={(authorUid, authorName, authorUsername) =>
+                    handleBlockMember({
+                      ownerUid: authorUid,
+                      displayName: authorName,
+                      slug: authorUsername,
+                    })
+                  }
+                  onReportReview={handleSubmitModerationReport}
+                  onBack={() =>
+                    returnToContext(effectiveOrigin.backPath, {
+                      preserveSearchMode: effectiveOrigin.preserveSearchMode,
+                    })
+                  }
+                  onSelectRepo={(nextOwner, nextRepo, nextInitialApp) => {
+                    setSharedRepoFinding(null);
+                    setActiveRepoShareRoute(null);
+                    clearShareUrlParams();
+                    openRepository(nextOwner, nextRepo, nextInitialApp);
+                  }}
+                  onToggleSave={handleToggleSave}
+                  onUpdateItemCuration={handleUpdateItemCuration}
+                  onToggleCompare={handleToggleCompare}
+                  onOpenCompare={() => setCompareModalOpen(true)}
+                  onReleaseSnapshot={recordRepoVisit}
+                />
+              </Suspense>
             );
           })()
         ) : sharedRepoLoading ? (
@@ -4099,51 +4306,57 @@ export default function App() {
             </div>
           </div>
         ) : activeShareRoute ? (
-          <SharedLibraryView
-            route={activeShareRoute}
-            savedSet={savedSet}
-            onBack={handleCloseSharedRoute}
-            onInspectRepo={(owner, repo, initialApp) => openRepository(owner, repo, initialApp)}
-            onToggleSave={handleToggleSave}
-            onImportCollection={handleImportSharedCollection}
-          />
+          <Suspense fallback={pageLoadingFallback}>
+            <SharedLibraryView
+              route={activeShareRoute}
+              savedSet={savedSet}
+              onBack={handleCloseSharedRoute}
+              onInspectRepo={(owner, repo, initialApp) => openRepository(owner, repo, initialApp)}
+              onToggleSave={handleToggleSave}
+              onImportCollection={handleImportSharedCollection}
+            />
+          </Suspense>
         ) : activeCuratorSlug ? (
-          <PublicCuratorProfileView
-            slug={activeCuratorSlug}
-            currentUser={user}
-            savedFullNames={savedSet}
-            followingUids={followingUids}
-            followerUids={followerUids}
-            outgoingRequestUids={outgoingRequestUids}
-            myFollowingList={followingRecords}
-            myFollowersList={followerRecords}
-            myOutgoingRequests={outgoingFollowRequests}
-            preferredStack={userProfile.preferredStack}
-            blockedUids={blockedUids}
-            onBackToStore={handleCloseSharedRoute}
-            onOpenMembers={handleOpenMemberDirectory}
-            onOpenProfile={handleOpenPublicProfile}
-            onInspectRepo={(owner, repo) => openRepository(owner, repo)}
-            onToggleSave={handleToggleSave}
-            onToggleFollow={handleToggleFollowMember}
-            onCancelFollowRequest={handleCancelFollowRequest}
-            onRemoveFollower={handleRemoveFollower}
-            onBlockMember={(profile) =>
-              handleBlockMember({
-                ownerUid: profile.ownerUid,
-                slug: profile.slug,
-                displayName: profile.displayName,
-              })
-            }
-            onReportMember={handleSubmitModerationReport}
-            onEditOwnProfile={handleOpenProfileEditor}
-          />
+          <Suspense fallback={pageLoadingFallback}>
+            <PublicCuratorProfileView
+              slug={activeCuratorSlug}
+              currentUser={user}
+              savedFullNames={savedSet}
+              followingUids={followingUids}
+              followerUids={followerUids}
+              outgoingRequestUids={outgoingRequestUids}
+              myFollowingList={followingRecords}
+              myFollowersList={followerRecords}
+              myOutgoingRequests={outgoingFollowRequests}
+              preferredStack={userProfile.preferredStack}
+              blockedUids={blockedUids}
+              onBackToStore={handleCloseSharedRoute}
+              onOpenMembers={handleOpenMemberDirectory}
+              onOpenProfile={handleOpenPublicProfile}
+              onInspectRepo={(owner, repo) => openRepository(owner, repo)}
+              onToggleSave={handleToggleSave}
+              onToggleFollow={handleToggleFollowMember}
+              onCancelFollowRequest={handleCancelFollowRequest}
+              onRemoveFollower={handleRemoveFollower}
+              onBlockMember={(profile) =>
+                handleBlockMember({
+                  ownerUid: profile.ownerUid,
+                  slug: profile.slug,
+                  displayName: profile.displayName,
+                })
+              }
+              onReportMember={handleSubmitModerationReport}
+              onEditOwnProfile={handleOpenProfileEditor}
+            />
+          </Suspense>
         ) : activeRoute.kind === 'github-user' ? (
-          <GitHubUserProfileView
-            login={activeRoute.login}
-            onBack={() => navigateToPath('/')}
-            onOpenRepo={(app) => openRepository(app.owner, app.repo, app)}
-          />
+          <Suspense fallback={pageLoadingFallback}>
+            <GitHubUserProfileView
+              login={activeRoute.login}
+              onBack={() => navigateToPath('/')}
+              onOpenRepo={(app) => openRepository(app.owner, app.repo, app)}
+            />
+          </Suspense>
         ) : isProtectedRoute(activeRoute) && (!authReady || !user) ? (
           pageLoadingFallback
         ) : activeRoute.kind === 'categories' || activeRoute.kind === 'category-detail' ? (
@@ -4264,135 +4477,145 @@ export default function App() {
             />
           </Suspense>
         ) : activeRoute.kind === 'my-apps' || activeRoute.kind === 'my-collections' ? (
-          <LibraryWorkspaceView
-            items={library}
-            collections={collections}
-            curatedApps={CURATED_APPS}
-            repoVisits={repoVisits}
-            user={user}
-            githubUsername={githubUsername}
-            onGoStorefront={() => navigateToPath('/')}
-            onOpenProfile={() => handleOpenProfileWorkspace('profile')}
-            onInspect={(owner, repo) => openRepository(owner, repo)}
-            onRemove={handleRemoveLibraryItem}
-            onCreateCollection={handleCreateCollection}
-            onUpdateCollection={handleUpdateCollection}
-            onDeleteCollection={handleDeleteCollection}
-            onUpdateItemCuration={handleUpdateItemCuration}
-            onBulkMoveToCollection={handleBulkMoveToCollection}
-            onBulkAddTag={handleBulkAddTag}
-            onBulkTogglePin={handleBulkTogglePin}
-            onBulkRemove={handleBulkRemove}
-            onPreviewSharedRoute={handlePreviewSharedRoute}
-          />
+          <Suspense fallback={pageLoadingFallback}>
+            <LibraryWorkspaceView
+              items={library}
+              collections={collections}
+              curatedApps={CURATED_APPS}
+              repoVisits={repoVisits}
+              user={user}
+              githubUsername={githubUsername}
+              onGoStorefront={() => navigateToPath('/')}
+              onOpenProfile={() => handleOpenProfileWorkspace('profile')}
+              onInspect={(owner, repo) => openRepository(owner, repo)}
+              onRemove={handleRemoveLibraryItem}
+              onCreateCollection={handleCreateCollection}
+              onUpdateCollection={handleUpdateCollection}
+              onDeleteCollection={handleDeleteCollection}
+              onUpdateItemCuration={handleUpdateItemCuration}
+              onBulkMoveToCollection={handleBulkMoveToCollection}
+              onBulkAddTag={handleBulkAddTag}
+              onBulkTogglePin={handleBulkTogglePin}
+              onBulkRemove={handleBulkRemove}
+              onPreviewSharedRoute={handlePreviewSharedRoute}
+            />
+          </Suspense>
         ) : activeRoute.kind === 'settings-profile' ? (
-          <ProfileEditorView
-            user={user}
-            profile={userProfile}
-            library={library}
-            collections={collections}
-            reputation={userReputation}
-            onSaveProfile={handleSaveFullProfile}
-            onBack={() => navigateToPath('/settings')}
-            onOpenPrivacy={handleOpenPrivacyCentre}
-            onOpenAuth={() => navigateToPath('/login')}
-          />
+          <Suspense fallback={pageLoadingFallback}>
+            <ProfileEditorView
+              user={user}
+              profile={userProfile}
+              library={library}
+              collections={collections}
+              reputation={userReputation}
+              onSaveProfile={handleSaveFullProfile}
+              onBack={() => navigateToPath('/settings')}
+              onOpenPrivacy={handleOpenPrivacyCentre}
+              onOpenAuth={() => navigateToPath('/login')}
+            />
+          </Suspense>
         ) : activeRoute.kind === 'settings-privacy' ? (
-          <PrivacyCentreView
-            user={user}
-            profile={userProfile}
-            collections={collections}
-            blockedUsers={blockedUsers}
-            onSavePrivacy={handleSavePrivacySettings}
-            onExportAccountData={handleExportAccountData}
-            onDeleteAccountData={handleDeleteAccountData}
-            onUnblockUser={handleUnblockMember}
-            onBack={() => navigateToPath('/settings')}
-            onOpenEditor={handleOpenProfileEditor}
-            onOpenAuth={() => navigateToPath('/login')}
-          />
+          <Suspense fallback={pageLoadingFallback}>
+            <PrivacyCentreView
+              user={user}
+              profile={userProfile}
+              collections={collections}
+              blockedUsers={blockedUsers}
+              onSavePrivacy={handleSavePrivacySettings}
+              onExportAccountData={handleExportAccountData}
+              onDeleteAccountData={handleDeleteAccountData}
+              onUnblockUser={handleUnblockMember}
+              onBack={() => navigateToPath('/settings')}
+              onOpenEditor={handleOpenProfileEditor}
+              onOpenAuth={() => navigateToPath('/login')}
+            />
+          </Suspense>
         ) : activeRoute.kind === 'members' ? (
-          <MemberDirectoryView
-            currentUser={user}
-            followingUids={followingUids}
-            followerUids={followerUids}
-            outgoingRequestUids={outgoingRequestUids}
-            myFollowingList={followingRecords}
-            myFollowersList={followerRecords}
-            myOutgoingRequests={outgoingFollowRequests}
-            preferredStack={userProfile.preferredStack}
-            blockedUids={blockedUids}
-            onBackToStore={() => navigateToPath('/')}
-            onOpenProfile={handleOpenPublicProfile}
-            onInspectRepo={(owner, repo) => openRepository(owner, repo)}
-            onToggleFollow={handleToggleFollowMember}
-            onCancelFollowRequest={handleCancelFollowRequest}
-            onOpenPrivacySettings={handleOpenPrivacyCentre}
-          />
+          <Suspense fallback={pageLoadingFallback}>
+            <MemberDirectoryView
+              currentUser={user}
+              followingUids={followingUids}
+              followerUids={followerUids}
+              outgoingRequestUids={outgoingRequestUids}
+              myFollowingList={followingRecords}
+              myFollowersList={followerRecords}
+              myOutgoingRequests={outgoingFollowRequests}
+              preferredStack={userProfile.preferredStack}
+              blockedUids={blockedUids}
+              onBackToStore={() => navigateToPath('/')}
+              onOpenProfile={handleOpenPublicProfile}
+              onInspectRepo={(owner, repo) => openRepository(owner, repo)}
+              onToggleFollow={handleToggleFollowMember}
+              onCancelFollowRequest={handleCancelFollowRequest}
+              onOpenPrivacySettings={handleOpenPrivacyCentre}
+            />
+          </Suspense>
         ) : getDashboardSectionFromRoute(activeRoute) !== null ? (
-          <ProfileView
-            activeSection={getDashboardSectionFromRoute(activeRoute)!}
-            user={user}
-            githubUsername={githubUsername}
-            userProfile={userProfile}
-            syncStatus={syncStatus}
-            syncError={syncError}
-            verificationSent={verificationSent}
-            authLoading={authLoading}
-            items={library}
-            collections={collections}
-            connectedOrganizations={connectedOrgs}
-            starsSyncConfig={starsSyncConfig}
-            starsSyncing={starsSyncing}
-            starsSyncError={starsSyncError}
-            communityActivity={communityActivity}
-            reputation={userReputation}
-            notifications={notifications}
-            followersCount={followersCount}
-            followingCount={followingRecords.length}
-            myFollowingList={followingRecords}
-            myFollowersList={followerRecords}
-            incomingFollowRequests={incomingFollowRequests}
-            outgoingFollowRequests={outgoingFollowRequests}
-            followBusyUid={followBusyUid}
-            onToggleFollowMember={handleToggleFollowMember}
-            onCancelFollowRequest={handleCancelFollowRequest}
-            onApproveFollowRequest={handleApproveFollowRequest}
-            onDeclineFollowRequest={handleDeclineFollowRequest}
-            onRemoveFollower={handleRemoveFollower}
-            onNavigate={navigateToPath}
-            onGoStorefront={() => navigateToPath('/')}
-            onOpenLibraryWorkspace={handleOpenLibraryWorkspace}
-            onOpenProfileEditor={handleOpenProfileEditor}
-            onOpenPrivacyCentre={handleOpenPrivacyCentre}
-            onOpenMemberDirectory={handleOpenMemberDirectory}
-            onMarkNotificationRead={handleMarkNotificationRead}
-            onDeleteNotification={handleDeleteNotification}
-            onOpenAuth={() => navigateToPath('/login')}
-            onSignOut={() => void signOutUser()}
-            onSendVerification={() => void sendVerification()}
-            onRefreshAuth={() => void refreshAuthUser()}
-            onSaveProfile={handleSaveUserProfile}
-            onPublishPublicProfile={handlePublishPublicProfile}
-            onUnpublishPublicProfile={handleUnpublishPublicProfile}
-            onPreviewPublicProfile={handleOpenPublicProfile}
-            onPreviewSharedRoute={handlePreviewSharedRoute}
-            onOpenSharedRepoShareId={handleOpenSharedRepoShareId}
-            onInspectRepo={(owner, repo) => openRepository(owner, repo)}
-            onRemoveLibraryItem={handleRemoveLibraryItem}
-            onUpdateItemCuration={handleUpdateItemCuration}
-            onCreateCollection={handleCreateCollection}
-            onUpdateCollection={handleUpdateCollection}
-            onDeleteCollection={handleDeleteCollection}
-            onRemoveUpvote={handleRemoveCommunityUpvote}
-            onDeleteReview={handleDeleteCommunityReview}
-            onConnectOrganization={handleConnectOrganization}
-            onSyncOrganization={handleSyncOrganization}
-            onDisconnectOrganization={handleDisconnectOrganization}
-            onEnableAutoImportStars={handleEnableAutoImportStars}
-            onDisableAutoImportStars={handleDisableAutoImportStars}
-            onSyncGitHubStars={handleSyncGitHubStars}
-          />
+          <Suspense fallback={pageLoadingFallback}>
+            <ProfileView
+              activeSection={getDashboardSectionFromRoute(activeRoute)!}
+              user={user}
+              githubUsername={githubUsername}
+              userProfile={userProfile}
+              syncStatus={syncStatus}
+              syncError={syncError}
+              verificationSent={verificationSent}
+              authLoading={authLoading}
+              items={library}
+              collections={collections}
+              connectedOrganizations={connectedOrgs}
+              starsSyncConfig={starsSyncConfig}
+              starsSyncing={starsSyncing}
+              starsSyncError={starsSyncError}
+              communityActivity={communityActivity}
+              reputation={userReputation}
+              notifications={notifications}
+              followersCount={followersCount}
+              followingCount={followingRecords.length}
+              myFollowingList={followingRecords}
+              myFollowersList={followerRecords}
+              incomingFollowRequests={incomingFollowRequests}
+              outgoingFollowRequests={outgoingFollowRequests}
+              followBusyUid={followBusyUid}
+              onToggleFollowMember={handleToggleFollowMember}
+              onCancelFollowRequest={handleCancelFollowRequest}
+              onApproveFollowRequest={handleApproveFollowRequest}
+              onDeclineFollowRequest={handleDeclineFollowRequest}
+              onRemoveFollower={handleRemoveFollower}
+              onNavigate={navigateToPath}
+              onGoStorefront={() => navigateToPath('/')}
+              onOpenLibraryWorkspace={handleOpenLibraryWorkspace}
+              onOpenProfileEditor={handleOpenProfileEditor}
+              onOpenPrivacyCentre={handleOpenPrivacyCentre}
+              onOpenMemberDirectory={handleOpenMemberDirectory}
+              onMarkNotificationRead={handleMarkNotificationRead}
+              onDeleteNotification={handleDeleteNotification}
+              onOpenAuth={() => navigateToPath('/login')}
+              onSignOut={() => void signOutUser()}
+              onSendVerification={() => void sendVerification()}
+              onRefreshAuth={() => void refreshAuthUser()}
+              onSaveProfile={handleSaveUserProfile}
+              onPublishPublicProfile={handlePublishPublicProfile}
+              onUnpublishPublicProfile={handleUnpublishPublicProfile}
+              onPreviewPublicProfile={handleOpenPublicProfile}
+              onPreviewSharedRoute={handlePreviewSharedRoute}
+              onOpenSharedRepoShareId={handleOpenSharedRepoShareId}
+              onInspectRepo={(owner, repo) => openRepository(owner, repo)}
+              onRemoveLibraryItem={handleRemoveLibraryItem}
+              onUpdateItemCuration={handleUpdateItemCuration}
+              onCreateCollection={handleCreateCollection}
+              onUpdateCollection={handleUpdateCollection}
+              onDeleteCollection={handleDeleteCollection}
+              onRemoveUpvote={handleRemoveCommunityUpvote}
+              onDeleteReview={handleDeleteCommunityReview}
+              onConnectOrganization={handleConnectOrganization}
+              onSyncOrganization={handleSyncOrganization}
+              onDisconnectOrganization={handleDisconnectOrganization}
+              onEnableAutoImportStars={handleEnableAutoImportStars}
+              onDisableAutoImportStars={handleDisableAutoImportStars}
+              onSyncGitHubStars={handleSyncGitHubStars}
+            />
+          </Suspense>
         ) : activeRoute.kind === 'trending' ? (
           <>
             <PageHeader
@@ -4440,36 +4663,40 @@ export default function App() {
                 </>
               }
             />
-            <TrendingReposSection
+            <Suspense fallback={pageLoadingFallback}>
+              <TrendingReposSection
+                savedSet={savedSet}
+                comparedSet={comparedSet}
+                viewMode={repoViewMode}
+                onChangeViewMode={handleChangeRepoViewMode}
+                onSelectRepo={(selected) =>
+                  openRepository(selected.owner, selected.repo, selected)
+                }
+                onToggleSave={handleToggleSave}
+                onToggleCompare={handleToggleCompare}
+              />
+            </Suspense>
+          </>
+        ) : activeRoute.kind === 'feed' ? (
+          <Suspense fallback={pageLoadingFallback}>
+            <TrendingFeedReader
+              subscriptions={feedSubscriptions}
+              readRepoKeys={feedReadRepoKeySet}
+              isSignedIn={Boolean(user)}
               savedSet={savedSet}
               comparedSet={comparedSet}
-              viewMode={repoViewMode}
-              onChangeViewMode={handleChangeRepoViewMode}
+              onNavigate={navigateToPath}
               onSelectRepo={(selected) =>
                 openRepository(selected.owner, selected.repo, selected)
               }
               onToggleSave={handleToggleSave}
               onToggleCompare={handleToggleCompare}
+              onToggleSubscribe={handleToggleFeedSubscription}
+              onSubscribeMany={handleSubscribeManyFeedCategories}
+              onMarkItemRead={handleMarkFeedItemRead}
+              onMarkManyRead={handleMarkManyFeedItemsRead}
             />
-          </>
-        ) : activeRoute.kind === 'feed' ? (
-          <TrendingFeedReader
-            subscriptions={feedSubscriptions}
-            readRepoKeys={feedReadRepoKeySet}
-            isSignedIn={Boolean(user)}
-            savedSet={savedSet}
-            comparedSet={comparedSet}
-            onNavigate={navigateToPath}
-            onSelectRepo={(selected) =>
-              openRepository(selected.owner, selected.repo, selected)
-            }
-            onToggleSave={handleToggleSave}
-            onToggleCompare={handleToggleCompare}
-            onToggleSubscribe={handleToggleFeedSubscription}
-            onSubscribeMany={handleSubscribeManyFeedCategories}
-            onMarkItemRead={handleMarkFeedItemRead}
-            onMarkManyRead={handleMarkManyFeedItemsRead}
-          />
+          </Suspense>
         ) : activeRoute.kind === 'alternatives' ? (
           <>
             <PageHeader
@@ -4491,19 +4718,21 @@ export default function App() {
                 </a>
               }
             />
-            <OpenSourceAlternativesSection
-              apps={CURATED_APPS}
-              savedSet={savedSet}
-              savedCollectionByRepo={savedCollectionByRepo}
-              collections={collections}
-              comparedSet={comparedSet}
-              onSelectApp={(selected) =>
-                openRepository(selected.owner, selected.repo, selected)
-              }
-              onToggleSave={handleToggleSave}
-              onToggleCompare={handleToggleCompare}
-              onSaveBundleToCollection={handleSaveBundleToCollection}
-            />
+            <Suspense fallback={pageLoadingFallback}>
+              <OpenSourceAlternativesSection
+                apps={CURATED_APPS}
+                savedSet={savedSet}
+                savedCollectionByRepo={savedCollectionByRepo}
+                collections={collections}
+                comparedSet={comparedSet}
+                onSelectApp={(selected) =>
+                  openRepository(selected.owner, selected.repo, selected)
+                }
+                onToggleSave={handleToggleSave}
+                onToggleCompare={handleToggleCompare}
+                onSaveBundleToCollection={handleSaveBundleToCollection}
+              />
+            </Suspense>
           </>
         ) : activeRoute.kind === 'rankings' ? (
           <>
@@ -4522,17 +4751,35 @@ export default function App() {
                 </button>
               }
             />
-            <TopRankingsSection
-              savedSet={savedSet}
-              comparedSet={comparedSet}
-              onSelectApp={(selected) =>
-                openRepository(selected.owner, selected.repo, selected)
-              }
-              onToggleSave={handleToggleSave}
-              onToggleCompare={handleToggleCompare}
-              onOpenRepoModal={handleOpenRepoModal}
-            />
+            <Suspense fallback={pageLoadingFallback}>
+              <TopRankingsSection
+                savedSet={savedSet}
+                comparedSet={comparedSet}
+                onSelectApp={(selected) =>
+                  openRepository(selected.owner, selected.repo, selected)
+                }
+                onToggleSave={handleToggleSave}
+                onToggleCompare={handleToggleCompare}
+                onOpenRepoModal={handleOpenRepoModal}
+              />
+            </Suspense>
           </>
+        ) : activeRoute.kind === 'submit' ? (
+          <Suspense fallback={pageLoadingFallback}>
+            <SubmitAppPage
+              user={user}
+              submitterDisplayName={
+                userProfile.displayName || user?.displayName || githubUsername || 'Community Curator'
+              }
+              submitterUsername={userProfile.publicProfileSlug || githubUsername || null}
+              savedSet={savedSet}
+              isOffline={isOffline}
+              onNavigate={navigateToPath}
+              onOpenAuth={() => setAuthModalOpen(true)}
+              onSelectRepo={(owner, repo, initialApp) => openRepository(owner, repo, initialApp)}
+              onToggleSave={handleToggleSave}
+            />
+          </Suspense>
         ) : activeRoute.kind === 'apps' ? (
           <>
             <PageHeader
@@ -4904,6 +5151,7 @@ export default function App() {
                     onToggleSave={handleToggleSave}
                     onToggleCompare={handleToggleCompare}
                     onOpenCompare={() => setCompareModalOpen(true)}
+                    onOpenSubmit={() => navigateToPath('/submit')}
                     onSearchLiveGitHub={handleExecuteSearch}
                   />
                 )}
@@ -4920,25 +5168,49 @@ export default function App() {
                   <div className="relative z-10 lg:col-span-7 flex flex-col justify-center py-1">
                     <div>
                       <motion.div
-                        initial={prefersReducedMotion ? false : { opacity: 0, y: 12 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        transition={{ duration: 0.4, ease: heroEase }}
+                        initial={prefersReducedMotion ? false : 'hidden'}
+                        animate="visible"
+                        variants={{
+                          hidden: { opacity: 0 },
+                          visible: {
+                            opacity: 1,
+                            transition: { staggerChildren: 0.06 },
+                          },
+                        }}
                       >
-                        <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-[#1D4ED8] dark:text-[#60A5FA]">
+                        <motion.p
+                          variants={{
+                            hidden: { opacity: 0, y: 8, scale: 0.97 },
+                            visible: { opacity: 1, y: 0, scale: 1, transition: HERO_SPRING },
+                          }}
+                          className="font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-[#1D4ED8] dark:text-[#60A5FA]"
+                        >
                           Open-Source Software Directory
-                        </p>
-                        <h1 className="mt-3 font-display text-[clamp(2.25rem,4vw,3.5rem)] font-bold leading-[1.06] tracking-tight text-[#111318] dark:text-slate-100 text-balance max-w-2xl">
+                        </motion.p>
+                        <motion.h1
+                          variants={{
+                            hidden: { opacity: 0, y: 12 },
+                            visible: { opacity: 1, y: 0, transition: HERO_SPRING },
+                          }}
+                          className="mt-3 font-display text-[clamp(2.25rem,4vw,3.5rem)] font-bold leading-[1.06] tracking-tight text-[#111318] dark:text-slate-100 text-balance max-w-2xl"
+                        >
                           Open-source software, ready to install.
-                        </h1>
-                        <p className="mt-4 text-sm sm:text-base text-slate-600 dark:text-slate-400 leading-relaxed max-w-xl">
+                        </motion.h1>
+                        <motion.p
+                          variants={{
+                            hidden: { opacity: 0, y: 10 },
+                            visible: { opacity: 1, y: 0, transition: HERO_SPRING },
+                          }}
+                          className="mt-4 text-sm sm:text-base text-slate-600 dark:text-slate-400 leading-relaxed max-w-xl"
+                        >
                           Search every public repository on GitHub, inspect documentation, source trees, and release builds, and organize installs across custom collections.
-                        </p>
+                        </motion.p>
                       </motion.div>
 
                       <motion.div
-                        initial={prefersReducedMotion ? false : { opacity: 0, y: 10 }}
+                        initial={prefersReducedMotion ? false : { opacity: 0, y: 12 }}
                         animate={{ opacity: 1, y: 0 }}
-                        transition={{ duration: 0.4, delay: 0.08, ease: heroEase }}
+                        transition={{ ...HERO_SPRING, delay: 0.1 }}
                       >
                         {/* Unified Live Search with History & Word Suggestions */}
                         <SearchAutocomplete
@@ -4966,13 +5238,22 @@ export default function App() {
                           isOffline={isOffline}
                         />
 
-                        {/* Quick-search links + Advanced Filters drawer toggle */}
-                        <div className="mt-3.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-xs text-slate-500 dark:text-slate-400">
+                        {/* Quick-search links + Advanced Filters drawer toggle (staggered spring badges) */}
+                        <motion.div
+                          initial={prefersReducedMotion ? false : 'hidden'}
+                          animate="visible"
+                          variants={HERO_BADGE_LIST_VARIANTS}
+                          className="mt-3.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-xs text-slate-500 dark:text-slate-400"
+                        >
                           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
-                            <span>Popular:</span>
+                            <motion.span variants={HERO_BADGE_ITEM_VARIANTS}>Popular:</motion.span>
                             {['markdown editor', 'local llm', 'terminal emulator', 'video editor'].map(
                               (term, idx) => (
-                                <span key={term} className="inline-flex items-center gap-2.5">
+                                <motion.span
+                                  key={term}
+                                  variants={HERO_BADGE_ITEM_VARIANTS}
+                                  className="inline-flex items-center gap-2.5"
+                                >
                                   {idx > 0 && <span aria-hidden="true">·</span>}
                                   <button
                                     type="button"
@@ -4981,13 +5262,17 @@ export default function App() {
                                   >
                                     {term}
                                   </button>
-                                </span>
+                                </motion.span>
                               )
                             )}
                           </div>
 
                           <div className="flex flex-wrap items-center gap-4">
-                            <a
+                            <motion.a
+                              variants={HERO_BADGE_ITEM_VARIANTS}
+                              whileHover={prefersReducedMotion ? undefined : { y: -1 }}
+                              whileTap={prefersReducedMotion ? undefined : { scale: 0.98 }}
+                              transition={HERO_SPRING}
                               href="/alternatives"
                               onClick={(e) => {
                                 if (!isPlainLeftClick(e)) return;
@@ -4998,18 +5283,26 @@ export default function App() {
                             >
                               <Replace className="w-3.5 h-3.5" />
                               <span>OSS Alternatives</span>
-                            </a>
+                            </motion.a>
 
-                            <button
+                            <motion.button
+                              variants={HERO_BADGE_ITEM_VARIANTS}
+                              whileHover={prefersReducedMotion ? undefined : { y: -1 }}
+                              whileTap={prefersReducedMotion ? undefined : { scale: 0.98 }}
+                              transition={HERO_SPRING}
                               type="button"
                               onClick={() => setStackFinderOpen(true)}
                               className="inline-flex items-center gap-1.5 font-medium text-[#1D4ED8] dark:text-[#60A5FA] hover:underline underline-offset-2 transition-colors cursor-pointer whitespace-nowrap"
                             >
                               <Compass className="w-3.5 h-3.5" />
                               <span>Stack Finder</span>
-                            </button>
+                            </motion.button>
 
-                            <button
+                            <motion.button
+                              variants={HERO_BADGE_ITEM_VARIANTS}
+                              whileHover={prefersReducedMotion ? undefined : { y: -1 }}
+                              whileTap={prefersReducedMotion ? undefined : { scale: 0.98 }}
+                              transition={HERO_SPRING}
                               type="button"
                               aria-expanded={heroFiltersOpen}
                               onClick={() => setHeroFiltersOpen((prev) => !prev)}
@@ -5026,9 +5319,9 @@ export default function App() {
                                   ? ` (${countActiveSearchFilters(searchFilters)})`
                                   : ''}
                               </span>
-                            </button>
+                            </motion.button>
                           </div>
-                        </div>
+                        </motion.div>
 
                         {heroFiltersOpen && (
                           <AdvancedSearchFilters
@@ -5046,34 +5339,50 @@ export default function App() {
                   {/* Right: Featured Release Spotlight Showcase with Multi-Pick Switcher */}
                   <div className="lg:col-span-5 flex">
                     <motion.div
-                      initial={prefersReducedMotion ? false : { opacity: 0, y: 12 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      transition={{ duration: 0.42, delay: 0.08, ease: heroEase }}
+                      initial={prefersReducedMotion ? false : { opacity: 0, y: 16, scale: 0.975 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      transition={{ ...SPOTLIGHT_SPRING, delay: 0.1 }}
                       className="relative w-full min-h-[290px] sm:min-h-[330px] lg:min-h-[360px] lg:h-full rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-[#ECEFF4] dark:bg-[#191F2C] group"
                     >
-                      <img
-                        key={spotlightApp.id}
-                        src={
-                          safeSpotlightIndex === 0
-                            ? HERO_SHOWCASE_IMAGE
-                            : spotlightApp.coverImage || HERO_SHOWCASE_IMAGE
-                        }
-                        alt={`${spotlightApp.name} featured open-source showcase`}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.02]"
-                      />
+                      <AnimatePresence mode="wait" initial={false}>
+                        <motion.img
+                          key={spotlightApp.id}
+                          src={
+                            safeSpotlightIndex === 0
+                              ? HERO_SHOWCASE_IMAGE
+                              : spotlightApp.coverImage || HERO_SHOWCASE_IMAGE
+                          }
+                          alt={`${spotlightApp.name} featured open-source showcase`}
+                          referrerPolicy="no-referrer"
+                          initial={prefersReducedMotion ? false : { opacity: 0, scale: 1.03 }}
+                          animate={{ opacity: 1, scale: 1 }}
+                          exit={prefersReducedMotion ? undefined : { opacity: 0, scale: 0.99 }}
+                          transition={
+                            prefersReducedMotion ? { duration: 0 } : SPOTLIGHT_SPRING
+                          }
+                          className="w-full h-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.02]"
+                        />
+                      </AnimatePresence>
                       <div
                         className="absolute inset-0 bg-gradient-to-t from-[#0D1017]/95 via-[#0D1017]/40 to-[#0D1017]/20"
                         aria-hidden="true"
                       />
 
                       {spotlightApps.length > 1 && (
-                        <div className="absolute top-3.5 right-3.5 z-10 flex items-center gap-1.5">
+                        <motion.div
+                          initial={prefersReducedMotion ? false : { opacity: 0, y: -8 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          transition={{ ...HERO_SPRING, delay: 0.18 }}
+                          className="absolute top-3.5 right-3.5 z-10 flex items-center gap-1.5"
+                        >
                           <span className="font-mono text-[11px] text-white/85 tabular-nums px-2 py-1 rounded-md bg-black/45 backdrop-blur-xs">
                             0{safeSpotlightIndex + 1} / 0{spotlightApps.length}
                           </span>
-                          <button
+                          <motion.button
                             type="button"
+                            whileHover={prefersReducedMotion ? undefined : { scale: 1.06 }}
+                            whileTap={prefersReducedMotion ? undefined : { scale: 0.92 }}
+                            transition={HERO_SPRING}
                             onClick={() =>
                               setSpotlightIndex(
                                 (prev) =>
@@ -5084,9 +5393,12 @@ export default function App() {
                             className="w-7 h-7 rounded-md bg-black/45 hover:bg-black/65 text-white flex items-center justify-center transition-colors cursor-pointer"
                           >
                             <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
-                          </button>
-                          <button
+                          </motion.button>
+                          <motion.button
                             type="button"
+                            whileHover={prefersReducedMotion ? undefined : { scale: 1.06 }}
+                            whileTap={prefersReducedMotion ? undefined : { scale: 0.92 }}
+                            transition={HERO_SPRING}
                             onClick={() =>
                               setSpotlightIndex((prev) => (prev + 1) % spotlightApps.length)
                             }
@@ -5094,88 +5406,163 @@ export default function App() {
                             className="w-7 h-7 rounded-md bg-black/45 hover:bg-black/65 text-white flex items-center justify-center transition-colors cursor-pointer"
                           >
                             <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
-                          </button>
-                        </div>
+                          </motion.button>
+                        </motion.div>
                       )}
 
                       <div className="absolute inset-x-0 bottom-0 p-5 sm:p-6 text-white">
-                        <div className="flex flex-wrap items-center gap-2 text-xs text-white/80 font-mono tabular-nums">
-                          <span>Editor’s Spotlight</span>
-                          <span aria-hidden="true">·</span>
-                          <span>{spotlightApp.language}</span>
-                          <span aria-hidden="true">·</span>
-                          <span>{formatCompactNumber(spotlightApp.stars)} stars</span>
-                        </div>
-                        <h2 className="mt-1.5 font-display text-xl sm:text-2xl font-bold tracking-tight">
-                          {spotlightApp.name}
-                        </h2>
-                        <p className="mt-1 text-xs sm:text-sm text-white/85 leading-relaxed line-clamp-2">
-                          {spotlightApp.tagline}
-                        </p>
-                        <div className="mt-4 flex flex-wrap items-center gap-2.5 sm:gap-3">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              openRepository(spotlightApp.owner, spotlightApp.repo, spotlightApp)
-                            }
-                            className="px-4 py-2 rounded-lg bg-white text-[#111318] hover:bg-slate-100 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+                        <AnimatePresence mode="wait">
+                          <motion.div
+                            key={spotlightApp.id}
+                            initial={prefersReducedMotion ? false : 'hidden'}
+                            animate="visible"
+                            exit={prefersReducedMotion ? undefined : 'exit'}
+                            variants={SPOTLIGHT_CONTENT_LIST_VARIANTS}
                           >
-                            <span>Inspect Release</span>
-                            <ArrowUpRight className="w-3.5 h-3.5" />
-                          </button>
-                          <a
-                            href={getSourceZipUrl(
-                              spotlightApp.owner,
-                              spotlightApp.repo,
-                              spotlightApp.defaultBranch
-                            )}
-                            rel="noopener noreferrer"
-                            onClick={(e) => {
-                              if (checkIsOffline()) {
-                                e.preventDefault();
-                                notifyOfflineBlocked(
-                                  'Downloading source archives requires an internet connection.'
-                                );
-                              }
-                            }}
-                            className="px-3.5 py-2 rounded-lg border border-white/30 bg-white/10 hover:bg-white/20 text-white text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
-                          >
-                            <Download className="w-3.5 h-3.5" />
-                            <span>Source ZIP</span>
-                          </a>
-                        </div>
+                            <motion.div
+                              variants={SPOTLIGHT_CONTENT_ITEM_VARIANTS}
+                              className="flex flex-wrap items-center gap-2 text-xs text-white/80 font-mono tabular-nums"
+                            >
+                              <span>Editor’s Spotlight</span>
+                              <span aria-hidden="true">·</span>
+                              <span>{spotlightApp.language}</span>
+                              <span aria-hidden="true">·</span>
+                              <span>{formatCompactNumber(spotlightApp.stars)} stars</span>
+                            </motion.div>
+                            <motion.h2
+                              variants={SPOTLIGHT_CONTENT_ITEM_VARIANTS}
+                              className="mt-1.5 font-display text-xl sm:text-2xl font-bold tracking-tight"
+                            >
+                              {spotlightApp.name}
+                            </motion.h2>
+                            <motion.p
+                              variants={SPOTLIGHT_CONTENT_ITEM_VARIANTS}
+                              className="mt-1 text-xs sm:text-sm text-white/85 leading-relaxed line-clamp-2"
+                            >
+                              {spotlightApp.tagline}
+                            </motion.p>
+                            <motion.div
+                              variants={SPOTLIGHT_CONTENT_ITEM_VARIANTS}
+                              className="mt-4 flex flex-wrap items-center gap-2.5 sm:gap-3"
+                            >
+                              <motion.button
+                                type="button"
+                                whileHover={prefersReducedMotion ? undefined : { y: -1 }}
+                                whileTap={prefersReducedMotion ? undefined : { scale: 0.97 }}
+                                transition={HERO_SPRING}
+                                onClick={() =>
+                                  openRepository(spotlightApp.owner, spotlightApp.repo, spotlightApp)
+                                }
+                                className="px-4 py-2 rounded-lg bg-white text-[#111318] hover:bg-slate-100 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+                              >
+                                <span>Inspect Release</span>
+                                <ArrowUpRight className="w-3.5 h-3.5" />
+                              </motion.button>
+                              <motion.a
+                                whileHover={prefersReducedMotion ? undefined : { y: -1 }}
+                                whileTap={prefersReducedMotion ? undefined : { scale: 0.97 }}
+                                transition={HERO_SPRING}
+                                href={getSourceZipUrl(
+                                  spotlightApp.owner,
+                                  spotlightApp.repo,
+                                  spotlightApp.defaultBranch
+                                )}
+                                rel="noopener noreferrer"
+                                onClick={(e) => {
+                                  if (checkIsOffline()) {
+                                    e.preventDefault();
+                                    notifyOfflineBlocked(
+                                      'Downloading source archives requires an internet connection.'
+                                    );
+                                  }
+                                }}
+                                className="px-3.5 py-2 rounded-lg border border-white/30 bg-white/10 hover:bg-white/20 text-white text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                                <span>Source ZIP</span>
+                              </motion.a>
+                            </motion.div>
+                          </motion.div>
+                        </AnimatePresence>
                       </div>
                     </motion.div>
                   </div>
                 </div>
 
-                {/* Full-width quantitative proof strip anchored cleanly beneath the hero */}
-                <div className="mt-8 sm:mt-10 pt-6 border-t border-slate-200/80 dark:border-slate-800/80 grid grid-cols-1 sm:grid-cols-3 gap-5 sm:gap-8">
-                  <div className="flex items-baseline sm:block justify-between gap-3">
-                    <div className="font-mono text-lg sm:text-xl font-semibold text-[#111318] dark:text-slate-100 tabular-nums">
-                      {CURATED_APPS.length.toLocaleString('en-US')}+
-                    </div>
-                    <div className="text-xs text-slate-600 dark:text-slate-400 sm:mt-0.5">
-                      Curated apps across {STORE_CATEGORIES.length - 1} domains
-                    </div>
-                  </div>
-                  <div className="flex items-baseline sm:block justify-between gap-3 sm:border-l sm:border-slate-200/80 sm:dark:border-slate-800/80 sm:pl-8">
-                    <div className="font-mono text-lg sm:text-xl font-semibold text-[#111318] dark:text-slate-100 tabular-nums">
-                      Direct
-                    </div>
-                    <div className="text-xs text-slate-600 dark:text-slate-400 sm:mt-0.5">
-                      ZIP, TAR &amp; OS installers with live checksums
-                    </div>
-                  </div>
-                  <div className="flex items-baseline sm:block justify-between gap-3 sm:border-l sm:border-slate-200/80 sm:dark:border-slate-800/80 sm:pl-8">
-                    <div className="font-mono text-lg sm:text-xl font-semibold text-[#111318] dark:text-slate-100 tabular-nums">
-                      Live API
-                    </div>
-                    <div className="text-xs text-slate-600 dark:text-slate-400 sm:mt-0.5">
-                      Health grades, release radar &amp; full changelogs
-                    </div>
-                  </div>
-                </div>
+                {/* Compact developer capability strip: flush surface, straight hairline dividers, staggered spring badges */}
+                <motion.div
+                  initial={prefersReducedMotion ? false : 'hidden'}
+                  animate="visible"
+                  variants={HERO_CAPABILITY_LIST_VARIANTS}
+                  className="mt-6 sm:mt-8 border-t border-slate-200/80 dark:border-slate-800/80 grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-slate-200/80 dark:divide-slate-800/80"
+                >
+                  {[
+                    {
+                      href: '/apps',
+                      title: `${CURATED_APPS.length.toLocaleString('en-US')}+ Curated`,
+                      spec: `${STORE_CATEGORIES.length - 1} domains`,
+                      description: 'Verified repos & one-click CLI installs',
+                      icon: Layers,
+                    },
+                    {
+                      href: '/categories',
+                      title: 'Direct Builds',
+                      spec: 'ZIP · TAR · gh',
+                      description: 'Official release binaries & source archives',
+                      icon: Download,
+                    },
+                    {
+                      href: '/trending',
+                      title: 'Live GitHub API',
+                      spec: 'Grades · Radar',
+                      description: 'Real-time health, velocity & changelogs',
+                      icon: Activity,
+                    },
+                  ].map((item) => {
+                    const Icon = item.icon;
+                    return (
+                      <motion.a
+                        key={item.title}
+                        variants={HERO_CAPABILITY_ITEM_VARIANTS}
+                        whileHover={prefersReducedMotion ? undefined : { y: -1 }}
+                        whileTap={prefersReducedMotion ? undefined : { scale: 0.99 }}
+                        href={item.href}
+                        onClick={(e) => {
+                          if (!isPlainLeftClick(e)) return;
+                          e.preventDefault();
+                          navigateToPath(item.href);
+                        }}
+                        className="group py-3 md:py-3.5 md:px-5 first:pt-3.5 last:pb-0 md:first:pl-0 md:last:pr-0 md:first:pt-3.5 md:last:pb-3.5 flex items-center gap-3.5 transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#1D4ED8] dark:focus-visible:ring-[#60A5FA]"
+                      >
+                        <div className="w-8 h-8 rounded-lg border border-slate-200/90 dark:border-slate-800 bg-[#F8F9FB] dark:bg-[#141925] group-hover:border-[#1D4ED8]/40 dark:group-hover:border-[#60A5FA]/40 group-hover:scale-105 flex items-center justify-center shrink-0 transition-[border-color,transform] duration-200">
+                          <Icon
+                            className="w-4 h-4 text-[#1D4ED8] dark:text-[#60A5FA]"
+                            aria-hidden="true"
+                          />
+                        </div>
+
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-baseline gap-2 flex-wrap">
+                            <span className="font-display text-sm sm:text-[15px] font-bold tracking-tight text-[#111318] dark:text-slate-100 group-hover:text-[#1D4ED8] dark:group-hover:text-[#60A5FA] tabular-nums transition-colors duration-200">
+                              {item.title}
+                            </span>
+                            <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500 whitespace-nowrap">
+                              {item.spec}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400 truncate">
+                            {item.description}
+                          </p>
+                        </div>
+
+                        <ArrowUpRight
+                          className="w-4 h-4 text-slate-400 dark:text-slate-600 group-hover:text-[#1D4ED8] dark:group-hover:text-[#60A5FA] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-[color,transform] duration-200 shrink-0"
+                          aria-hidden="true"
+                        />
+                      </motion.a>
+                    );
+                  })}
+                </motion.div>
               </div>
             </section>
 
@@ -5461,94 +5848,114 @@ export default function App() {
         }}
       />
 
-      {/* Slide-over Quick Library Drawer */}
-      <LibraryDrawer
-        open={libraryOpen}
-        items={library}
-        collections={collections}
-        connectedOrganizations={connectedOrgs}
-        starsSyncConfig={starsSyncConfig}
-        starsSyncing={starsSyncing}
-        starsSyncError={starsSyncError}
-        user={user}
-        githubUsername={githubUsername}
-        syncStatus={syncStatus}
-        syncError={syncError}
-        verificationSent={verificationSent}
-        authLoading={authLoading}
-        onClose={() => setLibraryOpen(false)}
-        onOpenFullLibrary={handleOpenLibraryWorkspace}
-        onOpenProfile={handleOpenProfileWorkspace}
-        onOpenAuth={() => {
-          setLibraryOpen(false);
-          setAuthModalOpen(true);
-        }}
-        onSignOut={() => void signOutUser()}
-        onSendVerification={() => void sendVerification()}
-        onRefreshAuth={() => void refreshAuthUser()}
-        onRemove={handleRemoveLibraryItem}
-        onClearAll={handleClearLibrary}
-        onInspect={(owner, repo) => openRepository(owner, repo)}
-        onCreateCollection={handleCreateCollection}
-        onUpdateCollection={handleUpdateCollection}
-        onDeleteCollection={handleDeleteCollection}
-        onUpdateItemCuration={handleUpdateItemCuration}
-        onSyncGitHubStars={handleSyncGitHubStars}
-        onPreviewSharedRoute={handlePreviewSharedRoute}
-      />
+      {/* Slide-over Quick Library Drawer (lazy-loaded on first open) */}
+      {libraryOpen && (
+        <Suspense fallback={null}>
+          <LibraryDrawer
+            open={libraryOpen}
+            items={library}
+            collections={collections}
+            connectedOrganizations={connectedOrgs}
+            starsSyncConfig={starsSyncConfig}
+            starsSyncing={starsSyncing}
+            starsSyncError={starsSyncError}
+            user={user}
+            githubUsername={githubUsername}
+            syncStatus={syncStatus}
+            syncError={syncError}
+            verificationSent={verificationSent}
+            authLoading={authLoading}
+            onClose={() => setLibraryOpen(false)}
+            onOpenFullLibrary={handleOpenLibraryWorkspace}
+            onOpenProfile={handleOpenProfileWorkspace}
+            onOpenAuth={() => {
+              setLibraryOpen(false);
+              setAuthModalOpen(true);
+            }}
+            onSignOut={() => void signOutUser()}
+            onSendVerification={() => void sendVerification()}
+            onRefreshAuth={() => void refreshAuthUser()}
+            onRemove={handleRemoveLibraryItem}
+            onClearAll={handleClearLibrary}
+            onInspect={(owner, repo) => openRepository(owner, repo)}
+            onCreateCollection={handleCreateCollection}
+            onUpdateCollection={handleUpdateCollection}
+            onDeleteCollection={handleDeleteCollection}
+            onUpdateItemCuration={handleUpdateItemCuration}
+            onSyncGitHubStars={handleSyncGitHubStars}
+            onPreviewSharedRoute={handlePreviewSharedRoute}
+          />
+        </Suspense>
+      )}
 
       {/* Global Quick Search Modal (Command+K / Control+K) */}
-      <QuickSearchModal
-        open={quickSearchOpen}
-        onClose={() => setQuickSearchOpen(false)}
-        value={searchInput}
-        onChange={setSearchInput}
-        onSubmitSearch={handleExecuteSearch}
-        onSelectRepo={handleSelectSuggestedRepo}
-        onSelectGitiHubUser={handleOpenPublicProfile}
-        onSelectGitHubUser={handleOpenGitHubUser}
-        onNavigate={navigateToPath}
-        onOpenCompare={() => setCompareModalOpen(true)}
-        onOpenShortcuts={() => setShortcutsModalOpen(true)}
-        onClear={clearSearch}
-        history={searchHistory}
-        onRemoveHistoryItem={handleRemoveSearchHistoryItem}
-        onClearHistory={handleClearSearchHistory}
-        curatedApps={CURATED_APPS}
-        repoVisits={repoVisits}
-        latestReleases={latestReleases}
-        onCheckRepoReleases={checkRepoReleases}
-        currentUserUid={user?.uid ?? null}
-        myFollowingUids={followingUids}
-        myFollowerUids={followerUids}
-        myOutgoingRequestUids={outgoingRequestUids}
-        followBusyUid={followBusyUid}
-        onToggleFollowMember={handleToggleFollowMember}
-        onCancelFollowRequest={handleCancelFollowRequest}
-        isOffline={isOffline}
-      />
+      {quickSearchOpen && (
+        <Suspense fallback={null}>
+          <QuickSearchModal
+            open={quickSearchOpen}
+            onClose={() => setQuickSearchOpen(false)}
+            value={searchInput}
+            onChange={setSearchInput}
+            onSubmitSearch={handleExecuteSearch}
+            onSelectRepo={handleSelectSuggestedRepo}
+            onSelectGitiHubUser={handleOpenPublicProfile}
+            onSelectGitHubUser={handleOpenGitHubUser}
+            onNavigate={navigateToPath}
+            onOpenCompare={() => setCompareModalOpen(true)}
+            onOpenShortcuts={() => setShortcutsModalOpen(true)}
+            onClear={clearSearch}
+            history={searchHistory}
+            onRemoveHistoryItem={handleRemoveSearchHistoryItem}
+            onClearHistory={handleClearSearchHistory}
+            curatedApps={CURATED_APPS}
+            repoVisits={repoVisits}
+            latestReleases={latestReleases}
+            onCheckRepoReleases={checkRepoReleases}
+            currentUserUid={user?.uid ?? null}
+            myFollowingUids={followingUids}
+            myFollowerUids={followerUids}
+            myOutgoingRequestUids={outgoingRequestUids}
+            followBusyUid={followBusyUid}
+            onToggleFollowMember={handleToggleFollowMember}
+            onCancelFollowRequest={handleCancelFollowRequest}
+            isOffline={isOffline}
+          />
+        </Suspense>
+      )}
 
       {/* Keyboard Shortcuts Reference Modal (?) */}
-      <KeyboardShortcutsModal
-        open={shortcutsModalOpen}
-        onClose={() => setShortcutsModalOpen(false)}
-      />
+      {shortcutsModalOpen && (
+        <Suspense fallback={null}>
+          <KeyboardShortcutsModal
+            open={shortcutsModalOpen}
+            onClose={() => setShortcutsModalOpen(false)}
+          />
+        </Suspense>
+      )}
 
       {/* Open Any Repo Modal */}
-      <OpenRepoModal
-        open={openRepoModalOpen}
-        onClose={() => setOpenRepoModalOpen(false)}
-        onOpenRepo={(owner, repo) => openRepository(owner, repo)}
-        isOffline={isOffline}
-        onOfflineBlocked={notifyOfflineBlocked}
-      />
+      {openRepoModalOpen && (
+        <Suspense fallback={null}>
+          <OpenRepoModal
+            open={openRepoModalOpen}
+            onClose={() => setOpenRepoModalOpen(false)}
+            onOpenRepo={(owner, repo) => openRepository(owner, repo)}
+            isOffline={isOffline}
+            onOfflineBlocked={notifyOfflineBlocked}
+          />
+        </Suspense>
+      )}
 
       {/* Firebase Authentication Modal (GitHub & Google) */}
-      <AuthModal
-        open={authModalOpen}
-        localItemCount={user ? 0 : library.length}
-        onClose={() => setAuthModalOpen(false)}
-      />
+      {authModalOpen && (
+        <Suspense fallback={null}>
+          <AuthModal
+            open={authModalOpen}
+            localItemCount={user ? 0 : library.length}
+            onClose={() => setAuthModalOpen(false)}
+          />
+        </Suspense>
+      )}
 
       {/* Floating Comparison Selection Tray (hidden while inspecting a repository) */}
       {showNonCoreDiscoveryUI && !compareModalOpen && (
@@ -5561,26 +5968,32 @@ export default function App() {
       )}
 
       {/* Side-by-Side Repository Comparison Modal */}
-      <RepoCompareModal
-        open={compareModalOpen}
-        repos={compareList}
-        curatedApps={CURATED_APPS}
-        onClose={() => setCompareModalOpen(false)}
-        onReplaceSlot={handleReplaceCompareSlot}
-        onRemoveSlot={handleRemoveCompareSlot}
-        onSwap={handleSwapCompare}
-        onInspect={(owner, repo, initialApp) => openRepository(owner, repo, initialApp)}
-      />
+      {compareModalOpen && (
+        <Suspense fallback={null}>
+          <RepoCompareModal
+            open={compareModalOpen}
+            repos={compareList}
+            curatedApps={CURATED_APPS}
+            onClose={() => setCompareModalOpen(false)}
+            onReplaceSlot={handleReplaceCompareSlot}
+            onRemoveSlot={handleRemoveCompareSlot}
+            onSwap={handleSwapCompare}
+            onInspect={(owner, repo, initialApp) => openRepository(owner, repo, initialApp)}
+          />
+        </Suspense>
+      )}
 
       {/* Interactive 4-Step Stack Finder Wizard (hidden while inspecting a repository) */}
-      {showNonCoreDiscoveryUI && (
-        <StackFinderModal
-          open={stackFinderOpen}
-          apps={CURATED_APPS}
-          onClose={() => setStackFinderOpen(false)}
-          onSelectApp={(selected) => openRepository(selected.owner, selected.repo, selected)}
-          onSaveBundleToCollection={handleSaveBundleToCollection}
-        />
+      {showNonCoreDiscoveryUI && stackFinderOpen && (
+        <Suspense fallback={null}>
+          <StackFinderModal
+            open={stackFinderOpen}
+            apps={CURATED_APPS}
+            onClose={() => setStackFinderOpen(false)}
+            onSelectApp={(selected) => openRepository(selected.owner, selected.repo, selected)}
+            onSaveBundleToCollection={handleSaveBundleToCollection}
+          />
+        </Suspense>
       )}
 
       {/* Subtle Offline / Reconnect Toast Notification */}

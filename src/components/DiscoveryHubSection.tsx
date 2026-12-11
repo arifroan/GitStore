@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { motion, useReducedMotion, type Variants } from 'motion/react';
 import {
   ArrowRight,
   ArrowUpRight,
@@ -32,6 +33,32 @@ import {
 import { computeRepoHealth } from '../lib/repoHealth';
 
 type DiscoveryTab = 'stacks' | 'radar' | 'spotlights';
+
+const SPOTLIGHT_GRID_VARIANTS: Variants = {
+  hidden: { opacity: 0 },
+  visible: {
+    opacity: 1,
+    transition: {
+      staggerChildren: 0.08,
+      delayChildren: 0.04,
+    },
+  },
+};
+
+const SPOTLIGHT_CARD_VARIANTS: Variants = {
+  hidden: { opacity: 0, y: 16, scale: 0.98 },
+  visible: {
+    opacity: 1,
+    y: 0,
+    scale: 1,
+    transition: {
+      type: 'spring',
+      stiffness: 340,
+      damping: 28,
+      mass: 0.8,
+    },
+  },
+};
 type RadarDomain =
   | 'All'
   | 'AI & Agents'
@@ -68,6 +95,7 @@ export default function DiscoveryHubSection({
   onSaveBundleToCollection,
   onOpenStackFinder,
 }: DiscoveryHubSectionProps) {
+  const prefersReducedMotion = useReducedMotion();
   const [activeTab, setActiveTab] = useState<DiscoveryTab>('stacks');
 
   // Starter Stacks save feedback
@@ -536,13 +564,21 @@ export default function DiscoveryHubSection({
 
         {/* TAB 4: EDITORIAL SPOTLIGHTS */}
         {activeTab === 'spotlights' && (
-          <div className="mt-6 grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <motion.div
+            initial={prefersReducedMotion ? false : 'hidden'}
+            animate="visible"
+            variants={SPOTLIGHT_GRID_VARIANTS}
+            className="mt-6 grid grid-cols-1 lg:grid-cols-2 gap-6"
+          >
             {EDITORIAL_SPOTLIGHTS.map((spotlight) => {
               const spotlightApps = resolveApps(spotlight.repoIds);
               return (
-                <article
+                <motion.article
                   key={spotlight.id}
-                  className="bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 p-6 flex flex-col justify-between"
+                  variants={SPOTLIGHT_CARD_VARIANTS}
+                  whileHover={prefersReducedMotion ? undefined : { y: -2 }}
+                  transition={{ type: 'spring', stiffness: 380, damping: 28 }}
+                  className="bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 p-6 flex flex-col justify-between transition-colors"
                 >
                   <div>
                     <div className="flex items-center gap-1.5 text-xs font-medium text-[#1D4ED8] dark:text-[#60A5FA]">
@@ -614,10 +650,10 @@ export default function DiscoveryHubSection({
                       })}
                     </div>
                   </div>
-                </article>
+                </motion.article>
               );
             })}
-          </div>
+          </motion.div>
         )}
       </div>
     </section>

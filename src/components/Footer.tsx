@@ -121,6 +121,15 @@ export default function Footer({
             <ul className="mt-3 space-y-2 text-xs text-slate-600 dark:text-slate-400">
               <li>
                 <a
+                  href="/submit"
+                  onClick={handleLink('/submit')}
+                  className="inline-block py-0.5 font-medium text-[#1D4ED8] dark:text-[#60A5FA] hover:underline underline-offset-2 transition-colors"
+                >
+                  Submit an App
+                </a>
+              </li>
+              <li>
+                <a
                   href="/reviews"
                   onClick={handleLink('/reviews')}
                   className="inline-block py-0.5 hover:text-[#111318] dark:hover:text-slate-100 transition-colors"

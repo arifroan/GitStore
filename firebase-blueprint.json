@@ -1299,6 +1299,193 @@
         }
       },
       "required": ["repoKey", "fullName", "zipCount", "tarCount", "updatedAt"]
+    },
+    "AppSubmission": {
+      "title": "AppSubmission",
+      "description": "A developer-submitted open-source GitHub repository validated against the GitHub API and listed in the GitiHub Community Submissions directory.",
+      "type": "object",
+      "properties": {
+        "repoKey": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 160,
+          "pattern": "^[a-zA-Z0-9_.-]+$",
+          "description": "Deterministic normalized repository document key matching the document ID."
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 205,
+          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+          "description": "Canonical GitHub owner/repo slug."
+        },
+        "owner": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "pattern": "^[A-Za-z0-9_.-]+$",
+          "description": "GitHub repository owner username or organization."
+        },
+        "repo": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "pattern": "^[A-Za-z0-9_.-]+$",
+          "description": "GitHub repository name."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Human-readable display name of the submitted application."
+        },
+        "tagline": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 180,
+          "description": "Concise one-line summary shown on the storefront card."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Short repository description."
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "Developer Tools",
+            "Desktop Apps",
+            "AI & Local ML",
+            "Creative & Media",
+            "CLI & Systems",
+            "Self-Hosted",
+            "Web & UI Frameworks",
+            "Databases & Backend",
+            "Security & Privacy",
+            "DevOps & Cloud",
+            "Mobile & Cross-Platform",
+            "Game Dev & 3D Graphics",
+            "Data Science & Engineering",
+            "Automation & AI Agents"
+          ],
+          "description": "One of GitiHub's 14 official software domains."
+        },
+        "platforms": {
+          "type": "array",
+          "description": "Bounded non-empty list of 1 to 5 supported platforms (macos, windows, linux, android, web)."
+        },
+        "language": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Primary programming language reported by GitHub."
+        },
+        "license": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Detected open-source license identifier."
+        },
+        "stars": {
+          "type": "number",
+          "description": "GitHub star count at submission time."
+        },
+        "defaultBranch": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Default git branch name."
+        },
+        "latestVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Latest release tag or default branch label."
+        },
+        "homepage": {
+          "type": "string",
+          "maxLength": 240,
+          "pattern": "^https://[^\\s]+$",
+          "description": "Optional project homepage URL (HTTPS only)."
+        },
+        "installLabel": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Optional package manager label (e.g. Homebrew, npm, Cargo)."
+        },
+        "installCommand": {
+          "type": "string",
+          "maxLength": 240,
+          "description": "Optional CLI installation command snippet."
+        },
+        "avatarUrl": {
+          "type": "string",
+          "maxLength": 500,
+          "pattern": "^https://[^\\s]+$",
+          "description": "Optional GitHub owner avatar HTTPS URL."
+        },
+        "submitterUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the verified user who submitted the app."
+        },
+        "submitterName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Public display name of the submitter (emails stripped)."
+        },
+        "submitterUsername": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32,
+          "pattern": "^[a-z0-9_][a-z0-9._\\-]{1,30}[a-z0-9_]$",
+          "description": "Optional GitiHub @username handle of the submitter."
+        },
+        "submitterNote": {
+          "type": "string",
+          "maxLength": 400,
+          "description": "Optional brief note from the submitter explaining why this tool is useful."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["published"],
+          "description": "Publication state of the submission."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the repository was submitted."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the submission was last updated."
+        }
+      },
+      "required": [
+        "repoKey",
+        "fullName",
+        "owner",
+        "repo",
+        "name",
+        "tagline",
+        "description",
+        "category",
+        "platforms",
+        "language",
+        "license",
+        "stars",
+        "defaultBranch",
+        "latestVersion",
+        "submitterUid",
+        "submitterName",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1389,6 +1576,10 @@
     "/repoArchiveDownloads/{repoKey}": {
       "schema": { "$ref": "#/entities/RepoArchiveDownloads" },
       "description": "Publicly readable per-repository ZIP and TAR source archive download counters incremented atomically."
+    },
+    "/appSubmissions/{repoKey}": {
+      "schema": { "$ref": "#/entities/AppSubmission" },
+      "description": "Community-submitted open-source GitHub repositories keyed deterministically by repoKey to prevent duplicates."
     }
   }
 }

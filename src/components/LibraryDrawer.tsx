@@ -49,6 +49,7 @@ import {
 } from '../lib/libraryExport';
 import type { ActiveShareRoute } from '../lib/libraryShare';
 import ShareLibraryModal from './ShareLibraryModal';
+import SpringCounterBadge from './SpringCounterBadge';
 
 export interface OrgSyncOutcome {
   org: ConnectedOrganization;
@@ -717,7 +718,11 @@ export default function LibraryDrawer({
               }`}
             >
               <span>All Saved</span>
-              <span className="font-mono text-[11px] opacity-80">{items.length}</span>
+              <SpringCounterBadge
+                count={items.length}
+                hideWhenZero={false}
+                className="font-mono text-[11px] opacity-80"
+              />
             </button>
 
             <button
@@ -734,9 +739,11 @@ export default function LibraryDrawer({
               }`}
             >
               <span>Uncategorized</span>
-              <span className="font-mono text-[11px] opacity-80">
-                {collectionCounts.uncategorized}
-              </span>
+              <SpringCounterBadge
+                count={collectionCounts.uncategorized}
+                hideWhenZero={false}
+                className="font-mono text-[11px] opacity-80"
+              />
             </button>
 
             {collections.map((col) => {
@@ -759,7 +766,11 @@ export default function LibraryDrawer({
                 >
                   <span className={`w-2 h-2 rounded-full shrink-0 ${getColorDot(col.color)}`} />
                   <span className="max-w-[140px] truncate">{col.name}</span>
-                  <span className="font-mono text-[11px] opacity-80">{count}</span>
+                  <SpringCounterBadge
+                    count={count}
+                    hideWhenZero={false}
+                    className="font-mono text-[11px] opacity-80"
+                  />
                 </button>
               );
             })}

@@ -3,6 +3,7 @@ import { ChevronRight, Menu, Settings } from 'lucide-react';
 import type { DashboardSectionId } from '../../lib/profileRoutes';
 import { isPlainLeftClick } from '../../lib/profileRoutes';
 import { DASHBOARD_SECTIONS, getDashboardSectionMeta } from './types';
+import SpringCounterBadge from '../SpringCounterBadge';
 
 interface DashboardHeaderProps {
   activeSection: DashboardSectionId;
@@ -95,7 +96,6 @@ export default function DashboardHeader({
       >
         {DASHBOARD_SECTIONS.map((section) => {
           const active = section.id === activeSection;
-          const showUnread = section.id === 'notifications' && unreadNotifications > 0;
           return (
             <a
               key={section.id}
@@ -109,10 +109,12 @@ export default function DashboardHeader({
               }`}
             >
               <span>{section.shortLabel}</span>
-              {showUnread && (
-                <span className="px-1.5 py-0.2 rounded bg-blue-600 text-white font-mono tabular-nums text-[10px]">
-                  {unreadNotifications > 99 ? '99+' : unreadNotifications}
-                </span>
+              {section.id === 'notifications' && (
+                <SpringCounterBadge
+                  count={unreadNotifications}
+                  format={(n) => (n > 99 ? '99+' : String(n))}
+                  className="px-1.5 py-0.2 rounded bg-blue-600 text-white font-mono tabular-nums text-[10px]"
+                />
               )}
             </a>
           );

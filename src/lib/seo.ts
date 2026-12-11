@@ -273,6 +273,21 @@ export function buildRouteSeo(route: AppRouteView, canonicalUrl: string): SeoDes
           url: canonicalUrl,
         },
       };
+    case 'submit':
+      return {
+        title,
+        description:
+          'Verify a public GitHub repository and publish it to the GitiHub open-source app directory with platform tags and CLI install commands.',
+        ogType: 'website',
+        noIndex,
+        jsonLd: {
+          '@context': 'https://schema.org',
+          '@type': 'WebPage',
+          name: 'Submit an Open-Source App to GitiHub',
+          url: canonicalUrl,
+          publisher: baseOrg,
+        },
+      };
     case 'about':
       return {
         title,

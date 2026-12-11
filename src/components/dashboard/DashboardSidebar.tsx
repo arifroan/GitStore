@@ -21,6 +21,7 @@ import type { DashboardSectionId } from '../../lib/profileRoutes';
 import { isPlainLeftClick } from '../../lib/profileRoutes';
 import type { UserDeveloperProfile } from '../../types/store';
 import { MemberAvatar } from '../ProfileCard';
+import SpringCounterBadge from '../SpringCounterBadge';
 import { DASHBOARD_SECTIONS, type DashboardSectionMeta } from './types';
 
 interface DashboardSidebarProps {
@@ -94,11 +95,11 @@ export default function DashboardSidebar({
   };
 
   const getBadgeCount = (id: DashboardSectionId): number | null => {
-    if (id === 'apps' && counts.apps > 0) return counts.apps;
-    if (id === 'collections' && counts.collections > 0) return counts.collections;
-    if (id === 'reviews' && counts.reviews > 0) return counts.reviews;
-    if (id === 'notifications' && counts.unreadNotifications > 0) return counts.unreadNotifications;
-    if (id === 'connections' && counts.connections > 0) return counts.connections;
+    if (id === 'apps') return counts.apps;
+    if (id === 'collections') return counts.collections;
+    if (id === 'reviews') return counts.reviews;
+    if (id === 'notifications') return counts.unreadNotifications;
+    if (id === 'connections') return counts.connections;
     return null;
   };
 
@@ -154,7 +155,9 @@ export default function DashboardSidebar({
                         <>
                           <span className="truncate flex-1">{item.label}</span>
                           {badge !== null && (
-                            <span
+                            <SpringCounterBadge
+                              count={badge}
+                              format={(n) => (n > 99 ? '99+' : String(n))}
                               className={`font-mono tabular-nums text-[11px] font-semibold ${
                                 isUnreadNotif
                                   ? 'px-1.5 py-0.5 rounded bg-blue-600 text-white dark:bg-blue-500'
@@ -162,16 +165,16 @@ export default function DashboardSidebar({
                                     ? 'text-blue-700 dark:text-blue-300'
                                     : 'text-slate-400 dark:text-slate-500'
                               }`}
-                            >
-                              {badge > 99 ? '99+' : badge}
-                            </span>
+                            />
                           )}
                         </>
                       )}
-                      {isCompactRail && isUnreadNotif && (
-                        <span
+                      {isCompactRail && item.id === 'notifications' && (
+                        <SpringCounterBadge
+                          count={counts.unreadNotifications}
+                          format={() => ''}
+                          ariaLabel={`${counts.unreadNotifications} unread notifications`}
                           className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-blue-600 dark:bg-blue-400"
-                          aria-label={`${counts.unreadNotifications} unread notifications`}
                         />
                       )}
                     </a>

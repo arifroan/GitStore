@@ -3,6 +3,7 @@ import {
   ChevronLeft,
   ChevronRight,
   GitCompareArrows,
+  Plus,
   RotateCcw,
   Search,
   X,
@@ -50,6 +51,7 @@ interface CuratedCatalogSectionProps {
   onToggleSave: (app: StoreApp) => void;
   onToggleCompare: (app: StoreApp) => void;
   onOpenCompare: () => void;
+  onOpenSubmit?: () => void;
   onSearchLiveGitHub: (query: string) => void;
   viewMode?: RepoViewMode;
   onChangeViewMode?: (next: RepoViewMode) => void;
@@ -83,6 +85,7 @@ export default function CuratedCatalogSection({
   onToggleSave,
   onToggleCompare,
   onOpenCompare,
+  onOpenSubmit,
   onSearchLiveGitHub,
   viewMode: controlledViewMode,
   onChangeViewMode,
@@ -278,6 +281,17 @@ export default function CuratedCatalogSection({
               {compareCount > 0 ? `Compare (${compareCount}/2)` : 'Compare Repos'}
             </span>
           </button>
+
+          {onOpenSubmit && (
+            <button
+              type="button"
+              onClick={onOpenSubmit}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-[#111318] hover:bg-[#1D4ED8] dark:bg-slate-100 dark:text-[#0B0E14] dark:hover:bg-[#3B82F6] dark:hover:text-white text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Submit App</span>
+            </button>
+          )}
         </div>
       </div>
 

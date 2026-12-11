@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -15,6 +15,7 @@ import {
   GitCommitHorizontal,
   GitCompareArrows,
   Globe,
+  Layers,
   Link2,
   Loader2,
   Package,
@@ -86,26 +87,44 @@ import SafeMarkdown, {
 } from './SafeMarkdown';
 import StarGrowthSparkline from './StarGrowthSparkline';
 import ReleaseFrequencySparkline from './ReleaseFrequencySparkline';
-import StarHistoryChart from './StarHistoryChart';
-import AiRepoBriefPanel from './AiRepoBriefPanel';
 import SimilarReposSection from './SimilarReposSection';
-import DependenciesTab from './DependenciesTab';
-import SourceBrowserTab from './SourceBrowserTab';
-import AnalyticsTab from './AnalyticsTab';
 import LicenseBadgeTooltip from './LicenseBadgeTooltip';
 import ReadmeTab from './ReadmeTab';
-import ShareRepoModal from './ShareRepoModal';
-import ContributorsModal from './ContributorsModal';
+import ReleasesTab from './ReleasesTab';
 import RepoHealthCard from './RepoHealthCard';
 import RepoCommunityPanel from './RepoCommunityPanel';
+
+const StarHistoryChart = lazy(() => import('./StarHistoryChart'));
+const AiRepoBriefPanel = lazy(() => import('./AiRepoBriefPanel'));
+const DependenciesTab = lazy(() => import('./DependenciesTab'));
+const SourceBrowserTab = lazy(() => import('./SourceBrowserTab'));
+const AnalyticsTab = lazy(() => import('./AnalyticsTab'));
+const ShareRepoModal = lazy(() => import('./ShareRepoModal'));
+const ContributorsModal = lazy(() => import('./ContributorsModal'));
+
+function DetailPanelFallback({ label }: { label: string }) {
+  return (
+    <div
+      role="status"
+      aria-label={label}
+      className="bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 p-6 sm:p-8 space-y-3 animate-pulse"
+    >
+      <div className="h-4 w-40 rounded bg-slate-200/80 dark:bg-slate-800" />
+      <div className="h-3 w-64 rounded bg-slate-100 dark:bg-slate-800/70" />
+      <div className="h-36 w-full rounded-lg bg-slate-100/80 dark:bg-slate-800/50" />
+    </div>
+  );
+}
 import RepoAlternativesSection from './RepoAlternativesSection';
 import ArchiveDownloadBadge, { summarizeReleaseArchiveDownloads } from './ArchiveDownloadBadge';
 import { computeRepoHealth } from '../lib/repoHealth';
 import {
+  buildEnvironmentInstallerPresets,
   buildInstallSuggestions,
   detectUserOS,
   OS_LABELS,
   type DetectedOS,
+  type EnvPresetId,
 } from '../lib/installSuggestions';
 import { assessMaintenanceRisk } from '../lib/repoAlternatives';
 import {
@@ -322,10 +341,16 @@ export default function RepoDetailView({
     },
     [activeTab]
   );
+
+  const handleOpenReleasesTab = useCallback(() => {
+    handleSelectTab('releases');
+  }, [handleSelectTab]);
   const [shareModalOpen, setShareModalOpen] = useState(false);
   const [contributorsModalOpen, setContributorsModalOpen] = useState(false);
   const [repoData, setRepoData] = useState<GitHubRepoResponse | null>(null);
   const [releases, setReleases] = useState<GitHubRelease[]>([]);
+  const [releasesLoading, setReleasesLoading] = useState(true);
+  const [releasesError, setReleasesError] = useState<string | null>(null);
   const [readme, setReadme] = useState<string>('');
   const [readmeMeta, setReadmeMeta] = useState<{
     name: string;
@@ -354,7 +379,6 @@ export default function RepoDetailView({
     'formatted'
   );
   const [changelogCopied, setChangelogCopied] = useState(false);
-  const [expandedReleaseNotes, setExpandedReleaseNotes] = useState<Record<number, boolean>>({});
   const changelogCopiedTimerRef = useRef<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -370,6 +394,9 @@ export default function RepoDetailView({
   const [targetInstallOS, setTargetInstallOS] = useState<DetectedOS>(detectedOS);
   const [installMethodId, setInstallMethodId] = useState<string>('');
   const [copiedCmd, setCopiedCmd] = useState(false);
+  const [activeEnvPresetId, setActiveEnvPresetId] = useState<EnvPresetId>('docker-compose');
+  const [dockerPresetFormat, setDockerPresetFormat] = useState<'cli' | 'yaml'>('cli');
+  const [copiedEnvPresetId, setCopiedEnvPresetId] = useState<EnvPresetId | null>(null);
   const [ghCliMode, setGhCliMode] = useState<'clone' | 'release'>('clone');
   const [ghCliCopied, setGhCliCopied] = useState(false);
   const [cloneCopied, setCloneCopied] = useState(false);
@@ -379,6 +406,7 @@ export default function RepoDetailView({
   const shareToastTimerRef = useRef<number | null>(null);
   const cloneCopiedTimerRef = useRef<number | null>(null);
   const cmdCopiedTimerRef = useRef<number | null>(null);
+  const envPresetCopiedTimerRef = useRef<number | null>(null);
   const ghCliCopiedTimerRef = useRef<number | null>(null);
   const copyLinkTimerRef = useRef<number | null>(null);
   const copyLinkRequestIdRef = useRef(0);
@@ -416,6 +444,8 @@ export default function RepoDetailView({
     setShareModalOpen(false);
     setReadme('');
     setReadmeMeta(null);
+    setReleasesLoading(true);
+    setReleasesError(null);
     setReadmeLoading(true);
     setReadmeError(null);
     setLatestCommit(null);
@@ -440,6 +470,9 @@ export default function RepoDetailView({
     setAnalyticsError(null);
     setAnalyticsLoaded(false);
     setCopiedCmd(false);
+    setActiveEnvPresetId('docker-compose');
+    setDockerPresetFormat('cli');
+    setCopiedEnvPresetId(null);
     setGhCliMode('clone');
     setGhCliCopied(false);
     setCloneCopied(false);
@@ -460,6 +493,10 @@ export default function RepoDetailView({
       window.clearTimeout(cmdCopiedTimerRef.current);
       cmdCopiedTimerRef.current = null;
     }
+    if (envPresetCopiedTimerRef.current !== null) {
+      window.clearTimeout(envPresetCopiedTimerRef.current);
+      envPresetCopiedTimerRef.current = null;
+    }
     if (ghCliCopiedTimerRef.current !== null) {
       window.clearTimeout(ghCliCopiedTimerRef.current);
       ghCliCopiedTimerRef.current = null;
@@ -475,7 +512,6 @@ export default function RepoDetailView({
     setLatestChangelogExpanded(false);
     setLatestChangelogViewMode('formatted');
     setChangelogCopied(false);
-    setExpandedReleaseNotes({});
     setInstallMethodId('');
     setTargetInstallOS(detectedOS);
     setFailedHeaderContributorAvatars({});
@@ -507,6 +543,7 @@ export default function RepoDetailView({
         if (releasesRes.status === 'fulfilled' && Array.isArray(releasesRes.value)) {
           const published = releasesRes.value.filter((r) => !r.draft);
           setReleases(published);
+          setReleasesError(null);
           const primaryRelease = published.find((r) => !r.prerelease) ?? published[0] ?? null;
           const summary: LatestReleaseSummary | null =
             primaryRelease && primaryRelease.tag_name && primaryRelease.published_at
@@ -523,7 +560,15 @@ export default function RepoDetailView({
           onReleaseSnapshot?.(slug, summary);
         } else {
           setReleases([]);
+          const relMsg =
+            releasesRes.status === 'rejected' && releasesRes.reason instanceof Error
+              ? releasesRes.reason.message
+              : 'Unable to load GitHub releases right now.';
+          if (!/not found|404/i.test(relMsg)) {
+            setReleasesError(relMsg);
+          }
         }
+        setReleasesLoading(false);
 
         if (readmeRes.status === 'fulfilled') {
           setReadme(readmeRes.value.markdown || '');
@@ -573,6 +618,7 @@ export default function RepoDetailView({
       } finally {
         if (!cancelled) {
           setLoading(false);
+          setReleasesLoading(false);
           setReadmeLoading(false);
           setContributorsLoading(false);
         }
@@ -702,6 +748,39 @@ export default function RepoDetailView({
       setReadmeLoading(false);
     }
   }, [owner, repo]);
+
+  const handleRetryReleases = useCallback(async () => {
+    setReleasesLoading(true);
+    setReleasesError(null);
+    try {
+      const data = await fetchGitHubReleases(owner, repo, { force: true });
+      const published = Array.isArray(data) ? data.filter((r) => !r.draft) : [];
+      setReleases(published);
+      const primaryRelease = published.find((r) => !r.prerelease) ?? published[0] ?? null;
+      const summary: LatestReleaseSummary | null =
+        primaryRelease && primaryRelease.tag_name && primaryRelease.published_at
+          ? {
+              tagName: primaryRelease.tag_name,
+              name: primaryRelease.name || primaryRelease.tag_name,
+              publishedAt: primaryRelease.published_at,
+              htmlUrl: primaryRelease.html_url || '',
+              prerelease: Boolean(primaryRelease.prerelease),
+            }
+          : null;
+      const slug = `${owner}/${repo}`;
+      primeCachedLatestRelease(slug, summary);
+      onReleaseSnapshot?.(slug, summary);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to load GitHub releases right now.';
+      if (/not found|404/i.test(msg)) {
+        setReleases([]);
+      } else {
+        setReleasesError(msg);
+      }
+    } finally {
+      setReleasesLoading(false);
+    }
+  }, [owner, repo, onReleaseSnapshot]);
 
   const readmeHeadings = useMemo(() => extractMarkdownHeadings(readme), [readme]);
   const readmeReadMinutes = useMemo(() => estimateMarkdownReadMinutes(readme), [readme]);
@@ -947,6 +1026,40 @@ export default function RepoDetailView({
   const activeInstallCommand =
     activeInstallSuggestion?.command || `git clone https://github.com/${owner}/${repo}.git`;
 
+  const envInstallerPresets = useMemo(
+    () =>
+      buildEnvironmentInstallerPresets({
+        owner,
+        repo,
+        defaultBranch,
+        category: initialApp?.category,
+        topics: repoData?.topics ?? [],
+        readme,
+        installHint: initialApp?.installHint,
+        latestReleaseAssets: latestRelease?.assets ?? [],
+      }),
+    [
+      owner,
+      repo,
+      defaultBranch,
+      initialApp?.category,
+      initialApp?.installHint,
+      repoData?.topics,
+      readme,
+      latestRelease?.assets,
+    ]
+  );
+
+  const activeEnvPreset = useMemo(
+    () => envInstallerPresets.find((preset) => preset.id === activeEnvPresetId) ?? envInstallerPresets[0],
+    [envInstallerPresets, activeEnvPresetId]
+  );
+
+  const activeEnvSnippet =
+    activeEnvPreset.id === 'docker-compose' && dockerPresetFormat === 'yaml' && activeEnvPreset.composeYaml
+      ? activeEnvPreset.composeYaml
+      : activeEnvPreset.command;
+
   const ghCliCommand =
     ghCliMode === 'release' && latestRelease?.tag_name
       ? `gh release download ${latestRelease.tag_name} -R ${owner}/${repo}`
@@ -962,6 +1075,9 @@ export default function RepoDetailView({
       }
       if (cmdCopiedTimerRef.current !== null) {
         window.clearTimeout(cmdCopiedTimerRef.current);
+      }
+      if (envPresetCopiedTimerRef.current !== null) {
+        window.clearTimeout(envPresetCopiedTimerRef.current);
       }
       if (ghCliCopiedTimerRef.current !== null) {
         window.clearTimeout(ghCliCopiedTimerRef.current);
@@ -1031,6 +1147,33 @@ export default function RepoDetailView({
         ghCliCopiedTimerRef.current = null;
       }, 2200);
       showToastFeedback('GitHub CLI command copied', ghCliCommand);
+    }
+  };
+
+  const handleOneClickEnvPreset = async (
+    presetId: EnvPresetId,
+    formatOverride?: 'cli' | 'yaml'
+  ) => {
+    const preset = envInstallerPresets.find((item) => item.id === presetId);
+    if (!preset) return;
+    setActiveEnvPresetId(presetId);
+    const nextFormat = formatOverride ?? dockerPresetFormat;
+    const isYaml = presetId === 'docker-compose' && nextFormat === 'yaml' && Boolean(preset.composeYaml);
+    const payload = isYaml && preset.composeYaml ? preset.composeYaml : preset.command;
+    const ok = await copyTextWithFallback(payload);
+    if (ok) {
+      setCopiedEnvPresetId(presetId);
+      if (envPresetCopiedTimerRef.current !== null) {
+        window.clearTimeout(envPresetCopiedTimerRef.current);
+      }
+      envPresetCopiedTimerRef.current = window.setTimeout(() => {
+        setCopiedEnvPresetId(null);
+        envPresetCopiedTimerRef.current = null;
+      }, 2200);
+      showToastFeedback(
+        isYaml ? 'compose.yml copied' : `${preset.label} preset copied`,
+        isYaml ? `Docker Compose manifest for ${owner}/${repo}` : payload
+      );
     }
   };
 
@@ -2357,7 +2500,7 @@ export default function RepoDetailView({
               repoFullName={`${owner}/${repo}`}
               releases={releases}
               loading={loading}
-              onOpenReleases={() => setActiveTab('releases')}
+              onOpenReleases={handleOpenReleasesTab}
             />
 
             {/* Interactive View Tabs */}
@@ -2444,32 +2587,36 @@ export default function RepoDetailView({
                 >
               {activeTab === 'overview' && (
                 <div>
-                  <AiRepoBriefPanel
-                    owner={owner}
-                    repo={repo}
-                    displayName={displayName}
-                    comparedSet={comparedSet}
-                    onOpenRepo={(recOwner, recRepo, recApp) => {
-                      if (onSelectRepo) {
-                        onSelectRepo(recOwner, recRepo, recApp);
-                      }
-                    }}
-                    onToggleCompare={onToggleCompare}
-                  />
+                  <Suspense fallback={<DetailPanelFallback label="Loading AI repository brief" />}>
+                    <AiRepoBriefPanel
+                      owner={owner}
+                      repo={repo}
+                      displayName={displayName}
+                      comparedSet={comparedSet}
+                      onOpenRepo={(recOwner, recRepo, recApp) => {
+                        if (onSelectRepo) {
+                          onSelectRepo(recOwner, recRepo, recApp);
+                        }
+                      }}
+                      onToggleCompare={onToggleCompare}
+                    />
+                  </Suspense>
 
-                  <StarHistoryChart
-                    owner={owner}
-                    repo={repo}
-                    history={starHistory}
-                    historyLoading={starHistoryLoading}
-                    historyError={starHistoryError}
-                    onRetryHistory={handleRetryStarHistory}
-                    recentGrowth={starGrowth}
-                    recentLoading={starGrowthLoading}
-                    recentError={starGrowthError}
-                    releases={releases}
-                    defaultRange="all"
-                  />
+                  <Suspense fallback={<DetailPanelFallback label="Loading star history chart" />}>
+                    <StarHistoryChart
+                      owner={owner}
+                      repo={repo}
+                      history={starHistory}
+                      historyLoading={starHistoryLoading}
+                      historyError={starHistoryError}
+                      onRetryHistory={handleRetryStarHistory}
+                      recentGrowth={starGrowth}
+                      recentLoading={starGrowthLoading}
+                      recentError={starGrowthError}
+                      releases={releases}
+                      defaultRange="all"
+                    />
+                  </Suspense>
 
                   <RepoHealthCard
                     health={repoHealth}
@@ -2595,226 +2742,78 @@ export default function RepoDetailView({
               )}
 
               {activeTab === 'analytics' && (
-                <AnalyticsTab
-                  owner={owner}
-                  repo={repo}
-                  fallbackTopics={repoData?.topics ?? []}
-                  totalContributorsCount={contributors?.count ?? null}
-                  data={analyticsData}
-                  loading={analyticsLoading}
-                  error={analyticsError}
-                  onRetry={(force) => void loadAnalytics(Boolean(force))}
-                />
+                <Suspense fallback={<DetailPanelFallback label="Loading repository analytics" />}>
+                  <AnalyticsTab
+                    owner={owner}
+                    repo={repo}
+                    fallbackTopics={repoData?.topics ?? []}
+                    totalContributorsCount={contributors?.count ?? null}
+                    data={analyticsData}
+                    loading={analyticsLoading}
+                    error={analyticsError}
+                    onRetry={(force) => void loadAnalytics(Boolean(force))}
+                  />
+                </Suspense>
               )}
 
               {activeTab === 'releases' && (
-                <div className="space-y-6">
-                  {loading ? (
-                    <div className="bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 p-8 flex items-center gap-3 text-sm text-slate-500 dark:text-slate-400">
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>Loading GitHub releases...</span>
-                    </div>
-                  ) : releases.length === 0 ? (
-                    <div className="bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 p-8">
-                      <h2 className="font-display text-lg font-semibold text-[#111318] dark:text-slate-100">
-                        No tagged binary releases found
-                      </h2>
-                      <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
-                        This repository distributes software directly from its source branch ({defaultBranch}). Download the full source archive below.
-                      </p>
-                      <div className="mt-5 flex flex-wrap gap-3">
-                        <a
-                          href={getSourceZipUrl(owner, repo, defaultBranch)}
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] dark:bg-[#2563EB] dark:hover:bg-[#3B82F6] text-white transition-colors whitespace-nowrap"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          <span>Download Source ZIP</span>
-                        </a>
-                        <a
-                          href={getSourceTarUrl(owner, repo, defaultBranch)}
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-600 transition-colors whitespace-nowrap"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          <span>Download Source TAR.GZ</span>
-                        </a>
-                      </div>
-                    </div>
-                  ) : (
-                    releases.map((rel) => (
-                      <section
-                        key={rel.id}
-                        className="bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden"
-                      >
-                        <div className="px-6 py-5 border-b border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-4">
-                          <div>
-                            <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                              <span>{rel.tag_name}</span>
-                              <span aria-hidden="true">·</span>
-                              <span>Published {formatRelativeDate(rel.published_at)}</span>
-                              {rel.prerelease && (
-                                <>
-                                  <span aria-hidden="true">·</span>
-                                  <span className="text-amber-700 dark:text-amber-400">Pre-release</span>
-                                </>
-                              )}
-                            </div>
-                            <h2 className="mt-1 font-display text-lg font-semibold text-[#111318] dark:text-slate-100">
-                              {rel.name || rel.tag_name}
-                            </h2>
-                          </div>
-                          {toSafeExternalUrl(rel.html_url) && (
-                            <a
-                              href={toSafeExternalUrl(rel.html_url)!}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] whitespace-nowrap"
-                            >
-                              <span>Release notes</span>
-                              <ExternalLink className="w-3.5 h-3.5" />
-                            </a>
-                          )}
-                        </div>
-
-                        {rel.assets.length > 0 && (
-                          <div className="overflow-x-auto">
-                            <table className="w-full text-left border-collapse">
-                              <thead>
-                                <tr className="bg-[#F8F9FB] dark:bg-[#0E121B] border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
-                                  <th className="py-2.5 px-6 font-medium">Artifact</th>
-                                  <th className="py-2.5 px-4 font-medium">Platform</th>
-                                  <th className="py-2.5 px-4 font-medium text-right">Size</th>
-                                  <th className="py-2.5 px-4 font-medium text-right">Downloads</th>
-                                  <th className="py-2.5 px-6 font-medium text-right">Action</th>
-                                </tr>
-                              </thead>
-                              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-sm">
-                                {rel.assets.slice(0, 12).map((asset) => {
-                                  const dlUrl = toSafeExternalUrl(asset.browser_download_url);
-                                  return (
-                                    <tr key={asset.id} className="hover:bg-[#F8F9FB]/70 dark:hover:bg-[#181E2B]/70 transition-colors">
-                                      <td className="py-3 px-6 font-mono text-xs text-[#111318] dark:text-slate-100 max-w-[260px] truncate">
-                                        {asset.name}
-                                      </td>
-                                      <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                                        {detectAssetPlatform(asset.name)}
-                                      </td>
-                                      <td className="py-3 px-4 text-xs font-mono text-slate-600 dark:text-slate-400 text-right tabular-nums whitespace-nowrap">
-                                        {formatBytes(asset.size)}
-                                      </td>
-                                      <td className="py-3 px-4 text-xs font-mono text-slate-500 dark:text-slate-400 text-right tabular-nums whitespace-nowrap">
-                                        {formatCompactNumber(asset.download_count)}
-                                      </td>
-                                      <td className="py-3 px-6 text-right whitespace-nowrap">
-                                        {dlUrl && (
-                                          <a
-                                            href={dlUrl}
-                                            rel="noopener noreferrer"
-                                            className="inline-flex items-center gap-1 text-xs font-medium text-[#1D4ED8] dark:text-[#60A5FA] hover:underline underline-offset-2"
-                                          >
-                                            <Download className="w-3.5 h-3.5" />
-                                            <span>Download</span>
-                                          </a>
-                                        )}
-                                      </td>
-                                    </tr>
-                                  );
-                                })}
-                              </tbody>
-                            </table>
-                          </div>
-                        )}
-
-                        {rel.body && (() => {
-                          const isTruncatable = rel.body.length > 2200;
-                          const isExpanded = Boolean(expandedReleaseNotes[rel.id]);
-                          const displayedBody =
-                            isTruncatable && !isExpanded
-                              ? rel.body.slice(0, 2200)
-                              : rel.body;
-
-                          return (
-                            <div className="px-6 py-5 border-t border-slate-100 dark:border-slate-800/80 bg-[#FAFBFD] dark:bg-[#0E121B]">
-                              <SafeMarkdown
-                                content={displayedBody}
-                                owner={owner}
-                                repo={repo}
-                                branch={defaultBranch}
-                                idPrefix={`release-${rel.id}`}
-                              />
-                              {isTruncatable && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setExpandedReleaseNotes((prev) => ({
-                                      ...prev,
-                                      [rel.id]: !prev[rel.id],
-                                    }))
-                                  }
-                                  className="mt-4 inline-flex items-center gap-1 text-xs font-medium text-[#1D4ED8] dark:text-[#60A5FA] hover:underline underline-offset-2 cursor-pointer"
-                                >
-                                  <span>
-                                    {isExpanded
-                                      ? 'Show shorter release notes'
-                                      : 'Show full changelog text'}
-                                  </span>
-                                  <ChevronDown
-                                    className={`w-3.5 h-3.5 transition-transform duration-150 ${
-                                      isExpanded ? 'rotate-180' : ''
-                                    }`}
-                                    aria-hidden="true"
-                                  />
-                                </button>
-                              )}
-                            </div>
-                          );
-                        })()}
-                      </section>
-                    ))
-                  )}
-                </div>
+                <ReleasesTab
+                  key={`${owner}/${repo}`}
+                  owner={owner}
+                  repo={repo}
+                  defaultBranch={defaultBranch}
+                  releases={releases}
+                  loading={releasesLoading}
+                  error={releasesError}
+                  onRetry={() => void handleRetryReleases()}
+                />
               )}
 
               {activeTab === 'dependencies' && (
-                <DependenciesTab
-                  owner={owner}
-                  repo={repo}
-                  data={dependenciesData}
-                  loading={dependenciesLoading}
-                  error={dependenciesError}
-                  onRetry={(force) => void loadDependencies(Boolean(force))}
-                  onOpenFilesTab={() => handleSelectTab('files')}
-                />
+                <Suspense fallback={<DetailPanelFallback label="Loading dependencies inspector" />}>
+                  <DependenciesTab
+                    owner={owner}
+                    repo={repo}
+                    data={dependenciesData}
+                    loading={dependenciesLoading}
+                    error={dependenciesError}
+                    onRetry={(force) => void loadDependencies(Boolean(force))}
+                    onOpenFilesTab={() => handleSelectTab('files')}
+                  />
+                </Suspense>
               )}
 
               {activeTab === 'files' && (
-                <SourceBrowserTab
-                  owner={owner}
-                  repo={repo}
-                  branch={defaultBranch}
-                  filterTerm={filesFilterTerm}
-                  onFilterTermChange={handleFilesFilterTermChange}
-                />
+                <Suspense fallback={<DetailPanelFallback label="Loading source file browser" />}>
+                  <SourceBrowserTab
+                    owner={owner}
+                    repo={repo}
+                    branch={defaultBranch}
+                    filterTerm={filesFilterTerm}
+                    onFilterTermChange={handleFilesFilterTermChange}
+                  />
+                </Suspense>
               )}
 
               {activeTab === 'details' && (
                 <div className="bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 p-6 sm:p-8 space-y-8">
                   {/* Lifetime & 30-Day Star History Chart */}
-                  <StarHistoryChart
-                    owner={owner}
-                    repo={repo}
-                    history={starHistory}
-                    historyLoading={starHistoryLoading}
-                    historyError={starHistoryError}
-                    onRetryHistory={handleRetryStarHistory}
-                    recentGrowth={starGrowth}
-                    recentLoading={starGrowthLoading}
-                    recentError={starGrowthError}
-                    releases={releases}
-                    defaultRange="30d"
-                    embedded
-                  />
+                  <Suspense fallback={<DetailPanelFallback label="Loading star history chart" />}>
+                    <StarHistoryChart
+                      owner={owner}
+                      repo={repo}
+                      history={starHistory}
+                      historyLoading={starHistoryLoading}
+                      historyError={starHistoryError}
+                      onRetryHistory={handleRetryStarHistory}
+                      recentGrowth={starGrowth}
+                      recentLoading={starGrowthLoading}
+                      recentError={starGrowthError}
+                      releases={releases}
+                      defaultRange="30d"
+                      embedded
+                    />
+                  </Suspense>
 
                   {/* Latest Commit Activity */}
                   <div className="pt-6 border-t border-slate-100 dark:border-slate-800/80">
@@ -3378,6 +3377,157 @@ export default function RepoDetailView({
                 </div>
               </div>
 
+              {/* One-Click Environment Installer Presets (Docker Compose, Homebrew, npm) */}
+              <div className="mt-5 pt-5 border-t border-slate-100 dark:border-slate-800/80">
+                <div className="flex items-center justify-between gap-2 mb-2.5">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                    <Layers className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0" aria-hidden="true" />
+                    <span>Environment Presets</span>
+                  </span>
+                  {activeEnvPreset.id === 'docker-compose' && activeEnvPreset.composeYaml ? (
+                    <div
+                      role="group"
+                      aria-label="Docker Compose output format"
+                      className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#0E121B] border border-slate-200/80 dark:border-slate-800"
+                    >
+                      {(
+                        [
+                          { id: 'cli', label: 'CLI' },
+                          { id: 'yaml', label: 'compose.yml' },
+                        ] as const
+                      ).map((mode) => {
+                        const active = dockerPresetFormat === mode.id;
+                        return (
+                          <button
+                            key={mode.id}
+                            type="button"
+                            onClick={() => {
+                              setDockerPresetFormat(mode.id);
+                              setCopiedEnvPresetId(null);
+                            }}
+                            aria-pressed={active}
+                            className={`px-2 py-0.5 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                              active
+                                ? 'bg-white dark:bg-[#1B2232] text-[#111318] dark:text-slate-100 shadow-2xs'
+                                : 'text-slate-500 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-200'
+                            }`}
+                          >
+                            {mode.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <span className="text-[11px] text-slate-400 dark:text-slate-500 whitespace-nowrap">
+                      One-click copy
+                      {activeEnvPreset.sourceLabel !== 'Preset' ? (
+                        <>
+                          <span aria-hidden="true"> · </span>
+                          {activeEnvPreset.sourceLabel}
+                        </>
+                      ) : null}
+                    </span>
+                  )}
+                </div>
+
+                <div
+                  role="group"
+                  aria-label="One-click environment installer presets"
+                  className="grid grid-cols-3 gap-1.5 mb-2.5"
+                >
+                  {envInstallerPresets.map((preset) => {
+                    const isSelected = activeEnvPreset.id === preset.id;
+                    const isCopied = copiedEnvPresetId === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => void handleOneClickEnvPreset(preset.id)}
+                        aria-pressed={isSelected}
+                        title={`Select and copy ${preset.label} installer`}
+                        className={`px-2 py-2 rounded-lg border text-[11px] font-medium inline-flex items-center justify-center gap-1 transition-colors whitespace-nowrap min-w-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1D4ED8] ${
+                          isCopied
+                            ? 'bg-emerald-600 border-emerald-600 text-white dark:bg-emerald-500 dark:border-emerald-500 dark:text-[#0B0E14]'
+                            : isSelected
+                              ? 'bg-[#F8F9FB] dark:bg-[#161C29] border-[#1D4ED8] dark:border-[#60A5FA] text-[#1D4ED8] dark:text-[#60A5FA]'
+                              : 'bg-white dark:bg-[#0E121B] border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700 hover:text-[#111318] dark:hover:text-slate-100'
+                        }`}
+                      >
+                        {isCopied && (
+                          <Check className="w-3 h-3 shrink-0" aria-hidden="true" />
+                        )}
+                        <span className="truncate">{isCopied ? 'Copied' : preset.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {activeEnvPreset.id === 'docker-compose' &&
+                dockerPresetFormat === 'yaml' &&
+                activeEnvPreset.composeYaml ? (
+                  <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-[#F8F9FB] dark:bg-[#0E121B] overflow-hidden">
+                    <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-b border-slate-200/80 dark:border-slate-800/80">
+                      <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        compose.yml
+                        {activeEnvPreset.sourceLabel !== 'Preset' ? ` · ${activeEnvPreset.sourceLabel}` : ''}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handleOneClickEnvPreset('docker-compose', 'yaml')}
+                        aria-label="Copy compose.yml snippet"
+                        className={`px-2 py-1 rounded-md text-[11px] font-medium inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          copiedEnvPresetId === 'docker-compose'
+                            ? 'bg-emerald-600 text-white dark:bg-emerald-500 dark:text-[#0B0E14]'
+                            : 'bg-white dark:bg-[#161C29] border border-slate-200 dark:border-slate-700 text-[#111318] dark:text-slate-100 hover:border-[#1D4ED8] hover:text-[#1D4ED8] dark:hover:border-[#60A5FA] dark:hover:text-[#60A5FA]'
+                        }`}
+                      >
+                        {copiedEnvPresetId === 'docker-compose' ? (
+                          <Check className="w-3 h-3 shrink-0" aria-hidden="true" />
+                        ) : (
+                          <Copy className="w-3 h-3 shrink-0" aria-hidden="true" />
+                        )}
+                        <span>{copiedEnvPresetId === 'docker-compose' ? 'Copied' : 'Copy'}</span>
+                      </button>
+                    </div>
+                    <pre className="px-3 py-2.5 font-mono text-[11px] leading-relaxed text-[#111318] dark:text-slate-100 overflow-x-auto select-all">
+                      {activeEnvPreset.composeYaml}
+                    </pre>
+                  </div>
+                ) : (
+                  <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-[#F8F9FB] dark:bg-[#0E121B] pl-3 pr-1.5 py-1.5 flex items-center gap-2">
+                    <span
+                      aria-hidden="true"
+                      className="font-mono text-xs text-slate-400 dark:text-slate-500 select-none shrink-0"
+                    >
+                      $
+                    </span>
+                    <code
+                      title={activeEnvSnippet}
+                      className="flex-1 min-w-0 font-mono text-xs text-[#111318] dark:text-slate-100 truncate select-all"
+                    >
+                      {activeEnvSnippet}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => void handleOneClickEnvPreset(activeEnvPreset.id)}
+                      aria-label={`Copy ${activeEnvPreset.label} command: ${activeEnvSnippet}`}
+                      className={`px-2.5 py-1.5 rounded-md text-xs font-medium inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        copiedEnvPresetId === activeEnvPreset.id
+                          ? 'bg-emerald-600 text-white dark:bg-emerald-500 dark:text-[#0B0E14]'
+                          : 'bg-white dark:bg-[#161C29] border border-slate-200 dark:border-slate-700 text-[#111318] dark:text-slate-100 hover:border-[#1D4ED8] hover:text-[#1D4ED8] dark:hover:border-[#60A5FA] dark:hover:text-[#60A5FA]'
+                      }`}
+                    >
+                      {copiedEnvPresetId === activeEnvPreset.id ? (
+                        <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      )}
+                      <span>{copiedEnvPresetId === activeEnvPreset.id ? 'Copied' : 'Copy'}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
               {/* Dedicated Quick-Copy GitHub CLI (gh) Snippet Box */}
               <div className="mt-5 pt-5 border-t border-slate-100 dark:border-slate-800/80">
                 <div className="flex items-center justify-between gap-2 mb-2">
@@ -3694,33 +3844,41 @@ export default function RepoDetailView({
         </>
       )}
 
-      <ShareRepoModal
-        open={shareModalOpen}
-        app={currentStoreApp}
-        savedItem={savedItem}
-        currentTab={activeTab}
-        safeGitHubUrl={safeGitHubUrl}
-        user={user}
-        githubUsername={githubUsername}
-        onClose={() => setShareModalOpen(false)}
-        onOpenAuth={onOpenAuth}
-        onCopiedFeedback={(label, detail) => {
-          setShareStatus('copied');
-          showToastFeedback(label, detail);
-        }}
-      />
+      {shareModalOpen && (
+        <Suspense fallback={null}>
+          <ShareRepoModal
+            open={shareModalOpen}
+            app={currentStoreApp}
+            savedItem={savedItem}
+            currentTab={activeTab}
+            safeGitHubUrl={safeGitHubUrl}
+            user={user}
+            githubUsername={githubUsername}
+            onClose={() => setShareModalOpen(false)}
+            onOpenAuth={onOpenAuth}
+            onCopiedFeedback={(label, detail) => {
+              setShareStatus('copied');
+              showToastFeedback(label, detail);
+            }}
+          />
+        </Suspense>
+      )}
 
-      <ContributorsModal
-        open={contributorsModalOpen}
-        owner={owner}
-        repo={repo}
-        displayName={displayName}
-        contributors={contributors?.topContributors ?? []}
-        totalCount={contributors?.count ?? null}
-        isApproximate={contributors?.isApproximate}
-        contributorsGraphUrl={safeContributorsUrl}
-        onClose={() => setContributorsModalOpen(false)}
-      />
+      {contributorsModalOpen && (
+        <Suspense fallback={null}>
+          <ContributorsModal
+            open={contributorsModalOpen}
+            owner={owner}
+            repo={repo}
+            displayName={displayName}
+            contributors={contributors?.topContributors ?? []}
+            totalCount={contributors?.count ?? null}
+            isApproximate={contributors?.isApproximate}
+            contributorsGraphUrl={safeContributorsUrl}
+            onClose={() => setContributorsModalOpen(false)}
+          />
+        </Suspense>
+      )}
 
       {toastFeedback && (
         <div

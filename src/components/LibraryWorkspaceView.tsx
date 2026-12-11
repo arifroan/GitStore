@@ -53,6 +53,7 @@ import type { ActiveShareRoute } from '../lib/libraryShare';
 import { computeRepoHealth } from '../lib/repoHealth';
 import LibraryInsightsPanel from './LibraryInsightsPanel';
 import ShareLibraryModal from './ShareLibraryModal';
+import SpringCounterBadge from './SpringCounterBadge';
 
 interface LibraryWorkspaceViewProps {
   items: LibraryItem[];
@@ -918,9 +919,11 @@ export default function LibraryWorkspaceView({
                     }`}
                   >
                     <span className="truncate">{entry.label}</span>
-                    <span className="font-mono text-[11px] opacity-80 tabular-nums shrink-0">
-                      {entry.count}
-                    </span>
+                    <SpringCounterBadge
+                      count={entry.count}
+                      hideWhenZero={false}
+                      className="font-mono text-[11px] opacity-80 tabular-nums shrink-0"
+                    />
                   </button>
                 );
               })}
@@ -964,9 +967,11 @@ export default function LibraryWorkspaceView({
                             />
                           )}
                         </span>
-                        <span className="font-mono text-[11px] opacity-80 tabular-nums shrink-0">
-                          {colCount}
-                        </span>
+                        <SpringCounterBadge
+                          count={colCount}
+                          hideWhenZero={false}
+                          className="font-mono text-[11px] opacity-80 tabular-nums shrink-0"
+                        />
                       </button>
                     );
                   })}

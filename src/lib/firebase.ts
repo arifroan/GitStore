@@ -10,12 +10,17 @@ import {
   deleteDoc,
   deleteField,
   doc,
+  enableNetwork,
   getDoc,
   getDocs,
   getDocFromServer,
   getFirestore,
+  initializeFirestore,
   limit,
+  memoryLocalCache,
   onSnapshot,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   query,
   runTransaction,
   serverTimestamp,
@@ -24,6 +29,8 @@ import {
   updateDoc,
   where,
   writeBatch,
+  type Firestore,
+  type FirestoreSettings,
   type Unsubscribe,
   type WriteBatch,
 } from 'firebase/firestore';
@@ -31,6 +38,9 @@ import firebaseConfig from '../../firebase-applet-config.json';
 import type {
   AccountPrivacyMode,
   AchievementBadge,
+  AppSubmission,
+  AppSubmissionInput,
+  AppSubmissionUpdateInput,
   BlockedUserRecord,
   CategoryFeedSubscription,
   CollectionColor,
@@ -42,6 +52,7 @@ import type {
   MemberFollowRecord,
   MembershipLevel,
   ModerationReportInput,
+  PlatformId,
   ProfilePrivacySettings,
   ProfileSocialLinks,
   PublicActivitySummary,
@@ -152,7 +163,48 @@ async function compactSocialAvatarUrl(
 const app: FirebaseApp =
   getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+function createFirestoreDb(firebaseApp: FirebaseApp): Firestore {
+  const baseTransportSettings: FirestoreSettings = {
+    // Force HTTP long-polling so buffering proxies, VPNs, and preview iframes
+    // do not stall streaming WebChannel connections for 10s into offline mode.
+    experimentalForceLongPolling: true,
+    experimentalLongPollingOptions: {
+      timeoutSeconds: 20,
+    },
+  };
+
+  if (typeof window !== 'undefined' && 'indexedDB' in window) {
+    try {
+      return initializeFirestore(
+        firebaseApp,
+        {
+          ...baseTransportSettings,
+          localCache: persistentLocalCache({
+            tabManager: persistentMultipleTabManager(),
+          }),
+        },
+        firebaseConfig.firestoreDatabaseId
+      );
+    } catch {
+      // Fall through to memory cache or existing Firestore instance
+    }
+  }
+
+  try {
+    return initializeFirestore(
+      firebaseApp,
+      {
+        ...baseTransportSettings,
+        localCache: memoryLocalCache(),
+      },
+      firebaseConfig.firestoreDatabaseId
+    );
+  } catch {
+    return getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId);
+  }
+}
+
+export const db = createFirestoreDb(app);
 export const auth = getAuth(app);
 
 export const githubProvider = new GithubAuthProvider();
@@ -170,10 +222,28 @@ async function testConnection() {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return;
   }
+  const probe = () => getDocFromServer(doc(db, 'test', 'connection'));
   try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
+    await probe();
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
+      // Retry once after nudging the network transport in case cold boot hit a brief stall
+      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+        try {
+          await enableNetwork(db).catch(() => {});
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+          await probe();
+          return;
+        } catch (retryError) {
+          if (
+            retryError instanceof Error &&
+            retryError.message.includes('the client is offline')
+          ) {
+            console.error('Please check your Firebase configuration.');
+          }
+          return;
+        }
+      }
       console.error('Please check your Firebase configuration.');
     }
   }
@@ -242,6 +312,42 @@ function isFirestorePermissionError(error: unknown): boolean {
     /permission[-_ ]denied/i.test(code) ||
     /permission[-_ ]denied|missing or insufficient permissions/i.test(msg)
   );
+}
+
+function isFirestoreOfflineError(error: unknown): boolean {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code ?? '')
+      : '';
+  const msg = error instanceof Error ? error.message : String(error ?? '');
+  return (
+    /unavailable|failed-precondition/i.test(code) ||
+    /client is offline|could not reach cloud firestore backend|unavailable/i.test(msg)
+  );
+}
+
+/**
+ * Retries a Firestore read once after re-enabling network transport if a transient
+ * cold-start offline error occurred while the browser reports online connectivity.
+ */
+async function withOfflineNetworkRetry<T>(operation: () => Promise<T>): Promise<T> {
+  try {
+    return await operation();
+  } catch (firstError) {
+    if (
+      !isFirestoreOfflineError(firstError) ||
+      (typeof navigator !== 'undefined' && navigator.onLine === false)
+    ) {
+      throw firstError;
+    }
+    try {
+      await enableNetwork(db);
+    } catch {
+      // Ignore enableNetwork failures and still attempt one retry
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    return await operation();
+  }
 }
 
 /**
@@ -824,7 +930,7 @@ export async function ensureUserProfile(
   const provider = getProviderLabel(user);
 
   try {
-    const snap = await getDoc(userRef);
+    const snap = await withOfflineNetworkRetry(() => getDoc(userRef));
     if (!snap.exists()) {
       const payload: Record<string, unknown> = {
         uid: user.uid,
@@ -4995,3 +5101,351 @@ export async function deleteFeedSubscription(
     handleFirestoreError(error, OperationType.DELETE, subPath);
   }
 }
+
+// --- Community App Submissions (/appSubmissions/{repoKey}) ---
+
+const ALLOWED_SUBMISSION_CATEGORIES: ReadonlySet<Exclude<StoreCategory, 'All Apps'>> = new Set([
+  'Developer Tools',
+  'Desktop Apps',
+  'AI & Local ML',
+  'Creative & Media',
+  'CLI & Systems',
+  'Self-Hosted',
+  'Web & UI Frameworks',
+  'Databases & Backend',
+  'Security & Privacy',
+  'DevOps & Cloud',
+  'Mobile & Cross-Platform',
+  'Game Dev & 3D Graphics',
+  'Data Science & Engineering',
+  'Automation & AI Agents',
+]);
+
+const ALLOWED_SUBMISSION_PLATFORMS: ReadonlySet<Exclude<PlatformId, 'all'>> = new Set([
+  'macos',
+  'windows',
+  'linux',
+  'android',
+  'web',
+]);
+
+function sanitizeSubmissionPlatforms(
+  platforms: readonly string[] | null | undefined
+): Exclude<PlatformId, 'all'>[] {
+  const unique: Exclude<PlatformId, 'all'>[] = [];
+  for (const p of platforms ?? []) {
+    const clean = String(p).trim().toLowerCase() as Exclude<PlatformId, 'all'>;
+    if (ALLOWED_SUBMISSION_PLATFORMS.has(clean) && !unique.includes(clean)) {
+      unique.push(clean);
+    }
+    if (unique.length >= 5) break;
+  }
+  return unique.length > 0 ? unique : ['macos', 'windows', 'linux'];
+}
+
+function sanitizeSubmissionCategory(
+  category: string | null | undefined
+): Exclude<StoreCategory, 'All Apps'> {
+  const trimmed = (category ?? '').trim() as Exclude<StoreCategory, 'All Apps'>;
+  return ALLOWED_SUBMISSION_CATEGORIES.has(trimmed) ? trimmed : 'Developer Tools';
+}
+
+function sanitizeSubmissionAvatarUrl(value: string | null | undefined): string | null {
+  const trimmed = (value ?? '').trim().slice(0, 500);
+  if (!trimmed || trimmed.length < 9 || !/^https:\/\/[^\s]+$/i.test(trimmed)) {
+    return null;
+  }
+  return trimmed;
+}
+
+function parseAppSubmissionDoc(
+  docId: string,
+  data: Record<string, unknown>
+): AppSubmission | null {
+  const owner = String(data.owner ?? '').trim();
+  const repo = String(data.repo ?? '').trim();
+  if (!owner || !repo) return null;
+  const createdTs = data.createdAt instanceof Timestamp ? data.createdAt.toDate() : null;
+  const updatedTs = data.updatedAt instanceof Timestamp ? data.updatedAt.toDate() : null;
+  const rawPlatforms = Array.isArray(data.platforms)
+    ? data.platforms.map((item) => String(item))
+    : [];
+
+  return {
+    repoKey: String(data.repoKey ?? docId),
+    fullName: String(data.fullName ?? `${owner}/${repo}`),
+    owner,
+    repo,
+    name: clampString(String(data.name ?? repo), 120, repo),
+    tagline: clampString(String(data.tagline ?? ''), 180, 'Open-source GitHub application'),
+    description: clampString(String(data.description ?? ''), 500, ''),
+    category: sanitizeSubmissionCategory(String(data.category ?? 'Developer Tools')),
+    platforms: sanitizeSubmissionPlatforms(rawPlatforms),
+    language: clampString(String(data.language ?? 'Unknown'), 60, 'Unknown'),
+    license: clampString(String(data.license ?? 'Open Source'), 80, 'Open Source'),
+    stars: typeof data.stars === 'number' && Number.isFinite(data.stars) ? data.stars : 0,
+    defaultBranch: clampString(String(data.defaultBranch ?? 'main'), 100, 'main'),
+    latestVersion: clampString(String(data.latestVersion ?? 'main'), 60, 'main'),
+    homepage:
+      typeof data.homepage === 'string' && data.homepage.startsWith('https://')
+        ? data.homepage
+        : undefined,
+    installLabel:
+      typeof data.installLabel === 'string' && data.installLabel.trim()
+        ? data.installLabel.trim()
+        : undefined,
+    installCommand:
+      typeof data.installCommand === 'string' && data.installCommand.trim()
+        ? data.installCommand.trim()
+        : undefined,
+    avatarUrl:
+      typeof data.avatarUrl === 'string' && data.avatarUrl.startsWith('https://')
+        ? data.avatarUrl
+        : undefined,
+    submitterUid: String(data.submitterUid ?? ''),
+    submitterName: clampString(String(data.submitterName ?? 'Developer'), 60, 'Developer'),
+    submitterUsername:
+      typeof data.submitterUsername === 'string' && data.submitterUsername.trim()
+        ? data.submitterUsername.trim()
+        : undefined,
+    submitterNote:
+      typeof data.submitterNote === 'string' && data.submitterNote.trim()
+        ? data.submitterNote.trim()
+        : undefined,
+    status: 'published',
+    createdAt: createdTs ? createdTs.toISOString() : new Date().toISOString(),
+    updatedAt: updatedTs ? updatedTs.toISOString() : new Date().toISOString(),
+  };
+}
+
+/**
+ * Checks whether a GitHub repository has already been submitted under /appSubmissions/{repoKey}.
+ */
+export async function getAppSubmission(
+  owner: string,
+  repo: string
+): Promise<AppSubmission | null> {
+  const repoKey = toRepoCommunityKey(owner, repo);
+  const path = `appSubmissions/${repoKey}`;
+  try {
+    const snap = await getDoc(doc(db, 'appSubmissions', repoKey));
+    if (!snap.exists()) return null;
+    return parseAppSubmissionDoc(snap.id, snap.data() as Record<string, unknown>);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+/**
+ * Fetches published community app submissions (bounded to maxItems for quota efficiency).
+ */
+export async function fetchPublishedAppSubmissions(
+  maxItems = 40
+): Promise<AppSubmission[]> {
+  const path = 'appSubmissions';
+  try {
+    const q = query(
+      collection(db, 'appSubmissions'),
+      where('status', '==', 'published'),
+      limit(Math.min(Math.max(maxItems, 1), 60))
+    );
+    const snap = await getDocs(q);
+    const list = snap.docs
+      .map((docSnap) =>
+        parseAppSubmissionDoc(docSnap.id, docSnap.data() as Record<string, unknown>)
+      )
+      .filter((item): item is AppSubmission => Boolean(item));
+
+    list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    return list;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+/**
+ * Fetches submissions authored by the signed-in user.
+ */
+export async function fetchUserAppSubmissions(user: User): Promise<AppSubmission[]> {
+  const path = 'appSubmissions';
+  try {
+    const q = query(
+      collection(db, 'appSubmissions'),
+      where('submitterUid', '==', user.uid),
+      limit(40)
+    );
+    const snap = await getDocs(q);
+    const list = snap.docs
+      .map((docSnap) =>
+        parseAppSubmissionDoc(docSnap.id, docSnap.data() as Record<string, unknown>)
+      )
+      .filter((item): item is AppSubmission => Boolean(item));
+
+    list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    return list;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+/**
+ * Publishes a validated GitHub repository submission under /appSubmissions/{repoKey}.
+ */
+export async function createAppSubmission(
+  user: User,
+  input: AppSubmissionInput
+): Promise<AppSubmission> {
+  const safeOwner = clampString(input.owner, 100);
+  const safeRepo = clampString(input.repo, 100);
+  if (!SLUG_SEGMENT_REGEX.test(safeOwner) || !SLUG_SEGMENT_REGEX.test(safeRepo)) {
+    throw new Error('Invalid GitHub repository owner or name.');
+  }
+
+  const repoKey = toRepoCommunityKey(safeOwner, safeRepo);
+  const fullName = `${safeOwner}/${safeRepo}`;
+  const path = `appSubmissions/${repoKey}`;
+
+  const safeName = clampString(input.name, 120, safeRepo);
+  const safeTagline = clampString(input.tagline, 180);
+  if (safeTagline.length < 4) {
+    throw new Error('Please enter a short tagline of at least 4 characters.');
+  }
+  const safeDescription = clampString(input.description, 500, safeTagline);
+  const safeCategory = sanitizeSubmissionCategory(input.category);
+  const safePlatforms = sanitizeSubmissionPlatforms(input.platforms);
+  const safeLanguage = clampString(input.language, 60, 'Unknown');
+  const safeLicense = clampString(input.license, 80, 'Open Source');
+  const safeStars = Math.max(0, Math.min(10000000, Math.round(Number(input.stars) || 0)));
+  const safeBranch = clampString(input.defaultBranch, 100, 'main');
+  const safeVersion = clampString(input.latestVersion, 60, safeBranch);
+  const safeHomepage = sanitizeHttpsWebsiteUrl(input.homepage);
+  const safeInstallLabel = clampString(input.installLabel, 40);
+  const safeInstallCommand = clampString(input.installCommand, 240);
+  const safeAvatarUrl = sanitizeSubmissionAvatarUrl(input.avatarUrl);
+  const rawSubmitterName = clampString(input.submitterName, 60, 'Developer');
+  const safeSubmitterName = rawSubmitterName.includes('@')
+    ? rawSubmitterName.split('@')[0].slice(0, 60) || 'Developer'
+    : rawSubmitterName;
+  const safeSubmitterUsername =
+    input.submitterUsername && isValidCuratorSlug(input.submitterUsername)
+      ? input.submitterUsername.trim().toLowerCase()
+      : null;
+  const safeNote = clampString(input.submitterNote, 400);
+
+  await ensureUserProfile(user, null);
+
+  const payload: Record<string, unknown> = {
+    repoKey,
+    fullName,
+    owner: safeOwner,
+    repo: safeRepo,
+    name: safeName,
+    tagline: safeTagline,
+    description: safeDescription,
+    category: safeCategory,
+    platforms: safePlatforms,
+    language: safeLanguage,
+    license: safeLicense,
+    stars: safeStars,
+    defaultBranch: safeBranch,
+    latestVersion: safeVersion,
+    submitterUid: user.uid,
+    submitterName: safeSubmitterName,
+    status: 'published',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (safeHomepage) payload.homepage = safeHomepage;
+  if (safeInstallLabel) payload.installLabel = safeInstallLabel;
+  if (safeInstallCommand) payload.installCommand = safeInstallCommand;
+  if (safeAvatarUrl) payload.avatarUrl = safeAvatarUrl;
+  if (safeSubmitterUsername) payload.submitterUsername = safeSubmitterUsername;
+  if (safeNote) payload.submitterNote = safeNote;
+
+  try {
+    await withFreshTokenRetry(user, () => setDoc(doc(db, 'appSubmissions', repoKey), payload));
+    const nowIso = new Date().toISOString();
+    return {
+      repoKey,
+      fullName,
+      owner: safeOwner,
+      repo: safeRepo,
+      name: safeName,
+      tagline: safeTagline,
+      description: safeDescription,
+      category: safeCategory,
+      platforms: safePlatforms,
+      language: safeLanguage,
+      license: safeLicense,
+      stars: safeStars,
+      defaultBranch: safeBranch,
+      latestVersion: safeVersion,
+      homepage: safeHomepage ?? undefined,
+      installLabel: safeInstallLabel || undefined,
+      installCommand: safeInstallCommand || undefined,
+      avatarUrl: safeAvatarUrl ?? undefined,
+      submitterUid: user.uid,
+      submitterName: safeSubmitterName,
+      submitterUsername: safeSubmitterUsername ?? undefined,
+      submitterNote: safeNote || undefined,
+      status: 'published',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+/**
+ * Updates mutable curation fields on a submission owned by the signed-in user.
+ */
+export async function updateAppSubmission(
+  user: User,
+  repoKey: string,
+  updates: AppSubmissionUpdateInput
+): Promise<void> {
+  const path = `appSubmissions/${repoKey}`;
+  const safeName = clampString(updates.name, 120);
+  const safeTagline = clampString(updates.tagline, 180);
+  if (!safeName || safeTagline.length < 4) {
+    throw new Error('App name and a tagline (4+ characters) are required.');
+  }
+
+  const safeHomepage = sanitizeHttpsWebsiteUrl(updates.homepage);
+  const safeInstallLabel = clampString(updates.installLabel, 40);
+  const safeInstallCommand = clampString(updates.installCommand, 240);
+  const safeNote = clampString(updates.submitterNote, 400);
+
+  const payload: Record<string, unknown> = {
+    name: safeName,
+    tagline: safeTagline,
+    category: sanitizeSubmissionCategory(updates.category),
+    platforms: sanitizeSubmissionPlatforms(updates.platforms),
+    homepage: safeHomepage ?? deleteField(),
+    installLabel: safeInstallLabel ? safeInstallLabel : deleteField(),
+    installCommand: safeInstallCommand ? safeInstallCommand : deleteField(),
+    submitterNote: safeNote ? safeNote : deleteField(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await withFreshTokenRetry(user, () => updateDoc(doc(db, 'appSubmissions', repoKey), payload));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+/**
+ * Withdraws (deletes) a submission owned by the signed-in user.
+ */
+export async function deleteAppSubmission(user: User, repoKey: string): Promise<void> {
+  const path = `appSubmissions/${repoKey}`;
+  try {
+    await withFreshTokenRetry(user, () => deleteDoc(doc(db, 'appSubmissions', repoKey)));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+

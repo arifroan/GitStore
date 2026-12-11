@@ -1740,15 +1740,325 @@ apiRouter.get('/github/user/:username/profile', async (req: Request, res: Respon
   res.json(payload);
 });
 
+interface FallbackReleaseAsset {
+  id: number;
+  name: string;
+  label: string | null;
+  content_type: string;
+  size: number;
+  download_count: number;
+  browser_download_url: string;
+  updated_at: string;
+}
+
+interface FallbackRelease {
+  id: number;
+  tag_name: string;
+  name: string | null;
+  body: string | null;
+  html_url: string;
+  tarball_url: string | null;
+  zipball_url: string | null;
+  draft: boolean;
+  prerelease: boolean;
+  published_at: string;
+  assets: FallbackReleaseAsset[];
+}
+
+function decodeXmlEntities(input: string): string {
+  return input
+    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex: string) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&#(\d+);/g, (_m, dec: string) => {
+      const code = Number.parseInt(dec, 10);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&');
+}
+
+function stableHashInt(text: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0) % 900_000_000 + 100_000;
+}
+
+function parseHumanFileSizeToBytes(raw: string): number {
+  const match = raw.match(/(\d+(?:\.\d+)?)\s*(Bytes?|B|KB|KiB|MB|MiB|GB|GiB|TB|TiB)\b/i);
+  if (!match) return 0;
+  const value = Number.parseFloat(match[1]);
+  if (!Number.isFinite(value) || value < 0) return 0;
+  const unit = match[2].toLowerCase();
+  if (unit === 'b' || unit === 'byte' || unit === 'bytes') return Math.round(value);
+  if (unit === 'kb' || unit === 'kib') return Math.round(value * 1024);
+  if (unit === 'mb' || unit === 'mib') return Math.round(value * 1024 * 1024);
+  if (unit === 'gb' || unit === 'gib') return Math.round(value * 1024 * 1024 * 1024);
+  if (unit === 'tb' || unit === 'tib') return Math.round(value * 1024 * 1024 * 1024 * 1024);
+  return 0;
+}
+
+function htmlReleaseNotesToMarkdown(rawHtml: string): string {
+  if (!rawHtml) return '';
+  let md = rawHtml
+    .replace(/<pre[^>]*>\s*<code[^>]*>([\s\S]*?)<\/code>\s*<\/pre>/gi, (_m, code: string) => {
+      const clean = decodeXmlEntities(code.replace(/<[^>]+>/g, '')).trim();
+      return `\n\`\`\`\n${clean}\n\`\`\`\n`;
+    })
+    .replace(/<code[^>]*>([\s\S]*?)<\/code>/gi, (_m, code: string) => {
+      const clean = decodeXmlEntities(code.replace(/<[^>]+>/g, '')).trim();
+      return clean ? `\`${clean}\`` : '';
+    })
+    .replace(/<h1[^>]*>([\s\S]*?)<\/h1>/gi, '\n# $1\n')
+    .replace(/<h2[^>]*>([\s\S]*?)<\/h2>/gi, '\n## $1\n')
+    .replace(/<h3[^>]*>([\s\S]*?)<\/h3>/gi, '\n### $1\n')
+    .replace(/<h4[^>]*>([\s\S]*?)<\/h4>/gi, '\n#### $1\n')
+    .replace(
+      /<a\b[^>]*href=["'](https?:\/\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi,
+      (_m, href: string, label: string) => {
+        const cleanLabel = label.replace(/<[^>]+>/g, '').trim();
+        return cleanLabel ? `[${cleanLabel}](${href})` : href;
+      }
+    )
+    .replace(/<(?:strong|b)[^>]*>([\s\S]*?)<\/(?:strong|b)>/gi, '**$1**')
+    .replace(/<(?:em|i)[^>]*>([\s\S]*?)<\/(?:em|i)>/gi, '*$1*')
+    .replace(/<li[^>]*>([\s\S]*?)<\/li>/gi, '\n- $1')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:p|div|ul|ol|blockquote|section|tr)>/gi, '\n')
+    .replace(/<[^>]+>/g, '');
+
+  md = decodeXmlEntities(md)
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  return md;
+}
+
+async function fetchExpandedReleaseAssets(
+  owner: string,
+  repo: string,
+  tagName: string,
+  baseReleaseId: number
+): Promise<FallbackReleaseAsset[]> {
+  const url = `${GITHUB_WEB_ORIGIN}/${encodeURIComponent(owner)}/${encodeURIComponent(
+    repo
+  )}/releases/expanded_assets/${encodeURIComponent(tagName)}`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4500);
+  try {
+    const response = await fetch(url, {
+      headers: {
+        Accept: 'text/html',
+        'User-Agent': 'GitiStore-GitiHub/1.0',
+      },
+      signal: controller.signal,
+    });
+    if (!response.ok) return [];
+    const html = await response.text();
+    const assets: FallbackReleaseAsset[] = [];
+    const items = html.split(/<li\b[^>]*>/i).slice(1);
+
+    for (const chunk of items) {
+      const linkMatch = chunk.match(
+        /<a\b[^>]*href=["'](\/[^"']+\/releases\/download\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/i
+      );
+      if (!linkMatch) continue;
+
+      const relHref = decodeXmlEntities(linkMatch[1]);
+      const fullUrl = `${GITHUB_WEB_ORIGIN}${relHref}`;
+      const rawName = decodeXmlEntities(linkMatch[2].replace(/<[^>]+>/g, '')).trim();
+      const fallbackName = decodeURIComponent(relHref.split('/').pop() || '');
+      const name = rawName || fallbackName;
+      if (!name) continue;
+
+      // Extract human-readable size (e.g. "133 MB", "45.2 KB")
+      const sizeMatch = chunk.match(
+        />\s*(\d+(?:\.\d+)?\s*(?:Bytes?|KB|KiB|MB|MiB|GB|GiB|TB|TiB))\s*</i
+      );
+      const size = sizeMatch ? parseHumanFileSizeToBytes(sizeMatch[1]) : 0;
+
+      const timeMatch = chunk.match(/<relative-time[^>]*datetime=["']([^"']+)["']/i);
+      const updatedAt = timeMatch ? timeMatch[1] : '';
+
+      assets.push({
+        id: baseReleaseId * 100 + assets.length + 1,
+        name,
+        label: null,
+        content_type: 'application/octet-stream',
+        size,
+        download_count: 0,
+        browser_download_url: fullUrl,
+        updated_at: updatedAt,
+      });
+    }
+
+    return assets;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchGitHubReleasesAtomFallback(
+  owner: string,
+  repo: string,
+  options: { hydrateAssetsCount?: number } = {}
+): Promise<FallbackRelease[] | null> {
+  const hydrateAssetsCount = options.hydrateAssetsCount ?? 5;
+  const encodedOwner = encodeURIComponent(owner);
+  const encodedRepo = encodeURIComponent(repo);
+  const atomUrl = `${GITHUB_WEB_ORIGIN}/${encodedOwner}/${encodedRepo}/releases.atom`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6500);
+  try {
+    const response = await fetch(atomUrl, {
+      headers: {
+        Accept: 'application/atom+xml, application/xml, text/xml',
+        'User-Agent': 'GitiStore-GitiHub/1.0',
+      },
+      signal: controller.signal,
+    });
+    if (response.status === 404) return null;
+    if (!response.ok) return null;
+
+    const xml = await response.text();
+    if (!xml.includes('<feed')) return null;
+
+    const entries = xml.match(/<entry\b[\s\S]*?<\/entry>/gi) ?? [];
+    const parsed: FallbackRelease[] = [];
+
+    for (let idx = 0; idx < entries.length; idx += 1) {
+      const entry = entries[idx];
+      const hrefMatch = entry.match(/<link\b[^>]*href=["']([^"']+)["']/i);
+      const htmlUrl = hrefMatch ? decodeXmlEntities(hrefMatch[1]) : '';
+      const tagMatch = htmlUrl.match(/\/releases\/tag\/([^/?#]+)/i);
+      if (!tagMatch) continue;
+
+      let tagName = tagMatch[1];
+      try {
+        tagName = decodeURIComponent(tagName);
+      } catch {
+        // Keep raw tag if malformed URI sequence
+      }
+      if (!tagName) continue;
+
+      const titleMatch = entry.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+      const title = titleMatch ? decodeXmlEntities(titleMatch[1]).trim() : tagName;
+
+      const updatedMatch = entry.match(/<updated[^>]*>([\s\S]*?)<\/updated>/i);
+      const publishedAt = updatedMatch ? updatedMatch[1].trim() : '';
+
+      const contentMatch = entry.match(/<content[^>]*>([\s\S]*?)<\/content>/i);
+      const rawContent = contentMatch ? decodeXmlEntities(contentMatch[1]) : '';
+      const body = rawContent ? htmlReleaseNotesToMarkdown(rawContent) : '';
+
+      const id = stableHashInt(`${owner}/${repo}:${tagName}:${idx}`);
+      const prerelease = /(?:^|[-._])(alpha|beta|rc|canary|nightly|next|pre|preview|dev|snapshot)(?:[-._\d]|$)/i.test(
+        tagName
+      );
+
+      const encodedTag = encodeURIComponent(tagName);
+      parsed.push({
+        id,
+        tag_name: tagName,
+        name: title || tagName,
+        body: body || null,
+        html_url:
+          htmlUrl || `${GITHUB_WEB_ORIGIN}/${encodedOwner}/${encodedRepo}/releases/tag/${encodedTag}`,
+        tarball_url: `${GITHUB_WEB_ORIGIN}/${encodedOwner}/${encodedRepo}/archive/refs/tags/${encodedTag}.tar.gz`,
+        zipball_url: `${GITHUB_WEB_ORIGIN}/${encodedOwner}/${encodedRepo}/archive/refs/tags/${encodedTag}.zip`,
+        draft: false,
+        prerelease,
+        published_at: publishedAt,
+        assets: [],
+      });
+    }
+
+    if (hydrateAssetsCount > 0 && parsed.length > 0) {
+      // Prioritize the latest stable spotlight release + top recent releases
+      const indicesToHydrate = new Set<number>();
+      const firstStableIdx = parsed.findIndex((r) => !r.prerelease);
+      if (firstStableIdx >= 0) indicesToHydrate.add(firstStableIdx);
+      for (let i = 0; i < Math.min(hydrateAssetsCount, parsed.length); i += 1) {
+        indicesToHydrate.add(i);
+      }
+
+      await Promise.all(
+        Array.from(indicesToHydrate).map(async (relIdx) => {
+          const rel = parsed[relIdx];
+          if (!rel) return;
+          rel.assets = await fetchExpandedReleaseAssets(owner, repo, rel.tag_name, rel.id);
+        })
+      );
+    }
+
+    return parsed;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 apiRouter.get('/github/repo/:owner/:repo/releases', async (req: Request, res: Response) => {
   const { owner, repo } = req.params;
   if (!isValidSegment(owner) || !isValidSegment(repo)) {
     res.status(400).json({ error: 'Invalid repository owner or name.' });
     return;
   }
-  const result = await fetchGitHubJson(
-    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases?per_page=60`
-  );
+
+  const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+  const fallbackCacheKey = `releases-fallback:${owner.toLowerCase()}/${repo.toLowerCase()}`;
+  const apiPath = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases?per_page=60`;
+
+  if (forceRefresh) {
+    cache.delete(apiPath);
+    cache.delete(fallbackCacheKey);
+  }
+
+  const result = await fetchGitHubJson(apiPath);
+  if (result.status === 200 && Array.isArray(result.data)) {
+    res.json(result.data);
+    return;
+  }
+
+  // Fallback to GitHub's public Atom feed + expanded_assets HTML when REST API is rate-limited or unavailable
+  if (result.status !== 404) {
+    const cachedFallback = !forceRefresh ? getCached(fallbackCacheKey) : null;
+    if (cachedFallback && cachedFallback.status === 200 && Array.isArray(cachedFallback.data)) {
+      res.json(cachedFallback.data);
+      return;
+    }
+
+    const fallbackReleases = await fetchGitHubReleasesAtomFallback(owner, repo, {
+      hydrateAssetsCount: 5,
+    });
+    if (fallbackReleases !== null) {
+      setCached(fallbackCacheKey, 200, fallbackReleases, null, CACHE_TTL_MS);
+      res.json(fallbackReleases);
+      return;
+    }
+  }
+
+  if (result.status === 403 || result.status === 429) {
+    res.status(429).json({
+      error: 'GitHub API rate limit reached while loading releases. Please retry in a moment.',
+    });
+    return;
+  }
+
   res.status(result.status).json(result.data);
 });
 
@@ -1852,7 +2162,21 @@ apiRouter.post('/github/releases/latest-batch', async (req: Request, res: Respon
         }
         if (listRes.status === 404) {
           setCached(cacheKey, 200, null, null, CACHE_TTL_MS);
+          releases[key] = null;
+          return;
         }
+      }
+
+      // Fallback to rate-limit-free Atom feed when REST API is rate-limited or unavailable
+      const atomReleases = await fetchGitHubReleasesAtomFallback(owner, repo, {
+        hydrateAssetsCount: 0,
+      });
+      if (atomReleases !== null) {
+        const primary = atomReleases.find((r) => !r.prerelease) ?? atomReleases[0] ?? null;
+        const summary = primary ? normalizeLatestRelease(primary) : null;
+        setCached(cacheKey, 200, summary, null, CACHE_TTL_MS);
+        releases[key] = summary;
+        return;
       }
 
       releases[key] = null;

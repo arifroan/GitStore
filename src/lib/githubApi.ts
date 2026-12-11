@@ -849,9 +849,14 @@ export async function fetchGitHubUserStarredRepos(
   return handleApiResponse<GitHubUserStarredResponse>(res);
 }
 
-export async function fetchGitHubReleases(owner: string, repo: string): Promise<GitHubRelease[]> {
+export async function fetchGitHubReleases(
+  owner: string,
+  repo: string,
+  options?: { force?: boolean }
+): Promise<GitHubRelease[]> {
+  const qs = options?.force ? '?refresh=1' : '';
   const res = await fetch(
-    `/api/github/repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases`
+    `/api/github/repo/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases${qs}`
   );
   return handleApiResponse<GitHubRelease[]>(res);
 }

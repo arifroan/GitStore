@@ -1,4 +1,4 @@
-import { useId, useMemo } from 'react';
+import { memo, useId, useMemo } from 'react';
 import {
   Area,
   AreaChart,
@@ -122,7 +122,7 @@ function ReleaseSparklineTooltip({ active, payload }: ReleaseTooltipProps) {
   );
 }
 
-export default function ReleaseFrequencySparkline({
+const ReleaseFrequencySparkline = memo(function ReleaseFrequencySparkline({
   repoFullName,
   releases,
   loading = false,
@@ -289,4 +289,6 @@ export default function ReleaseFrequencySparkline({
       </div>
     </div>
   );
-}
+});
+
+export default ReleaseFrequencySparkline;

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Check, Loader2, Lock, UserCheck, X } from 'lucide-react';
 import type { FollowRequestRecord } from '../types/store';
 import { formatRelativeDate } from '../lib/githubApi';
+import SpringCounterBadge from './SpringCounterBadge';
 
 export interface FollowRequestsPanelProps {
   requests: FollowRequestRecord[];
@@ -69,9 +70,11 @@ export const FollowRequestsPanel: React.FC<FollowRequestsPanelProps> = ({
             {title}
           </h3>
         </div>
-        <span className="text-[11px] font-mono font-semibold tabular-nums px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-200/80 dark:border-blue-500/30">
-          {requests.length} pending
-        </span>
+        <SpringCounterBadge
+          count={requests.length}
+          format={(n) => `${n} pending`}
+          className="text-[11px] font-mono font-semibold tabular-nums px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-200/80 dark:border-blue-500/30"
+        />
       </div>
 
       <div className="divide-y divide-slate-100 dark:divide-slate-800/80">

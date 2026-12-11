@@ -7,8 +7,8 @@ import {
   Keyboard,
   Layers,
   LayoutGrid,
-  MessageSquareText,
   Moon,
+  PlusCircle,
   Rss,
   Sun,
   X,
@@ -215,8 +215,8 @@ export default function QuickSearchModal({
                 { label: 'Trending', path: '/trending', icon: Flame, keys: 'G T' },
                 { label: 'Categories', path: '/categories', icon: Layers, keys: 'G C' },
                 { label: 'Collections', path: '/collections', icon: FolderKanban },
+                { label: 'Submit App', path: '/submit', icon: PlusCircle },
                 { label: 'Feed Reader', path: '/feed', icon: Rss },
-                { label: 'Reviews', path: '/reviews', icon: MessageSquareText },
                 { label: 'Saved Library', path: '/my-apps', icon: Bookmark, keys: 'G L' },
               ].map((item) => {
                 const Icon = item.icon;

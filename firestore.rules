@@ -651,6 +651,139 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    // --- Validation Blueprint: AppSubmission ---
+    function isValidAppSubmission(data, repoKey) {
+      return data.keys().hasAll([
+          'repoKey',
+          'fullName',
+          'owner',
+          'repo',
+          'name',
+          'tagline',
+          'description',
+          'category',
+          'platforms',
+          'language',
+          'license',
+          'stars',
+          'defaultBranch',
+          'latestVersion',
+          'submitterUid',
+          'submitterName',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'repoKey',
+          'fullName',
+          'owner',
+          'repo',
+          'name',
+          'tagline',
+          'description',
+          'category',
+          'platforms',
+          'language',
+          'license',
+          'stars',
+          'defaultBranch',
+          'latestVersion',
+          'homepage',
+          'installLabel',
+          'installCommand',
+          'avatarUrl',
+          'submitterUid',
+          'submitterName',
+          'submitterUsername',
+          'submitterNote',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidRepoKey(data.repoKey)
+        && data.repoKey == repoKey
+        && isValidRepoSlug(data.fullName)
+        && data.owner is string
+        && data.owner.size() >= 1
+        && data.owner.size() <= 100
+        && data.owner.matches('^[A-Za-z0-9_.-]+$')
+        && data.repo is string
+        && data.repo.size() >= 1
+        && data.repo.size() <= 100
+        && data.repo.matches('^[A-Za-z0-9_.-]+$')
+        && data.fullName == data.owner + '/' + data.repo
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 120
+        && data.tagline is string
+        && data.tagline.size() >= 4
+        && data.tagline.size() <= 180
+        && data.description is string
+        && data.description.size() <= 500
+        && data.category is string
+        && data.category in [
+          'Developer Tools',
+          'Desktop Apps',
+          'AI & Local ML',
+          'Creative & Media',
+          'CLI & Systems',
+          'Self-Hosted',
+          'Web & UI Frameworks',
+          'Databases & Backend',
+          'Security & Privacy',
+          'DevOps & Cloud',
+          'Mobile & Cross-Platform',
+          'Game Dev & 3D Graphics',
+          'Data Science & Engineering',
+          'Automation & AI Agents'
+        ]
+        && data.platforms is list
+        && data.platforms.size() >= 1
+        && data.platforms.size() <= 5
+        && data.platforms.hasOnly(['macos', 'windows', 'linux', 'android', 'web'])
+        && data.language is string
+        && data.language.size() >= 1
+        && data.language.size() <= 60
+        && data.license is string
+        && data.license.size() >= 1
+        && data.license.size() <= 80
+        && data.stars is number
+        && data.stars >= 0
+        && data.stars <= 10000000
+        && data.defaultBranch is string
+        && data.defaultBranch.size() >= 1
+        && data.defaultBranch.size() <= 100
+        && data.latestVersion is string
+        && data.latestVersion.size() >= 1
+        && data.latestVersion.size() <= 60
+        && (!('homepage' in data) || (
+          data.homepage is string
+          && data.homepage.size() >= 9
+          && data.homepage.size() <= 240
+          && data.homepage.matches('^https://[^\\s]+$')
+        ))
+        && (!('installLabel' in data) || (data.installLabel is string && data.installLabel.size() >= 1 && data.installLabel.size() <= 40))
+        && (!('installCommand' in data) || (data.installCommand is string && data.installCommand.size() >= 1 && data.installCommand.size() <= 240))
+        && (!('avatarUrl' in data) || (
+          data.avatarUrl is string
+          && data.avatarUrl.size() >= 9
+          && data.avatarUrl.size() <= 500
+          && data.avatarUrl.matches('^https://[^\\s]+$')
+        ))
+        && isValidId(data.submitterUid)
+        && data.submitterUid == request.auth.uid
+        && data.submitterName is string
+        && data.submitterName.size() >= 1
+        && data.submitterName.size() <= 60
+        && (!('submitterUsername' in data) || isValidSlug(data.submitterUsername))
+        && (!('submitterNote' in data) || (data.submitterNote is string && data.submitterNote.size() <= 400))
+        && data.status is string
+        && data.status in ['published']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // --- Validation Blueprint: RepoReview ---
     function isValidRepoReview(data, repoKey, userId) {
       return data.keys().hasAll([
@@ -1973,6 +2106,50 @@ service cloud.firestore {
           && isValidId(itemId)
           && exists(/databases/$(database)/documents/users/$(userId));
       }
+    }
+
+    // --- Collection: /appSubmissions/{repoKey} ---
+    match /appSubmissions/{repoKey} {
+      allow get: if isValidRepoKey(repoKey);
+
+      // Pillar 8: Secure List Query — explicitly enforces published visibility or owner access
+      allow list: if resource.data.status == 'published'
+        || (isSignedIn() && resource.data.submitterUid == request.auth.uid);
+
+      allow create: if isVerifiedUser()
+        && isValidRepoKey(repoKey)
+        && isValidAppSubmission(incoming(), repoKey)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow update: if isVerifiedUser()
+        && isValidRepoKey(repoKey)
+        && isValidAppSubmission(incoming(), repoKey)
+        && existing().submitterUid == request.auth.uid
+        && incoming().repoKey == existing().repoKey
+        && incoming().fullName == existing().fullName
+        && incoming().owner == existing().owner
+        && incoming().repo == existing().repo
+        && incoming().submitterUid == existing().submitterUid
+        && incoming().status == existing().status
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name',
+          'tagline',
+          'category',
+          'platforms',
+          'homepage',
+          'installLabel',
+          'installCommand',
+          'submitterNote',
+          'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedUser()
+        && isValidRepoKey(repoKey)
+        && existing().submitterUid == request.auth.uid;
     }
   }
 }

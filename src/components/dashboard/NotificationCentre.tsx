@@ -3,6 +3,7 @@ import { Bell, Check, CheckCheck, Trash2 } from 'lucide-react';
 import type { FollowRequestRecord, UserNotification } from '../../types/store';
 import { formatRelativeDate } from '../../lib/githubApi';
 import { FollowRequestsPanel } from '../FollowRequestsPanel';
+import SpringCounterBadge from '../SpringCounterBadge';
 
 interface NotificationCentreProps {
   notifications: UserNotification[];
@@ -81,24 +82,36 @@ export default function NotificationCentre({
           <button
             type="button"
             onClick={() => setFilter('all')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer inline-flex items-center gap-1 ${
               filter === 'all'
                 ? 'bg-blue-50 text-blue-700 dark:bg-blue-500/15 dark:text-blue-400'
                 : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
             }`}
           >
-            All ({notifications.length})
+            <span>All</span>
+            <SpringCounterBadge
+              count={notifications.length}
+              hideWhenZero={false}
+              format={(n) => `(${n})`}
+              className="font-mono tabular-nums"
+            />
           </button>
           <button
             type="button"
             onClick={() => setFilter('unread')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer inline-flex items-center gap-1 ${
               filter === 'unread'
                 ? 'bg-blue-50 text-blue-700 dark:bg-blue-500/15 dark:text-blue-400'
                 : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
             }`}
           >
-            Unread ({unreadList.length})
+            <span>Unread</span>
+            <SpringCounterBadge
+              count={unreadList.length}
+              hideWhenZero={false}
+              format={(n) => `(${n})`}
+              className="font-mono tabular-nums"
+            />
           </button>
         </div>
 

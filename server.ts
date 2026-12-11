@@ -66,6 +66,7 @@ const SITEMAP_PATHS = [
   '/trending',
   '/alternatives',
   '/rankings',
+  '/submit',
   '/members',
   '/about',
   '/contact',

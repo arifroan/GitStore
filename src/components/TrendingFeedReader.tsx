@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import PageHeader from './PageHeader';
+import SpringCounterBadge from './SpringCounterBadge';
 import { CATEGORY_CATALOG, getCategoryBySlug } from '../lib/categories';
 import {
   buildTrendingRssUrl,
@@ -591,9 +592,11 @@ export default function TrendingFeedReader({
                     <Rss className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                     <span className="truncate">All Subscribed</span>
                   </span>
-                  <span className="font-mono text-[11px] tabular-nums shrink-0">
-                    {unreadCountByChannel.totalUnread}
-                  </span>
+                  <SpringCounterBadge
+                    count={unreadCountByChannel.totalUnread}
+                    hideWhenZero={false}
+                    className="font-mono text-[11px] tabular-nums shrink-0"
+                  />
                 </button>
 
                 <div className="my-1.5 border-t border-slate-100 dark:border-slate-800/80" />
@@ -617,15 +620,15 @@ export default function TrendingFeedReader({
                         className="flex-1 min-w-0 px-3 py-2 text-left text-xs font-medium flex items-center justify-between gap-2 cursor-pointer"
                       >
                         <span className="truncate">{sub.categoryName}</span>
-                        <span
+                        <SpringCounterBadge
+                          count={unread}
+                          hideWhenZero={false}
                           className={`font-mono text-[11px] tabular-nums shrink-0 ${
                             unread > 0
                               ? 'font-semibold text-[#1D4ED8] dark:text-[#60A5FA]'
                               : 'text-slate-400 dark:text-slate-500'
                           }`}
-                        >
-                          {unread}
-                        </span>
+                        />
                       </button>
                       <button
                         type="button"

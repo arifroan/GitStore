@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { memo, useMemo, useState } from 'react';
 import {
   AlertOctagon,
   AlertTriangle,
@@ -415,6 +415,26 @@ function renderSafeLink(
   );
 }
 
+// Ordered from most specific to general:
+// 1. Linked image inline: [![alt](img)](href)
+// 2. Linked image ref: [![alt][imgRef]][hrefRef]
+// 3. HTML linked image: <a href="..."><img ...></a>
+// 4. HTML image: <img ...>
+// 5. HTML link: <a href="...">label</a>
+// 6. Inline image: ![alt](url)
+// 7. Ref image: ![alt][ref]
+// 8. Inline link: [label](url)
+// 9. Ref link: [label][ref]
+// 10. Double-backtick inline code: ``code``
+// 11. Single-backtick inline code: `code`
+// 12. Bold + italic: ***text***
+// 13. Bold: **text** or __text__
+// 14. Strikethrough: ~~text~~
+// 15. Italic: *text* or word-bounded _text_
+// 16. Bare URL autolink: https://...
+const INLINE_TOKEN_REGEX =
+  /\[!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|\[!\[([^\]]*)\]\[([^\]]+)\]\]\[([^\]]+)\]|<a\b([^>]*)>\s*(<img\b[^>]*\/?>)\s*<\/a>|<img\b([^>]*)\/?>|<a\b([^>]*)>([\s\S]*?)<\/a>|!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|!\[([^\]]*)\]\[([^\]]*)\]|\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|\[([^\]]+)\]\[([^\]]*)\]|``([^`]+)``|`([^`]+)`|\*\*\*([^*]+)\*\*\*|\*\*([^*]+)\*\*|(?<![\w])__([^_]+)__(?![\w])|~~([^~]+)~~|\*([^*\n]+)\*|(?<![\w])_([^_\n]+)_(?![\w])|(https?:\/\/[^\s<>()[\]"'`]+[^\s<>()[\]"'`.,;:!?])/gi;
+
 function renderInline(
   text: string,
   ctx: RenderContext,
@@ -429,33 +449,13 @@ function renderInline(
   const cleaned = text.replace(/<!--[\s\S]*?-->/g, '');
   const nodes: React.ReactNode[] = [];
 
-  // Ordered from most specific to general:
-  // 1. Linked image inline: [![alt](img)](href)
-  // 2. Linked image ref: [![alt][imgRef]][hrefRef]
-  // 3. HTML linked image: <a href="..."><img ...></a>
-  // 4. HTML image: <img ...>
-  // 5. HTML link: <a href="...">label</a>
-  // 6. Inline image: ![alt](url)
-  // 7. Ref image: ![alt][ref]
-  // 8. Inline link: [label](url)
-  // 9. Ref link: [label][ref]
-  // 10. Double-backtick inline code: ``code``
-  // 11. Single-backtick inline code: `code`
-  // 12. Bold + italic: ***text***
-  // 13. Bold: **text** or __text__
-  // 14. Strikethrough: ~~text~~
-  // 15. Italic: *text* or word-bounded _text_
-  // 16. Bare URL autolink: https://...
-  const tokenRegex =
-    /\[!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|\[!\[([^\]]*)\]\[([^\]]+)\]\]\[([^\]]+)\]|<a\b([^>]*)>\s*(<img\b[^>]*\/?>)\s*<\/a>|<img\b([^>]*)\/?>|<a\b([^>]*)>([\s\S]*?)<\/a>|!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|!\[([^\]]*)\]\[([^\]]*)\]|\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|\[([^\]]+)\]\[([^\]]*)\]|``([^`]+)``|`([^`]+)`|\*\*\*([^*]+)\*\*\*|\*\*([^*]+)\*\*|(?<![\w])__([^_]+)__(?![\w])|~~([^~]+)~~|\*([^*\n]+)\*|(?<![\w])_([^_\n]+)_(?![\w])|(https?:\/\/[^\s<>()[\]"'`]+[^\s<>()[\]"'`.,;:!?])/gi;
-
   let lastIndex = 0;
-  let match: RegExpExecArray | null;
   let tokenIdx = 0;
 
-  while ((match = tokenRegex.exec(cleaned)) !== null) {
-    if (match.index > lastIndex) {
-      const plain = stripInlineHtmlTags(cleaned.slice(lastIndex, match.index));
+  for (const match of cleaned.matchAll(INLINE_TOKEN_REGEX)) {
+    const matchIndex = match.index ?? 0;
+    if (matchIndex > lastIndex) {
+      const plain = stripInlineHtmlTags(cleaned.slice(lastIndex, matchIndex));
       if (plain) nodes.push(plain);
     }
 
@@ -584,7 +584,7 @@ function renderInline(
       nodes.push(renderSafeLink(match[28], match[28], ctx, key));
     }
 
-    lastIndex = tokenRegex.lastIndex;
+    lastIndex = matchIndex + match[0].length;
   }
 
   if (lastIndex < cleaned.length) {
@@ -595,7 +595,7 @@ function renderInline(
   return nodes;
 }
 
-function CodeBlock({ language, code }: { language: string; code: string }) {
+const CodeBlock = memo(function CodeBlock({ language, code }: { language: string; code: string }) {
   const [copied, setCopied] = useState(false);
   const [wrapLines, setWrapLines] = useState(false);
 
@@ -703,7 +703,7 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
       </div>
     </div>
   );
-}
+});
 
 type CalloutKind = 'NOTE' | 'TIP' | 'IMPORTANT' | 'WARNING' | 'CAUTION';
 
@@ -1277,7 +1277,7 @@ function renderBlocks(
   return blocks;
 }
 
-export default function SafeMarkdown({
+const SafeMarkdown = memo(function SafeMarkdown({
   content,
   owner,
   repo,
@@ -1299,4 +1299,6 @@ export default function SafeMarkdown({
   }, [content, owner, repo, branch, idPrefix]);
 
   return <div className="max-w-none break-words">{blocks}</div>;
-}
+});
+
+export default SafeMarkdown;

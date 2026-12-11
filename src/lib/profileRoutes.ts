@@ -22,6 +22,7 @@ export type AppRouteView =
   | { kind: 'feed' }
   | { kind: 'alternatives' }
   | { kind: 'rankings' }
+  | { kind: 'submit' }
   | { kind: 'repo'; owner: string; repo: string }
   | { kind: 'app-slug'; slug: string }
   | { kind: 'members' }
@@ -120,6 +121,8 @@ export const RESERVED_USERNAMES = new Set<string>([
   'staff',
   'status',
   'store',
+  'submit',
+  'submit-app',
   'support',
   'system',
   'terms',
@@ -541,6 +544,9 @@ export function parseAppRoute(pathname: string, search = ''): AppRouteView {
   if (cleanPath === '/rankings' || cleanPath === '/top-100') {
     return { kind: 'rankings' };
   }
+  if (cleanPath === '/submit' || cleanPath === '/submit-app') {
+    return { kind: 'submit' };
+  }
   if (cleanPath === '/members') {
     return { kind: 'members' };
   }
@@ -793,6 +799,8 @@ export function getRouteDocumentTitle(route: AppRouteView): string {
       return `Open-Source Alternatives · ${suffix}`;
     case 'rankings':
       return `Top 100 GitHub Rankings · ${suffix}`;
+    case 'submit':
+      return `Submit an Open-Source App · ${suffix}`;
     case 'repo':
       return `${route.owner}/${route.repo} · ${suffix}`;
     case 'app-slug':

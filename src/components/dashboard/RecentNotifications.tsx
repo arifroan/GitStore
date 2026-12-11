@@ -3,6 +3,7 @@ import { ArrowUpRight, Bell, Check } from 'lucide-react';
 import type { UserNotification } from '../../types/store';
 import { formatRelativeDate } from '../../lib/githubApi';
 import { isPlainLeftClick } from '../../lib/profileRoutes';
+import SpringCounterBadge from '../SpringCounterBadge';
 
 interface RecentNotificationsProps {
   notifications: UserNotification[];
@@ -47,11 +48,11 @@ export default function RecentNotifications({
           <h3 className="text-sm font-display font-semibold text-slate-900 dark:text-white truncate">
             Recent Notifications
           </h3>
-          {unreadCount > 0 && (
-            <span className="font-mono tabular-nums text-[11px] font-semibold px-1.5 py-0.5 rounded bg-blue-600 text-white dark:bg-blue-500">
-              {unreadCount} unread
-            </span>
-          )}
+          <SpringCounterBadge
+            count={unreadCount}
+            format={(n) => `${n} unread`}
+            className="font-mono tabular-nums text-[11px] font-semibold px-1.5 py-0.5 rounded bg-blue-600 text-white dark:bg-blue-500"
+          />
         </div>
         <a
           href="/dashboard/notifications"

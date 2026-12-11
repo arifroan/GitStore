@@ -17,6 +17,8 @@ import {
   Menu,
   MessageSquareText,
   Moon,
+  Plus,
+  PlusCircle,
   Replace,
   Rss,
   Search,
@@ -30,6 +32,7 @@ import {
 } from 'lucide-react';
 import { useTheme } from '../contexts/ThemeContext';
 import { isPlainLeftClick } from '../lib/profileRoutes';
+import SpringCounterBadge from './SpringCounterBadge';
 
 export type HeaderActiveView =
   | 'store'
@@ -44,6 +47,7 @@ export type HeaderActiveView =
   | 'feed'
   | 'alternatives'
   | 'rankings'
+  | 'submit'
   | 'detail'
   | 'members'
   | 'public-profile'
@@ -86,6 +90,7 @@ interface HeaderProps {
   isInspectingRepo?: boolean;
   inspectedRepoLabel?: string | null;
   onNavigate: (path: string) => void;
+  onPrefetchRoute?: (path: string) => void;
   onOpenQuickSearch?: () => void;
   onOpenShortcuts?: () => void;
   onOpenRepoModal: () => void;
@@ -145,6 +150,7 @@ export default function Header({
   isInspectingRepo = false,
   inspectedRepoLabel = null,
   onNavigate,
+  onPrefetchRoute,
   onOpenQuickSearch,
   onOpenShortcuts,
   onOpenRepoModal,
@@ -227,6 +233,7 @@ export default function Header({
       active: activeView === 'alternatives',
     },
     { label: 'Top 100 Rankings', path: '/rankings', icon: Trophy, active: activeView === 'rankings' },
+    { label: 'Submit an App', path: '/submit', icon: PlusCircle, active: activeView === 'submit' },
   ];
 
   const mobileAccountLinks: Array<{
@@ -234,14 +241,14 @@ export default function Header({
     path: string;
     icon: typeof Home;
     active: boolean;
-    meta?: string;
+    count?: number;
   }> = [
     {
       label: 'My Saved Apps',
       path: '/my-apps',
       icon: Bookmark,
       active: activeView === 'my-apps',
-      meta: libraryCount > 0 ? String(libraryCount) : undefined,
+      count: libraryCount,
     },
     {
       label: 'Members Directory',
@@ -258,6 +265,7 @@ export default function Header({
         activeView.startsWith('dashboard-') ||
         activeView === 'login' ||
         activeView === 'register',
+      count: isSignedIn ? pendingAlertsCount : undefined,
     },
     {
       label: 'Settings Hub',
@@ -305,6 +313,7 @@ export default function Header({
       path: isSignedIn ? '/dashboard' : '/my-apps',
       icon: isSignedIn ? UserIcon : Bookmark,
       active: isSignedIn ? isAccountActive : isLibraryActive,
+      badgeCount: isSignedIn ? pendingAlertsCount : libraryCount,
     },
   ];
 
@@ -350,6 +359,8 @@ export default function Header({
                       key={item.path}
                       href={item.path}
                       onClick={handleLinkClick(item.path)}
+                      onMouseEnter={() => onPrefetchRoute?.(item.path)}
+                      onFocus={() => onPrefetchRoute?.(item.path)}
                       aria-current={isActive ? 'page' : undefined}
                       className={`py-1 transition-colors whitespace-nowrap shrink-0 underline-offset-[6px] ${
                         isActive
@@ -374,6 +385,8 @@ export default function Header({
                       key={item.path}
                       href={item.path}
                       onClick={handleLinkClick(item.path)}
+                      onMouseEnter={() => onPrefetchRoute?.(item.path)}
+                      onFocus={() => onPrefetchRoute?.(item.path)}
                       aria-current={isActive ? 'page' : undefined}
                       className={`py-1 transition-colors whitespace-nowrap shrink-0 underline-offset-[6px] ${
                         isActive
@@ -436,49 +449,75 @@ export default function Header({
             </button>
 
             {!isInspectingRepo && (
-              <a
-                href={isSignedIn ? '/dashboard' : '/login'}
-                onClick={handleLinkClick(isSignedIn ? '/dashboard' : '/login')}
-                aria-current={isAccountActive ? 'page' : undefined}
-                className={`hidden sm:inline-flex px-2.5 h-10 items-center justify-center gap-1.5 text-xs sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                  isAccountActive || activeView === 'login' || activeView === 'register'
-                    ? 'text-[#1D4ED8] dark:text-[#60A5FA] bg-blue-50/70 dark:bg-blue-950/35'
-                    : 'text-slate-700 dark:text-slate-200 hover:text-[#111318] dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/80'
-                }`}
-              >
-                {isSignedIn ? (
-                  <>
-                    <UserIcon className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Dashboard</span>
-                    {pendingAlertsCount > 0 && (
-                      <span
+              <>
+                <a
+                  href="/submit"
+                  onClick={handleLinkClick('/submit')}
+                  onMouseEnter={() => onPrefetchRoute?.('/submit')}
+                  onFocus={() => onPrefetchRoute?.('/submit')}
+                  aria-current={activeView === 'submit' ? 'page' : undefined}
+                  title="Submit an open-source app"
+                  className={`hidden md:inline-flex px-2.5 h-10 items-center justify-center gap-1.5 text-xs sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                    activeView === 'submit'
+                      ? 'text-[#1D4ED8] dark:text-[#60A5FA] bg-blue-50/70 dark:bg-blue-950/35'
+                      : 'text-slate-700 dark:text-slate-200 hover:text-[#111318] dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/80'
+                  }`}
+                >
+                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Submit</span>
+                </a>
+
+                <a
+                  href={isSignedIn ? '/dashboard' : '/login'}
+                  onClick={handleLinkClick(isSignedIn ? '/dashboard' : '/login')}
+                  onMouseEnter={() => onPrefetchRoute?.(isSignedIn ? '/dashboard' : '/login')}
+                  onFocus={() => onPrefetchRoute?.(isSignedIn ? '/dashboard' : '/login')}
+                  aria-current={isAccountActive ? 'page' : undefined}
+                  className={`hidden sm:inline-flex px-2.5 h-10 items-center justify-center gap-1.5 text-xs sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                    isAccountActive || activeView === 'login' || activeView === 'register'
+                      ? 'text-[#1D4ED8] dark:text-[#60A5FA] bg-blue-50/70 dark:bg-blue-950/35'
+                      : 'text-slate-700 dark:text-slate-200 hover:text-[#111318] dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/80'
+                  }`}
+                >
+                  {isSignedIn ? (
+                    <>
+                      <UserIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Dashboard</span>
+                      <SpringCounterBadge
+                        count={pendingAlertsCount}
+                        format={(n) => `(${n > 9 ? '9+' : n})`}
                         title={`${pendingAlertsCount} pending notification or follow request`}
                         className="ml-0.5 font-mono text-[11px] font-semibold text-[#1D4ED8] dark:text-[#60A5FA] tabular-nums"
-                      >
-                        ({pendingAlertsCount > 9 ? '9+' : pendingAlertsCount})
-                      </span>
-                    )}
-                  </>
-                ) : (
-                  <>
-                    <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Sign In</span>
-                  </>
-                )}
-              </a>
+                      />
+                    </>
+                  ) : (
+                    <>
+                      <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Sign In</span>
+                    </>
+                  )}
+                </a>
+              </>
             )}
 
             <a
               href="/my-apps"
               onClick={handleLinkClick('/my-apps')}
+              onMouseEnter={() => onPrefetchRoute?.('/my-apps')}
+              onFocus={() => onPrefetchRoute?.('/my-apps')}
               aria-current={isLibraryActive ? 'page' : undefined}
-              className={`px-3 sm:px-3.5 h-9 sm:h-10 inline-flex items-center justify-center text-xs sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+              className={`px-3 sm:px-3.5 h-9 sm:h-10 inline-flex items-center justify-center gap-1 text-xs sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 tabular-nums ${
                 isLibraryActive
                   ? 'bg-[#1D4ED8] text-white dark:bg-[#2563EB] dark:text-white'
                   : 'text-white bg-[#111318] hover:bg-[#1D4ED8] dark:bg-slate-100 dark:text-[#0B0E14] dark:hover:bg-[#3B82F6] dark:hover:text-white'
               }`}
             >
-              Library{libraryCount > 0 ? ` (${libraryCount})` : ''}
+              <span>Library</span>
+              <SpringCounterBadge
+                count={libraryCount}
+                format={(n) => `(${n})`}
+                className="font-mono text-[11px] sm:text-xs font-semibold tabular-nums"
+              />
             </a>
 
             {!isInspectingRepo && (
@@ -510,6 +549,7 @@ export default function Header({
           <div className="grid grid-cols-4 h-12">
             {bottomNavItems.map((item) => {
               const Icon = item.icon;
+              const badgeCount = 'badgeCount' in item ? item.badgeCount : 0;
               return (
                 <a
                   key={item.path}
@@ -522,7 +562,16 @@ export default function Header({
                       : 'text-slate-500 dark:text-slate-400'
                   }`}
                 >
-                  <Icon className="w-4 h-4" aria-hidden="true" />
+                  <span className="relative inline-flex items-center justify-center">
+                    <Icon className="w-4 h-4" aria-hidden="true" />
+                    {typeof badgeCount === 'number' && (
+                      <SpringCounterBadge
+                        count={badgeCount}
+                        format={(n) => (n > 99 ? '99+' : String(n))}
+                        className="absolute -top-1.5 -right-3.5 min-w-[15px] h-[15px] px-1 rounded-full bg-[#1D4ED8] dark:bg-[#3B82F6] text-white font-mono text-[9px] font-semibold leading-none tabular-nums"
+                      />
+                    )}
+                  </span>
                   <span className="truncate max-w-full px-1 leading-none">{item.label}</span>
                 </a>
               );
@@ -618,10 +667,11 @@ export default function Header({
                           <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
                           <span className="truncate">{item.label}</span>
                         </span>
-                        {item.meta && (
-                          <span className="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
-                            {item.meta}
-                          </span>
+                        {typeof item.count === 'number' && (
+                          <SpringCounterBadge
+                            count={item.count}
+                            className="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums shrink-0"
+                          />
                         )}
                       </a>
                     );

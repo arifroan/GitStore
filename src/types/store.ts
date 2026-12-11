@@ -1100,3 +1100,67 @@ export interface CategoryFeedSubscription {
   createdAt: string;
   updatedAt: string;
 }
+
+export type AppSubmissionStatus = 'published';
+
+export interface AppSubmission {
+  repoKey: string;
+  fullName: string;
+  owner: string;
+  repo: string;
+  name: string;
+  tagline: string;
+  description: string;
+  category: Exclude<StoreCategory, 'All Apps'>;
+  platforms: Exclude<PlatformId, 'all'>[];
+  language: string;
+  license: string;
+  stars: number;
+  defaultBranch: string;
+  latestVersion: string;
+  homepage?: string;
+  installLabel?: string;
+  installCommand?: string;
+  avatarUrl?: string;
+  submitterUid: string;
+  submitterName: string;
+  submitterUsername?: string;
+  submitterNote?: string;
+  status: AppSubmissionStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AppSubmissionInput {
+  owner: string;
+  repo: string;
+  name: string;
+  tagline: string;
+  description: string;
+  category: Exclude<StoreCategory, 'All Apps'>;
+  platforms: Exclude<PlatformId, 'all'>[];
+  language: string;
+  license: string;
+  stars: number;
+  defaultBranch: string;
+  latestVersion: string;
+  homepage?: string;
+  installLabel?: string;
+  installCommand?: string;
+  avatarUrl?: string;
+  submitterName: string;
+  submitterUsername?: string | null;
+  submitterNote?: string;
+}
+
+export interface AppSubmissionUpdateInput {
+  name: string;
+  tagline: string;
+  category: Exclude<StoreCategory, 'All Apps'>;
+  platforms: Exclude<PlatformId, 'all'>[];
+  homepage?: string;
+  installLabel?: string;
+  installCommand?: string;
+  submitterNote?: string;
+}
+

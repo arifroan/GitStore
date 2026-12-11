@@ -13,6 +13,7 @@ import {
 import type { LibraryCollection, LibraryItem } from '../../types/store';
 import { formatCompactNumber, formatRelativeDate } from '../../lib/githubApi';
 import { COLLECTION_COLOR_STYLES } from './types';
+import SpringCounterBadge from '../SpringCounterBadge';
 
 interface DashboardAppsSectionProps {
   items: LibraryItem[];
@@ -102,19 +103,19 @@ export default function DashboardAppsSection({
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] p-3.5">
           <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">Total Saved</span>
           <p className="mt-1 text-xl font-display font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-            {items.length}
+            <SpringCounterBadge count={items.length} hideWhenZero={false} />
           </p>
         </div>
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] p-3.5">
           <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">Pinned</span>
           <p className="mt-1 text-xl font-display font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-            {pinnedCount}
+            <SpringCounterBadge count={pinnedCount} hideWhenZero={false} />
           </p>
         </div>
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] p-3.5">
           <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">Wishlisted</span>
           <p className="mt-1 text-xl font-display font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-            {wishlistedCount}
+            <SpringCounterBadge count={wishlistedCount} hideWhenZero={false} />
           </p>
         </div>
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] p-3.5 flex flex-col justify-between">
