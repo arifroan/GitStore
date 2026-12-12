@@ -399,6 +399,10 @@ export default function TrendingReposSection({
             <div className="rounded-xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#121620] divide-y divide-slate-100 dark:divide-slate-800/80 overflow-hidden">
               {visibleItems.map((item) => {
                 const storeApp = mapTrendingItemToStoreApp(item);
+                const sparklineData = sparklines[item.fullName];
+                const isSparklineLoading =
+                  loadingSparklines.has(item.fullName) &&
+                  sparklineData === undefined;
                 return (
                   <AppCard
                     key={`${since}-${item.fullName}`}
@@ -410,7 +414,9 @@ export default function TrendingReposSection({
                       starsDelta: item.starsToday,
                       periodSuffix: activePeriod.suffix,
                     }}
-                    showStarSparkline={false}
+                    showStarSparkline
+                    sparklineData={sparklineData}
+                    sparklineLoading={isSparklineLoading}
                     isSaved={savedSet.has(item.fullName)}
                     isCompared={comparedSet.has(item.fullName)}
                     onSelect={onSelectRepo}

@@ -158,7 +158,7 @@ export default function AppCard({
   const cardRef = useRef<HTMLElement | null>(null);
   const fullName = `${app.owner}/${app.repo}`;
   const isExternalSparkline = sparklineData !== undefined || sparklineLoading;
-  const shouldShowSparkline = showStarSparkline && layout === 'grid';
+  const shouldShowSparkline = showStarSparkline;
 
   useEffect(() => {
     return () => {
@@ -353,8 +353,19 @@ export default function AppCard({
           </div>
         </div>
 
-        {/* Right: Tabular Metrics + Inline Quick Actions */}
-        <div className="flex items-center justify-between lg:justify-end gap-3 shrink-0 pt-2 lg:pt-0 border-t lg:border-t-0 border-slate-100 dark:border-slate-800/70">
+        {/* Right: 30d Star Velocity Sparkline + Tabular Metrics + Inline Quick Actions */}
+        <div className="flex items-center justify-between lg:justify-end gap-3.5 shrink-0 pt-2 lg:pt-0 border-t lg:border-t-0 border-slate-100 dark:border-slate-800/70">
+          {showStarSparkline && (
+            <div className="hidden md:block">
+              <StarGrowthSparkline
+                repoFullName={fullName}
+                data={resolvedSparklineData}
+                loading={resolvedSparklineLoading}
+                variant="inline"
+              />
+            </div>
+          )}
+
           <div className="flex items-center gap-2 font-mono text-xs text-slate-700 dark:text-slate-300 tabular-nums whitespace-nowrap">
             <span>{formatCompactNumber(app.stars)} stars</span>
             {variant === 'trending' && typeof app.forks === 'number' && (

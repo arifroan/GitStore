@@ -6,7 +6,7 @@ import {
   toSafeExternalUrl,
   type AssetPlatform,
 } from './githubApi';
-import type { DetectedOS } from './installSuggestions';
+import { pickBestReleaseAssetForOS, type DetectedOS } from './installSuggestions';
 
 export type ReleasePlatformFilter = 'all' | AssetPlatform;
 
@@ -58,6 +58,128 @@ export function buildGitHubCompareUrl(
     repo
   )}/compare/${encodeURIComponent(baseTag)}...${encodeURIComponent(headTag)}`;
   return toSafeExternalUrl(raw);
+}
+
+export function getTagSourceZipUrl(
+  owner: string,
+  repo: string,
+  tagName: string
+): string | null {
+  if (!owner || !repo || !tagName) return null;
+  return toSafeExternalUrl(
+    `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(
+      repo
+    )}/archive/refs/tags/${encodeURIComponent(tagName)}.zip`
+  );
+}
+
+export function getTagSourceTarUrl(
+  owner: string,
+  repo: string,
+  tagName: string
+): string | null {
+  if (!owner || !repo || !tagName) return null;
+  return toSafeExternalUrl(
+    `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(
+      repo
+    )}/archive/refs/tags/${encodeURIComponent(tagName)}.tar.gz`
+  );
+}
+
+function isNonDownloadableMetaAsset(name: string): boolean {
+  const lower = name.toLowerCase();
+  return (
+    /\.(sha256|sha512|md5|sig|asc|sbom|blockmap|yml|yaml|json|txt)$/i.test(lower) ||
+    lower.includes('checksum')
+  );
+}
+
+export interface DirectReleaseDownload {
+  url: string;
+  filename: string;
+  platformLabel: string;
+  sizeLabel: string | null;
+  downloadTimeLabel: string | null;
+  downloadsLabel: string | null;
+  isBinary: boolean;
+  isOsMatch: boolean;
+  assetId: number | null;
+  sourceZipUrl: string | null;
+  sourceTarUrl: string | null;
+  sourceZipFilename: string;
+  sourceTarFilename: string;
+}
+
+export function resolveDirectReleaseDownload(params: {
+  release: GitHubRelease;
+  owner: string;
+  repo: string;
+  os: DetectedOS;
+  selectedAssetId?: number | null;
+}): DirectReleaseDownload | null {
+  const { release, owner, repo, os, selectedAssetId = null } = params;
+  const sourceZipUrl = getTagSourceZipUrl(owner, repo, release.tag_name);
+  const sourceTarUrl = getTagSourceTarUrl(owner, repo, release.tag_name);
+  const safeTagFile = release.tag_name.replace(/[^A-Za-z0-9._-]+/g, '-');
+  const sourceZipFilename = `${repo}-${safeTagFile}.zip`;
+  const sourceTarFilename = `${repo}-${safeTagFile}.tar.gz`;
+
+  const assets = Array.isArray(release.assets) ? release.assets : [];
+  const explicitAsset =
+    selectedAssetId !== null ? assets.find((a) => a.id === selectedAssetId) ?? null : null;
+  const osMatchedAsset = explicitAsset ? null : pickBestReleaseAssetForOS(assets, os);
+
+  let chosenAsset: GitHubReleaseAsset | null = explicitAsset ?? osMatchedAsset;
+  const isOsMatch = Boolean(osMatchedAsset && !explicitAsset);
+
+  if (!chosenAsset && assets.length > 0) {
+    const downloadable = assets.filter(
+      (a) => !isNonDownloadableMetaAsset(a.name) && Boolean(toSafeExternalUrl(a.browser_download_url))
+    );
+    const pool = downloadable.length > 0 ? downloadable : assets;
+    chosenAsset = [...pool].sort((a, b) => (b.download_count || 0) - (a.download_count || 0))[0] ?? null;
+  }
+
+  if (chosenAsset) {
+    const safeAssetUrl = toSafeExternalUrl(chosenAsset.browser_download_url);
+    if (safeAssetUrl) {
+      const platform = detectAssetPlatform(chosenAsset.name);
+      return {
+        url: safeAssetUrl,
+        filename: chosenAsset.name,
+        platformLabel: RELEASE_PLATFORM_SHORT_LABELS[platform],
+        sizeLabel: chosenAsset.size > 0 ? formatBytes(chosenAsset.size) : null,
+        downloadTimeLabel: chosenAsset.size > 0 ? estimateDownloadTime(chosenAsset.size) : null,
+        downloadsLabel:
+          chosenAsset.download_count > 0 ? formatCompactNumber(chosenAsset.download_count) : null,
+        isBinary: true,
+        isOsMatch,
+        assetId: chosenAsset.id,
+        sourceZipUrl,
+        sourceTarUrl,
+        sourceZipFilename,
+        sourceTarFilename,
+      };
+    }
+  }
+
+  if (!sourceZipUrl) return null;
+
+  return {
+    url: sourceZipUrl,
+    filename: sourceZipFilename,
+    platformLabel: 'Source Archive',
+    sizeLabel: null,
+    downloadTimeLabel: null,
+    downloadsLabel: null,
+    isBinary: false,
+    isOsMatch: false,
+    assetId: null,
+    sourceZipUrl,
+    sourceTarUrl,
+    sourceZipFilename,
+    sourceTarFilename,
+  };
 }
 
 /**

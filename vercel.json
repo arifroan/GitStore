@@ -28,6 +28,19 @@
           "value": "same-origin-allow-popups"
         }
       ]
+    },
+    {
+      "source": "/ads.txt",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "text/plain; charset=utf-8"
+        },
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=3600"
+        }
+      ]
     }
   ],
   "rewrites": [
@@ -36,7 +49,7 @@
       "destination": "/api/index"
     },
     {
-      "source": "/((?!api/).*)",
+      "source": "/((?!api/|assets/|ads\\.txt$|robots\\.txt$|sitemap\\.xml$|favicon\\.ico$).*)",
       "destination": "/index.html"
     }
   ]

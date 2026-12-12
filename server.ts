@@ -102,12 +102,23 @@ function resolvePublicOrigin(req: Request): string {
   return `${proto}://${host}`;
 }
 
+const ADS_TXT_CONTENT = 'google.com, pub-3176804811799989, DIRECT, f08c47fec0942fa0\n';
+
+app.get('/ads.txt', (_req: Request, res: Response) => {
+  res
+    .status(200)
+    .set('Cache-Control', 'public, max-age=3600')
+    .type('text/plain; charset=utf-8')
+    .send(ADS_TXT_CONTENT);
+});
+
 app.get('/robots.txt', (req: Request, res: Response) => {
   const origin = resolvePublicOrigin(req);
   res.type('text/plain; charset=utf-8').send(
     [
       'User-agent: *',
       'Allow: /',
+      'Allow: /ads.txt',
       'Disallow: /api/',
       'Disallow: /login',
       'Disallow: /register',

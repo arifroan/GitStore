@@ -21,6 +21,7 @@ import {
   Package,
   Scale,
   Share2,
+  ShieldCheck,
   Star,
   Terminal,
   ThumbsUp,
@@ -123,6 +124,8 @@ import {
   buildEnvironmentInstallerPresets,
   buildInstallSuggestions,
   detectUserOS,
+  extractReadmeInstallationSection,
+  getArtifactInstallGuide,
   OS_LABELS,
   type DetectedOS,
   type EnvPresetId,
@@ -395,6 +398,9 @@ export default function RepoDetailView({
   const [targetInstallOS, setTargetInstallOS] = useState<DetectedOS>(detectedOS);
   const [installMethodId, setInstallMethodId] = useState<string>('');
   const [copiedCmd, setCopiedCmd] = useState(false);
+  const [installStepsOpen, setInstallStepsOpen] = useState(false);
+  const [copiedVerifyCmd, setCopiedVerifyCmd] = useState(false);
+  const [sidebarToolTab, setSidebarToolTab] = useState<'presets' | 'gh'>('presets');
   const [activeEnvPresetId, setActiveEnvPresetId] = useState<EnvPresetId>('docker-compose');
   const [dockerPresetFormat, setDockerPresetFormat] = useState<'cli' | 'yaml'>('cli');
   const [copiedEnvPresetId, setCopiedEnvPresetId] = useState<EnvPresetId | null>(null);
@@ -407,6 +413,7 @@ export default function RepoDetailView({
   const shareToastTimerRef = useRef<number | null>(null);
   const cloneCopiedTimerRef = useRef<number | null>(null);
   const cmdCopiedTimerRef = useRef<number | null>(null);
+  const verifyCmdTimerRef = useRef<number | null>(null);
   const envPresetCopiedTimerRef = useRef<number | null>(null);
   const ghCliCopiedTimerRef = useRef<number | null>(null);
   const copyLinkTimerRef = useRef<number | null>(null);
@@ -494,6 +501,10 @@ export default function RepoDetailView({
       window.clearTimeout(cmdCopiedTimerRef.current);
       cmdCopiedTimerRef.current = null;
     }
+    if (verifyCmdTimerRef.current !== null) {
+      window.clearTimeout(verifyCmdTimerRef.current);
+      verifyCmdTimerRef.current = null;
+    }
     if (envPresetCopiedTimerRef.current !== null) {
       window.clearTimeout(envPresetCopiedTimerRef.current);
       envPresetCopiedTimerRef.current = null;
@@ -514,6 +525,9 @@ export default function RepoDetailView({
     setLatestChangelogViewMode('formatted');
     setChangelogCopied(false);
     setInstallMethodId('');
+    setInstallStepsOpen(false);
+    setCopiedVerifyCmd(false);
+    setSidebarToolTab('presets');
     setTargetInstallOS(detectedOS);
     setFailedHeaderContributorAvatars({});
     setContributorsModalOpen(false);
@@ -785,6 +799,14 @@ export default function RepoDetailView({
 
   const readmeHeadings = useMemo(() => extractMarkdownHeadings(readme), [readme]);
   const readmeReadMinutes = useMemo(() => estimateMarkdownReadMinutes(readme), [readme]);
+  const readmeInstallSection = useMemo(() => extractReadmeInstallationSection(readme), [readme]);
+  const readmeInstallSlug = useMemo(() => {
+    if (!readmeInstallSection) return null;
+    const matched = readmeHeadings.find(
+      (h) => h.text.trim().toLowerCase() === readmeInstallSection.heading.trim().toLowerCase()
+    );
+    return matched?.slug || readmeInstallSection.slug;
+  }, [readmeInstallSection, readmeHeadings]);
 
   // Latest release and grouped binary assets
   const latestRelease = useMemo(() => {
@@ -1027,6 +1049,34 @@ export default function RepoDetailView({
   const activeInstallCommand =
     activeInstallSuggestion?.command || `git clone https://github.com/${owner}/${repo}.git`;
 
+  const activeInstallPrompt = useMemo(() => {
+    const lower = activeInstallCommand.trim().toLowerCase();
+    if (
+      lower.startsWith('winget ') ||
+      lower.startsWith('choco ') ||
+      lower.startsWith('scoop ') ||
+      lower.startsWith('irm ') ||
+      lower.startsWith('iwr ')
+    ) {
+      return 'PS>';
+    }
+    return '$';
+  }, [activeInstallCommand]);
+
+  const selectedArtifactInstallGuide = useMemo(
+    () =>
+      selectedAsset
+        ? getArtifactInstallGuide(
+            selectedAsset.name,
+            selectedAsset.browser_download_url,
+            targetInstallOS,
+            repo,
+            latestRelease?.tag_name
+          )
+        : null,
+    [selectedAsset, targetInstallOS, repo, latestRelease?.tag_name]
+  );
+
   const envInstallerPresets = useMemo(
     () =>
       buildEnvironmentInstallerPresets({
@@ -1076,6 +1126,9 @@ export default function RepoDetailView({
       }
       if (cmdCopiedTimerRef.current !== null) {
         window.clearTimeout(cmdCopiedTimerRef.current);
+      }
+      if (verifyCmdTimerRef.current !== null) {
+        window.clearTimeout(verifyCmdTimerRef.current);
       }
       if (envPresetCopiedTimerRef.current !== null) {
         window.clearTimeout(envPresetCopiedTimerRef.current);
@@ -1133,6 +1186,22 @@ export default function RepoDetailView({
         cmdCopiedTimerRef.current = null;
       }, 2200);
       showToastFeedback('Copied!', activeInstallCommand);
+    }
+  };
+
+  const handleCopyVerifyCommand = async () => {
+    if (!selectedArtifactInstallGuide) return;
+    const ok = await copyTextWithFallback(selectedArtifactInstallGuide.verifyCommand);
+    if (ok) {
+      setCopiedVerifyCmd(true);
+      if (verifyCmdTimerRef.current !== null) {
+        window.clearTimeout(verifyCmdTimerRef.current);
+      }
+      verifyCmdTimerRef.current = window.setTimeout(() => {
+        setCopiedVerifyCmd(false);
+        verifyCmdTimerRef.current = null;
+      }, 2200);
+      showToastFeedback('Verification command copied', selectedArtifactInstallGuide.verifyCommand);
     }
   };
 
@@ -2664,14 +2733,34 @@ export default function RepoDetailView({
                         </p>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => setActiveTab('readme')}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-[#111318] dark:bg-slate-100 text-white dark:text-[#111318] hover:bg-[#1D4ED8] dark:hover:bg-[#3B82F6] dark:hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        <span>Open README</span>
-                        <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {!readmeLoading && readmeInstallSection && readmeInstallSlug && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              handleSelectTab('readme');
+                              window.setTimeout(() => {
+                                const el = document.getElementById(`readme-${readmeInstallSlug}`);
+                                if (el) {
+                                  el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                                }
+                              }, 80);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-[#F8F9FB] dark:bg-[#0E121B] text-[#111318] dark:text-slate-100 hover:border-[#1D4ED8] hover:text-[#1D4ED8] dark:hover:border-[#60A5FA] dark:hover:text-[#60A5FA] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            <Terminal className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            <span>Installation Guide</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleSelectTab('readme')}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-[#111318] dark:bg-slate-100 text-white dark:text-[#111318] hover:bg-[#1D4ED8] dark:hover:bg-[#3B82F6] dark:hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <span>Open README</span>
+                          <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
                     </div>
 
                     {!readmeLoading && readmeHeadings.length > 0 && (
@@ -2768,6 +2857,13 @@ export default function RepoDetailView({
                   loading={releasesLoading}
                   error={releasesError}
                   onRetry={() => void handleRetryReleases()}
+                  primaryLanguage={repoData?.language || initialApp?.language}
+                  languages={languages}
+                  topics={repoData?.topics ?? []}
+                  category={initialApp?.category}
+                  platforms={initialApp?.platforms}
+                  readme={readme}
+                  installHint={initialApp?.installHint}
                 />
               )}
 
@@ -3352,7 +3448,13 @@ export default function RepoDetailView({
                 </div>
 
                 <div className="flex items-stretch gap-2">
-                  <div className="flex-1 min-w-0 rounded-lg border border-slate-200 dark:border-slate-800 bg-[#F8F9FB] dark:bg-[#0E121B] px-3 py-2.5 flex items-center">
+                  <div className="flex-1 min-w-0 rounded-lg border border-slate-200 dark:border-slate-800 bg-[#F8F9FB] dark:bg-[#0E121B] px-3 py-2.5 flex items-center gap-2">
+                    <span
+                      aria-hidden="true"
+                      className="font-mono text-[11px] text-slate-400 dark:text-slate-500 select-none shrink-0"
+                    >
+                      {activeInstallPrompt}
+                    </span>
                     <code
                       title={activeInstallCommand}
                       className="block w-full font-mono text-xs text-[#111318] dark:text-slate-100 truncate select-all"
@@ -3375,170 +3477,214 @@ export default function RepoDetailView({
                     ) : (
                       <Copy className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                     )}
-                    <span>{copiedCmd ? 'Copied!' : 'Quick Copy'}</span>
+                    <span>{copiedCmd ? 'Copied!' : 'Copy'}</span>
                   </button>
                 </div>
-              </div>
 
-              {/* One-Click Environment Installer Presets (Docker Compose, Homebrew, npm) */}
-              <div className="mt-5 pt-5 border-t border-slate-100 dark:border-slate-800/80">
-                <div className="flex items-center justify-between gap-2 mb-2.5">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                    <Layers className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0" aria-hidden="true" />
-                    <span>Environment Presets</span>
-                  </span>
-                  {activeEnvPreset.id === 'docker-compose' && activeEnvPreset.composeYaml ? (
-                    <div
-                      role="group"
-                      aria-label="Docker Compose output format"
-                      className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#0E121B] border border-slate-200/80 dark:border-slate-800"
-                    >
-                      {(
-                        [
-                          { id: 'cli', label: 'CLI' },
-                          { id: 'yaml', label: 'compose.yml' },
-                        ] as const
-                      ).map((mode) => {
-                        const active = dockerPresetFormat === mode.id;
-                        return (
-                          <button
-                            key={mode.id}
-                            type="button"
-                            onClick={() => {
-                              setDockerPresetFormat(mode.id);
-                              setCopiedEnvPresetId(null);
-                            }}
-                            aria-pressed={active}
-                            className={`px-2 py-0.5 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                              active
-                                ? 'bg-white dark:bg-[#1B2232] text-[#111318] dark:text-slate-100 shadow-2xs'
-                                : 'text-slate-500 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-200'
-                            }`}
-                          >
-                            {mode.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <span className="text-[11px] text-slate-400 dark:text-slate-500 whitespace-nowrap">
-                      One-click copy
-                      {activeEnvPreset.sourceLabel !== 'Preset' ? (
-                        <>
-                          <span aria-hidden="true"> · </span>
-                          {activeEnvPreset.sourceLabel}
-                        </>
-                      ) : null}
+                {/* Installing & Checksum Verification Steps Disclosure */}
+                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setInstallStepsOpen((prev) => !prev)}
+                    aria-expanded={installStepsOpen}
+                    className="inline-flex items-center gap-1 font-medium text-[#1D4ED8] dark:text-[#60A5FA] hover:underline underline-offset-2 whitespace-nowrap cursor-pointer"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>
+                      {installStepsOpen
+                        ? 'Hide installing steps'
+                        : selectedArtifactInstallGuide
+                          ? 'Installing & verify steps'
+                          : 'Installing steps'}
                     </span>
+                    <ChevronDown
+                      className={`w-3 h-3 transition-transform duration-150 ${
+                        installStepsOpen ? 'rotate-180' : ''
+                      }`}
+                      aria-hidden="true"
+                    />
+                  </button>
+
+                  {readmeInstallSlug && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleSelectTab('readme');
+                        window.setTimeout(() => {
+                          const el = document.getElementById(`readme-${readmeInstallSlug}`);
+                          if (el) {
+                            el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                          }
+                        }, 80);
+                      }}
+                      className="text-slate-500 dark:text-slate-400 hover:text-[#1D4ED8] dark:hover:text-[#60A5FA] hover:underline underline-offset-2 whitespace-nowrap cursor-pointer"
+                    >
+                      README guide
+                    </button>
                   )}
                 </div>
 
-                <div
-                  role="group"
-                  aria-label="One-click environment installer presets"
-                  className="grid grid-cols-3 gap-1.5 mb-2.5"
-                >
-                  {envInstallerPresets.map((preset) => {
-                    const isSelected = activeEnvPreset.id === preset.id;
-                    const isCopied = copiedEnvPresetId === preset.id;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() => void handleOneClickEnvPreset(preset.id)}
-                        aria-pressed={isSelected}
-                        title={`Select and copy ${preset.label} installer`}
-                        className={`px-2 py-2 rounded-lg border text-[11px] font-medium inline-flex items-center justify-center gap-1 transition-colors whitespace-nowrap min-w-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1D4ED8] ${
-                          isCopied
-                            ? 'bg-emerald-600 border-emerald-600 text-white dark:bg-emerald-500 dark:border-emerald-500 dark:text-[#0B0E14]'
-                            : isSelected
-                              ? 'bg-[#F8F9FB] dark:bg-[#161C29] border-[#1D4ED8] dark:border-[#60A5FA] text-[#1D4ED8] dark:text-[#60A5FA]'
-                              : 'bg-white dark:bg-[#0E121B] border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700 hover:text-[#111318] dark:hover:text-slate-100'
-                        }`}
-                      >
-                        {isCopied && (
-                          <Check className="w-3 h-3 shrink-0" aria-hidden="true" />
-                        )}
-                        <span className="truncate">{isCopied ? 'Copied' : preset.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {activeEnvPreset.id === 'docker-compose' &&
-                dockerPresetFormat === 'yaml' &&
-                activeEnvPreset.composeYaml ? (
-                  <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-[#F8F9FB] dark:bg-[#0E121B] overflow-hidden">
-                    <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-b border-slate-200/80 dark:border-slate-800/80">
-                      <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                        compose.yml
-                        {activeEnvPreset.sourceLabel !== 'Preset' ? ` · ${activeEnvPreset.sourceLabel}` : ''}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => void handleOneClickEnvPreset('docker-compose', 'yaml')}
-                        aria-label="Copy compose.yml snippet"
-                        className={`px-2 py-1 rounded-md text-[11px] font-medium inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                          copiedEnvPresetId === 'docker-compose'
-                            ? 'bg-emerald-600 text-white dark:bg-emerald-500 dark:text-[#0B0E14]'
-                            : 'bg-white dark:bg-[#161C29] border border-slate-200 dark:border-slate-700 text-[#111318] dark:text-slate-100 hover:border-[#1D4ED8] hover:text-[#1D4ED8] dark:hover:border-[#60A5FA] dark:hover:text-[#60A5FA]'
-                        }`}
-                      >
-                        {copiedEnvPresetId === 'docker-compose' ? (
-                          <Check className="w-3 h-3 shrink-0" aria-hidden="true" />
-                        ) : (
-                          <Copy className="w-3 h-3 shrink-0" aria-hidden="true" />
-                        )}
-                        <span>{copiedEnvPresetId === 'docker-compose' ? 'Copied' : 'Copy'}</span>
-                      </button>
-                    </div>
-                    <pre className="px-3 py-2.5 font-mono text-[11px] leading-relaxed text-[#111318] dark:text-slate-100 overflow-x-auto select-all">
-                      {activeEnvPreset.composeYaml}
-                    </pre>
-                  </div>
-                ) : (
-                  <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-[#F8F9FB] dark:bg-[#0E121B] pl-3 pr-1.5 py-1.5 flex items-center gap-2">
-                    <span
-                      aria-hidden="true"
-                      className="font-mono text-xs text-slate-400 dark:text-slate-500 select-none shrink-0"
+                <AnimatePresence initial={false}>
+                  {installStepsOpen && (
+                    <motion.div
+                      initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: -4 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: -4 }}
+                      transition={prefersReducedMotion ? { duration: 0 } : { duration: 0.16 }}
+                      className="mt-2.5 rounded-lg border border-slate-200/90 dark:border-slate-800 bg-[#F8F9FB] dark:bg-[#0E121B] p-3 space-y-2.5"
                     >
-                      $
-                    </span>
-                    <code
-                      title={activeEnvSnippet}
-                      className="flex-1 min-w-0 font-mono text-xs text-[#111318] dark:text-slate-100 truncate select-all"
-                    >
-                      {activeEnvSnippet}
-                    </code>
-                    <button
-                      type="button"
-                      onClick={() => void handleOneClickEnvPreset(activeEnvPreset.id)}
-                      aria-label={`Copy ${activeEnvPreset.label} command: ${activeEnvSnippet}`}
-                      className={`px-2.5 py-1.5 rounded-md text-xs font-medium inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                        copiedEnvPresetId === activeEnvPreset.id
-                          ? 'bg-emerald-600 text-white dark:bg-emerald-500 dark:text-[#0B0E14]'
-                          : 'bg-white dark:bg-[#161C29] border border-slate-200 dark:border-slate-700 text-[#111318] dark:text-slate-100 hover:border-[#1D4ED8] hover:text-[#1D4ED8] dark:hover:border-[#60A5FA] dark:hover:text-[#60A5FA]'
-                      }`}
-                    >
-                      {copiedEnvPresetId === activeEnvPreset.id ? (
-                        <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      {selectedArtifactInstallGuide ? (
+                        <>
+                          <div className="flex items-center justify-between gap-2 text-[11px]">
+                            <span className="font-medium text-[#111318] dark:text-slate-200 truncate">
+                              {selectedArtifactInstallGuide.formatLabel}
+                            </span>
+                            {latestRelease?.tag_name && (
+                              <span className="font-mono text-slate-400 dark:text-slate-500 shrink-0 tabular-nums">
+                                {latestRelease.tag_name}
+                              </span>
+                            )}
+                          </div>
+                          <ol className="space-y-1 text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
+                            {selectedArtifactInstallGuide.steps.map((step, idx) => (
+                              <li key={step} className="flex items-baseline gap-1.5">
+                                <span className="font-mono text-[10px] text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
+                                  0{idx + 1}.
+                                </span>
+                                <span>{step}</span>
+                              </li>
+                            ))}
+                          </ol>
+                          <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-2">
+                            <code
+                              title={selectedArtifactInstallGuide.verifyCommand}
+                              className="font-mono text-[10px] text-slate-600 dark:text-slate-300 truncate select-all flex-1 min-w-0"
+                            >
+                              {selectedArtifactInstallGuide.verifyCommand}
+                            </code>
+                            <button
+                              type="button"
+                              onClick={() => void handleCopyVerifyCommand()}
+                              className={`px-2 py-1 rounded border text-[10px] font-medium inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                                copiedVerifyCmd
+                                  ? 'bg-emerald-600 border-emerald-600 text-white dark:bg-emerald-500 dark:border-emerald-500 dark:text-[#0B0E14]'
+                                  : 'bg-white dark:bg-[#121620] border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-[#1D4ED8] hover:text-[#1D4ED8] dark:hover:border-[#60A5FA] dark:hover:text-[#60A5FA]'
+                              }`}
+                            >
+                              {copiedVerifyCmd ? (
+                                <Check className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                              ) : (
+                                <Copy className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                              )}
+                              <span>{copiedVerifyCmd ? 'Copied' : 'SHA-256'}</span>
+                            </button>
+                          </div>
+                        </>
                       ) : (
-                        <Copy className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <ol className="space-y-1 text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
+                          <li className="flex items-baseline gap-1.5">
+                            <span className="font-mono text-[10px] text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
+                              01.
+                            </span>
+                            <span>
+                              Run the {activeInstallSuggestion?.label || 'terminal'} command above in your shell on {OS_LABELS[targetInstallOS]}.
+                            </span>
+                          </li>
+                          <li className="flex items-baseline gap-1.5">
+                            <span className="font-mono text-[10px] text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
+                              02.
+                            </span>
+                            <span>
+                              {activeInstallSuggestion?.source === 'vcs'
+                                ? `Enter the "${repo}" directory and follow build instructions in README.`
+                                : `Verify the installation by running "${repo} --help" or checking your PATH.`}
+                            </span>
+                          </li>
+                        </ol>
                       )}
-                      <span>{copiedEnvPresetId === activeEnvPreset.id ? 'Copied' : 'Copy'}</span>
-                    </button>
-                  </div>
-                )}
+                    </motion.div>
+                  )}
+                </AnimatePresence>
               </div>
 
-              {/* Dedicated Quick-Copy GitHub CLI (gh) Snippet Box */}
+              {/* Consolidated Additional Setup (Environment Presets & GitHub CLI) */}
               <div className="mt-5 pt-5 border-t border-slate-100 dark:border-slate-800/80">
-                <div className="flex items-center justify-between gap-2 mb-2">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                    <Terminal className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0" aria-hidden="true" />
-                    <span>GitHub CLI</span>
-                  </span>
-                  {latestRelease?.tag_name ? (
+                <div className="flex items-center justify-between gap-2 mb-2.5">
+                  <div
+                    role="tablist"
+                    aria-label="Additional setup tools"
+                    className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#0E121B] border border-slate-200/80 dark:border-slate-800"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={sidebarToolTab === 'presets'}
+                      onClick={() => setSidebarToolTab('presets')}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                        sidebarToolTab === 'presets'
+                          ? 'bg-white dark:bg-[#1B2232] text-[#111318] dark:text-slate-100 shadow-2xs'
+                          : 'text-slate-500 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-200'
+                      }`}
+                    >
+                      <Layers className="w-3 h-3 shrink-0" aria-hidden="true" />
+                      <span>Presets</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={sidebarToolTab === 'gh'}
+                      onClick={() => setSidebarToolTab('gh')}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                        sidebarToolTab === 'gh'
+                          ? 'bg-white dark:bg-[#1B2232] text-[#111318] dark:text-slate-100 shadow-2xs'
+                          : 'text-slate-500 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-200'
+                      }`}
+                    >
+                      <Terminal className="w-3 h-3 shrink-0" aria-hidden="true" />
+                      <span>GitHub CLI</span>
+                    </button>
+                  </div>
+
+                  {sidebarToolTab === 'presets' ? (
+                    activeEnvPreset.id === 'docker-compose' && activeEnvPreset.composeYaml ? (
+                      <div
+                        role="group"
+                        aria-label="Docker Compose output format"
+                        className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#0E121B] border border-slate-200/80 dark:border-slate-800"
+                      >
+                        {(
+                          [
+                            { id: 'cli', label: 'CLI' },
+                            { id: 'yaml', label: 'compose.yml' },
+                          ] as const
+                        ).map((mode) => {
+                          const active = dockerPresetFormat === mode.id;
+                          return (
+                            <button
+                              key={mode.id}
+                              type="button"
+                              onClick={() => {
+                                setDockerPresetFormat(mode.id);
+                                setCopiedEnvPresetId(null);
+                              }}
+                              aria-pressed={active}
+                              className={`px-2 py-0.5 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                                active
+                                  ? 'bg-white dark:bg-[#1B2232] text-[#111318] dark:text-slate-100 shadow-2xs'
+                                  : 'text-slate-500 dark:text-slate-400 hover:text-[#111318] dark:hover:text-slate-200'
+                              }`}
+                            >
+                              {mode.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <span className="text-[11px] text-slate-400 dark:text-slate-500 whitespace-nowrap">
+                        {activeEnvPreset.sourceLabel !== 'Preset' ? activeEnvPreset.sourceLabel : 'One-click copy'}
+                      </span>
+                    )
+                  ) : latestRelease?.tag_name ? (
                     <div
                       role="group"
                       aria-label="GitHub CLI command type"
@@ -3578,37 +3724,138 @@ export default function RepoDetailView({
                   )}
                 </div>
 
-                <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-[#F8F9FB] dark:bg-[#0E121B] pl-3 pr-1.5 py-1.5 flex items-center gap-2">
-                  <span
-                    aria-hidden="true"
-                    className="font-mono text-xs text-slate-400 dark:text-slate-500 select-none shrink-0"
-                  >
-                    $
-                  </span>
-                  <code
-                    title={ghCliCommand}
-                    className="flex-1 min-w-0 font-mono text-xs text-[#111318] dark:text-slate-100 truncate select-all"
-                  >
-                    {ghCliCommand}
-                  </code>
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyGhCliCommand()}
-                    aria-label={`Copy GitHub CLI command: ${ghCliCommand}`}
-                    className={`px-2.5 py-1.5 rounded-md text-xs font-medium inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      ghCliCopied
-                        ? 'bg-emerald-600 text-white dark:bg-emerald-500 dark:text-[#0B0E14]'
-                        : 'bg-white dark:bg-[#161C29] border border-slate-200 dark:border-slate-700 text-[#111318] dark:text-slate-100 hover:border-[#1D4ED8] hover:text-[#1D4ED8] dark:hover:border-[#60A5FA] dark:hover:text-[#60A5FA]'
-                    }`}
-                  >
-                    {ghCliCopied ? (
-                      <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                {sidebarToolTab === 'presets' ? (
+                  <>
+                    <div
+                      role="group"
+                      aria-label="One-click environment installer presets"
+                      className="grid grid-cols-3 gap-1.5 mb-2.5"
+                    >
+                      {envInstallerPresets.map((preset) => {
+                        const isSelected = activeEnvPreset.id === preset.id;
+                        const isCopied = copiedEnvPresetId === preset.id;
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => void handleOneClickEnvPreset(preset.id)}
+                            aria-pressed={isSelected}
+                            title={`Select and copy ${preset.label} installer`}
+                            className={`px-2 py-2 rounded-lg border text-[11px] font-medium inline-flex items-center justify-center gap-1 transition-colors whitespace-nowrap min-w-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1D4ED8] ${
+                              isCopied
+                                ? 'bg-emerald-600 border-emerald-600 text-white dark:bg-emerald-500 dark:border-emerald-500 dark:text-[#0B0E14]'
+                                : isSelected
+                                  ? 'bg-[#F8F9FB] dark:bg-[#161C29] border-[#1D4ED8] dark:border-[#60A5FA] text-[#1D4ED8] dark:text-[#60A5FA]'
+                                  : 'bg-white dark:bg-[#0E121B] border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700 hover:text-[#111318] dark:hover:text-slate-100'
+                            }`}
+                          >
+                            {isCopied && (
+                              <Check className="w-3 h-3 shrink-0" aria-hidden="true" />
+                            )}
+                            <span className="truncate">{isCopied ? 'Copied' : preset.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {activeEnvPreset.id === 'docker-compose' &&
+                    dockerPresetFormat === 'yaml' &&
+                    activeEnvPreset.composeYaml ? (
+                      <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-[#F8F9FB] dark:bg-[#0E121B] overflow-hidden">
+                        <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-b border-slate-200/80 dark:border-slate-800/80">
+                          <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                            compose.yml
+                            {activeEnvPreset.sourceLabel !== 'Preset' ? ` · ${activeEnvPreset.sourceLabel}` : ''}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void handleOneClickEnvPreset('docker-compose', 'yaml')}
+                            aria-label="Copy compose.yml snippet"
+                            className={`px-2 py-1 rounded-md text-[11px] font-medium inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                              copiedEnvPresetId === 'docker-compose'
+                                ? 'bg-emerald-600 text-white dark:bg-emerald-500 dark:text-[#0B0E14]'
+                                : 'bg-white dark:bg-[#161C29] border border-slate-200 dark:border-slate-700 text-[#111318] dark:text-slate-100 hover:border-[#1D4ED8] hover:text-[#1D4ED8] dark:hover:border-[#60A5FA] dark:hover:text-[#60A5FA]'
+                            }`}
+                          >
+                            {copiedEnvPresetId === 'docker-compose' ? (
+                              <Check className="w-3 h-3 shrink-0" aria-hidden="true" />
+                            ) : (
+                              <Copy className="w-3 h-3 shrink-0" aria-hidden="true" />
+                            )}
+                            <span>{copiedEnvPresetId === 'docker-compose' ? 'Copied' : 'Copy'}</span>
+                          </button>
+                        </div>
+                        <pre className="px-3 py-2.5 font-mono text-[11px] leading-relaxed text-[#111318] dark:text-slate-100 overflow-x-auto select-all">
+                          {activeEnvPreset.composeYaml}
+                        </pre>
+                      </div>
                     ) : (
-                      <Copy className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-[#F8F9FB] dark:bg-[#0E121B] pl-3 pr-1.5 py-1.5 flex items-center gap-2">
+                        <span
+                          aria-hidden="true"
+                          className="font-mono text-xs text-slate-400 dark:text-slate-500 select-none shrink-0"
+                        >
+                          $
+                        </span>
+                        <code
+                          title={activeEnvSnippet}
+                          className="flex-1 min-w-0 font-mono text-xs text-[#111318] dark:text-slate-100 truncate select-all"
+                        >
+                          {activeEnvSnippet}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() => void handleOneClickEnvPreset(activeEnvPreset.id)}
+                          aria-label={`Copy ${activeEnvPreset.label} command: ${activeEnvSnippet}`}
+                          className={`px-2.5 py-1.5 rounded-md text-xs font-medium inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                            copiedEnvPresetId === activeEnvPreset.id
+                              ? 'bg-emerald-600 text-white dark:bg-emerald-500 dark:text-[#0B0E14]'
+                              : 'bg-white dark:bg-[#161C29] border border-slate-200 dark:border-slate-700 text-[#111318] dark:text-slate-100 hover:border-[#1D4ED8] hover:text-[#1D4ED8] dark:hover:border-[#60A5FA] dark:hover:text-[#60A5FA]'
+                          }`}
+                        >
+                          {copiedEnvPresetId === activeEnvPreset.id ? (
+                            <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          )}
+                          <span>{copiedEnvPresetId === activeEnvPreset.id ? 'Copied' : 'Copy'}</span>
+                        </button>
+                      </div>
                     )}
-                    <span>{ghCliCopied ? 'Copied' : 'Copy'}</span>
-                  </button>
-                </div>
+                  </>
+                ) : (
+                  <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-[#F8F9FB] dark:bg-[#0E121B] pl-3 pr-1.5 py-1.5 flex items-center gap-2">
+                    <span
+                      aria-hidden="true"
+                      className="font-mono text-xs text-slate-400 dark:text-slate-500 select-none shrink-0"
+                    >
+                      $
+                    </span>
+                    <code
+                      title={ghCliCommand}
+                      className="flex-1 min-w-0 font-mono text-xs text-[#111318] dark:text-slate-100 truncate select-all"
+                    >
+                      {ghCliCommand}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyGhCliCommand()}
+                      aria-label={`Copy GitHub CLI command: ${ghCliCommand}`}
+                      className={`px-2.5 py-1.5 rounded-md text-xs font-medium inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        ghCliCopied
+                          ? 'bg-emerald-600 text-white dark:bg-emerald-500 dark:text-[#0B0E14]'
+                          : 'bg-white dark:bg-[#161C29] border border-slate-200 dark:border-slate-700 text-[#111318] dark:text-slate-100 hover:border-[#1D4ED8] hover:text-[#1D4ED8] dark:hover:border-[#60A5FA] dark:hover:text-[#60A5FA]'
+                      }`}
+                    >
+                      {ghCliCopied ? (
+                        <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      )}
+                      <span>{ghCliCopied ? 'Copied' : 'Copy'}</span>
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* Quick direct links */}

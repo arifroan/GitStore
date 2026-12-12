@@ -91,7 +91,10 @@ function classifyCommandManager(command: string, fallbackLabel?: string): {
   if (lower.startsWith('pnpm ')) {
     return { id: 'pnpm', label: 'pnpm', osTargets: ['macos', 'windows', 'linux'] };
   }
-  if (lower.startsWith('bun ')) {
+  if (lower.startsWith('yarn ')) {
+    return { id: 'yarn', label: 'Yarn', osTargets: ['macos', 'windows', 'linux'] };
+  }
+  if (lower.startsWith('bun ') || lower.startsWith('bunx ')) {
     return { id: 'bun', label: 'Bun', osTargets: ['macos', 'windows', 'linux'] };
   }
   if (lower.startsWith('npm ') || lower.startsWith('npx ')) {
@@ -110,6 +113,12 @@ function classifyCommandManager(command: string, fallbackLabel?: string): {
       label: lower.startsWith('pipx ') ? 'pipx' : 'pip',
       osTargets: ['macos', 'windows', 'linux'],
     };
+  }
+  if (lower.startsWith('dnf ') || lower.startsWith('sudo dnf ')) {
+    return { id: 'dnf', label: 'DNF', osTargets: ['linux'] };
+  }
+  if (lower.startsWith('yay ') || lower.startsWith('paru ')) {
+    return { id: 'aur', label: 'AUR', osTargets: ['linux'] };
   }
   if (lower.startsWith('cargo ')) {
     return { id: 'cargo', label: 'Cargo', osTargets: ['macos', 'windows', 'linux'] };
@@ -150,12 +159,91 @@ function sanitizeExtractedCommand(raw: string): string | null {
   return cleaned;
 }
 
-function extractReadmeCommands(readme: string | undefined): InstallSuggestion[] {
-  if (!readme) return [];
-  const slice = readme.slice(0, 28000);
-  const found = new Map<string, InstallSuggestion>();
+function toHeadingSlug(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[`*_~[\]()]/g, '')
+    .replace(/[^a-z0-9\s-]/g, '')
+    .trim()
+    .replace(/\s+/g, '-');
+}
 
-  // Extract commands from fenced code blocks first for high precision
+export interface ReadmeInstallationSection {
+  heading: string;
+  slug: string;
+  body: string;
+}
+
+/**
+ * Extracts the primary Installation / Installing / Quick Start section from a
+ * repository README for quick preview or direct navigation.
+ */
+export function extractReadmeInstallationSection(
+  readme: string | undefined
+): ReadmeInstallationSection | null {
+  if (!readme) return null;
+  const lines = readme.slice(0, 48000).split(/\r?\n/);
+  const headingRegex = /^(#{1,4})\s+(.+?)\s*$/;
+  const installHeadingPattern =
+    /\b(install(?:ing|ation)?|quick\s*start|getting\s*started|setup|how\s+to\s+install)\b/i;
+
+  let startIdx = -1;
+  let startLevel = 2;
+  let matchedHeading = '';
+  let inCodeFence = false;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (/^\s*```/.test(line)) {
+      inCodeFence = !inCodeFence;
+      continue;
+    }
+    if (inCodeFence) continue;
+    const m = line.match(headingRegex);
+    if (!m) continue;
+    const level = m[1].length;
+    const rawHeading = m[2].replace(/#+\s*$/, '').trim();
+    if (installHeadingPattern.test(rawHeading)) {
+      startIdx = i + 1;
+      startLevel = level;
+      matchedHeading = rawHeading.replace(/[`*_~]/g, '').trim();
+      break;
+    }
+  }
+
+  if (startIdx < 0) return null;
+
+  const sectionLines: string[] = [];
+  inCodeFence = false;
+  for (let i = startIdx; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (/^\s*```/.test(line)) {
+      inCodeFence = !inCodeFence;
+    } else if (!inCodeFence) {
+      const m = line.match(headingRegex);
+      if (m && m[1].length <= startLevel) {
+        break;
+      }
+    }
+    sectionLines.push(line);
+    if (sectionLines.length >= 60) break;
+  }
+
+  const body = sectionLines.join('\n').trim();
+  if (!body) return null;
+
+  return {
+    heading: matchedHeading,
+    slug: toHeadingSlug(matchedHeading),
+    body: body.slice(0, 1800),
+  };
+}
+
+function scanCodeBlocksForCommands(
+  markdownSlice: string,
+  found: Map<string, InstallSuggestion>,
+  sourceLabel: string
+) {
   const codeBlockRegex = /```(?:sh|bash|zsh|shell|console|powershell|ps1|cmd|text|)?\r?\n([\s\S]*?)```/gi;
   const linePatterns: RegExp[] = [
     /^\s*(?:[$>#]\s*)?(brew\s+install\s+(?:--cask\s+)?[a-zA-Z0-9@_./:-]+)\s*$/,
@@ -163,10 +251,16 @@ function extractReadmeCommands(readme: string | undefined): InstallSuggestion[] 
     /^\s*(?:[$>#]\s*)?(scoop\s+install\s+[a-zA-Z0-9/_.-]+)\s*$/,
     /^\s*(?:[$>#]\s*)?(choco\s+install\s+[a-zA-Z0-9._-]+)\s*$/,
     /^\s*(?:[$>#]\s*)?((?:sudo\s+)?apt(?:-get)?\s+install\s+(?:-y\s+)?[a-zA-Z0-9._-]+)\s*$/,
+    /^\s*(?:[$>#]\s*)?((?:sudo\s+)?dnf\s+install\s+(?:-y\s+)?[a-zA-Z0-9._-]+)\s*$/,
+    /^\s*(?:[$>#]\s*)?((?:sudo\s+)?pacman\s+-S\s+(?:--noconfirm\s+)?[a-zA-Z0-9._-]+)\s*$/,
+    /^\s*(?:[$>#]\s*)?((?:yay|paru)\s+-S\s+[a-zA-Z0-9._-]+)\s*$/,
     /^\s*(?:[$>#]\s*)?(flatpak\s+install\s+(?:flathub\s+)?[a-zA-Z0-9._-]+)\s*$/,
-    /^\s*(?:[$>#]\s*)?(npm\s+(?:install|i)\s+(?:(?:-g|-D|--save-dev)\s+)?(?:@[a-zA-Z0-9._-]+\/)?[a-zA-Z0-9._-]+)\s*$/,
-    /^\s*(?:[$>#]\s*)?(pnpm\s+add\s+(?:(?:-g|-D)\s+)?(?:@[a-zA-Z0-9._-]+\/)?[a-zA-Z0-9._-]+)\s*$/,
-    /^\s*(?:[$>#]\s*)?(bun\s+add\s+(?:(?:-g|-d)\s+)?(?:@[a-zA-Z0-9._-]+\/)?[a-zA-Z0-9._-]+)\s*$/,
+    /^\s*(?:[$>#]\s*)?((?:sudo\s+)?snap\s+install\s+[a-zA-Z0-9._-]+(?:\s+--classic)?)\s*$/,
+    /^\s*(?:[$>#]\s*)?((?:npm\s+(?:install|i)\s+(?:(?:-g|-D|--save-dev)\s+)?|npx\s+(?:-y\s+)?)(?:@[a-zA-Z0-9._-]+\/)?[a-zA-Z0-9._-]+(?:@[a-zA-Z0-9._-]+)?)\s*$/,
+    /^\s*(?:[$>#]\s*)?(pnpm\s+(?:add|dlx)\s+(?:(?:-g|-D)\s+)?(?:@[a-zA-Z0-9._-]+\/)?[a-zA-Z0-9._-]+)\s*$/,
+    /^\s*(?:[$>#]\s*)?(yarn\s+(?:global\s+)?add\s+(?:@[a-zA-Z0-9._-]+\/)?[a-zA-Z0-9._-]+)\s*$/,
+    /^\s*(?:[$>#]\s*)?((?:bun\s+add|bunx)\s+(?:(?:-g|-d)\s+)?(?:@[a-zA-Z0-9._-]+\/)?[a-zA-Z0-9._-]+)\s*$/,
+    /^\s*(?:[$>#]\s*)?(pipx\s+install\s+[a-zA-Z0-9._\[\]-]+)\s*$/,
     /^\s*(?:[$>#]\s*)?(pip3?\s+install\s+(?:-U\s+)?[a-zA-Z0-9._\[\]-]+)\s*$/,
     /^\s*(?:[$>#]\s*)?(uv\s+(?:tool\s+install|pip\s+install|add)\s+[a-zA-Z0-9._\[\]-]+)\s*$/,
     /^\s*(?:[$>#]\s*)?(cargo\s+install\s+(?:--locked\s+)?[a-zA-Z0-9._-]+)\s*$/,
@@ -175,7 +269,7 @@ function extractReadmeCommands(readme: string | undefined): InstallSuggestion[] 
   ];
 
   let match: RegExpExecArray | null;
-  while ((match = codeBlockRegex.exec(slice)) !== null) {
+  while ((match = codeBlockRegex.exec(markdownSlice)) !== null) {
     const lines = match[1].split(/\r?\n/);
     for (const line of lines) {
       for (const pattern of linePatterns) {
@@ -189,7 +283,7 @@ function extractReadmeCommands(readme: string | undefined): InstallSuggestion[] 
             id: meta.id,
             label: meta.label,
             command: cmd,
-            reason: 'Detected in README',
+            reason: sourceLabel,
             source: 'readme',
             osTargets: meta.osTargets,
           });
@@ -198,7 +292,20 @@ function extractReadmeCommands(readme: string | undefined): InstallSuggestion[] 
       }
     }
   }
+}
 
+function extractReadmeCommands(readme: string | undefined): InstallSuggestion[] {
+  if (!readme) return [];
+  const found = new Map<string, InstallSuggestion>();
+  const installSection = extractReadmeInstallationSection(readme);
+  if (installSection) {
+    scanCodeBlocksForCommands(
+      installSection.body,
+      found,
+      `From README · ${installSection.heading}`
+    );
+  }
+  scanCodeBlocksForCommands(readme.slice(0, 32000), found, 'Detected in README');
   return Array.from(found.values());
 }
 
@@ -677,4 +784,410 @@ export function buildEnvironmentInstallerPresets({
     },
   ];
 }
+
+export interface ArtifactInstallGuide {
+  assetName: string;
+  formatLabel: string;
+  shellPrompt: '$' | 'PS>';
+  installCommand: string;
+  verifyCommand: string;
+  steps: string[];
+}
+
+export interface ReleaseInstallOption {
+  id: string;
+  label: string;
+  command: string;
+  shellPrompt: '$' | 'PS>';
+  note: string;
+  sourceKind: 'artifact' | 'gh' | 'package' | 'git';
+}
+
+export interface ReleaseInstallGuide {
+  matchedAsset: GitHubReleaseAsset | null;
+  artifactGuide: ArtifactInstallGuide | null;
+  options: ReleaseInstallOption[];
+}
+
+function isMetadataOrSignatureFile(name: string): boolean {
+  const lower = name.toLowerCase();
+  return (
+    lower.endsWith('.sha256') ||
+    lower.endsWith('.sha512') ||
+    lower.endsWith('.md5') ||
+    lower.endsWith('.sig') ||
+    lower.endsWith('.asc') ||
+    lower.endsWith('.sbom') ||
+    lower.endsWith('.blockmap') ||
+    lower.endsWith('.yml') ||
+    lower.endsWith('.yaml') ||
+    lower.endsWith('.json') ||
+    lower.includes('checksum')
+  );
+}
+
+export function pickBestReleaseAssetForOS(
+  assets: GitHubReleaseAsset[] | undefined,
+  os: DetectedOS
+): GitHubReleaseAsset | null {
+  if (!Array.isArray(assets) || assets.length === 0) return null;
+  const candidates = assets.filter((a) => !isMetadataOrSignatureFile(a.name));
+  if (candidates.length === 0) return null;
+
+  const scoreAsset = (asset: GitHubReleaseAsset): number => {
+    const n = asset.name.toLowerCase();
+    let score = 0;
+
+    if (os === 'macos') {
+      if (/\.(dmg)$/.test(n)) score += 100;
+      else if (/\.(pkg)$/.test(n)) score += 90;
+      else if (/(mac|darwin|osx|apple).*\.(zip|tar\.gz|tgz)$/.test(n)) score += 70;
+      if (/(universal|arm64|aarch64)/.test(n)) score += 10;
+      if (/(win|windows|linux|\.exe$|\.msi$|\.deb$|\.rpm$|\.appimage$|\.apk$)/.test(n)) score -= 200;
+    } else if (os === 'windows') {
+      if (/\.(msi|msix)$/.test(n)) score += 100;
+      else if (/\.(exe)$/.test(n)) score += 95;
+      else if (/(win|windows|msvc).*\.(zip|7z)$/.test(n)) score += 70;
+      if (/(x64|x86_64|amd64|setup|installer)/.test(n)) score += 10;
+      if (/(mac|darwin|osx|linux|\.dmg$|\.pkg$|\.deb$|\.rpm$|\.appimage$|\.apk$)/.test(n)) score -= 200;
+    } else {
+      if (/\.appimage$/.test(n)) score += 100;
+      else if (/\.deb$/.test(n)) score += 95;
+      else if (/\.rpm$/.test(n)) score += 88;
+      else if (/\.flatpak$/.test(n)) score += 82;
+      else if (/(linux|ubuntu|gnu|musl).*\.(tar\.gz|tgz|tar\.xz)$/.test(n)) score += 72;
+      if (/(x86_64|amd64|x64)/.test(n)) score += 8;
+      if (/(mac|darwin|osx|win|windows|\.dmg$|\.pkg$|\.exe$|\.msi$|\.apk$)/.test(n)) score -= 200;
+    }
+
+    return score;
+  };
+
+  const ranked = candidates
+    .map((asset) => ({ asset, score: scoreAsset(asset) }))
+    .sort((a, b) => b.score - a.score);
+
+  return ranked[0] && ranked[0].score > 0 ? ranked[0].asset : null;
+}
+
+export function getArtifactInstallGuide(
+  assetName: string,
+  dlUrl: string | null | undefined,
+  os: DetectedOS,
+  repo: string,
+  tagName?: string
+): ArtifactInstallGuide {
+  const safeUrl = dlUrl || `https://github.com/releases/download/${tagName || 'latest'}/${assetName}`;
+  const lower = assetName.toLowerCase();
+  const isWindowsFile =
+    os === 'windows' || /\.(exe|msi|msix)$/.test(lower) || /(win|windows|msvc)/.test(lower);
+  const shellPrompt: '$' | 'PS>' = isWindowsFile ? 'PS>' : '$';
+
+  const verifyCommand = isWindowsFile
+    ? `Get-FileHash ".\\${assetName}" -Algorithm SHA256`
+    : os === 'macos'
+      ? `shasum -a 256 "${assetName}"`
+      : `sha256sum "${assetName}"`;
+
+  if (lower.endsWith('.dmg')) {
+    return {
+      assetName,
+      formatLabel: 'macOS Disk Image (.dmg)',
+      shellPrompt: '$',
+      installCommand: `curl -fSLO "${safeUrl}" && hdiutil attach "${assetName}"`,
+      verifyCommand,
+      steps: [
+        `Download ${assetName} and open or mount the disk image.`,
+        `Drag ${repo} into your Applications folder, then eject the mounted volume.`,
+        `If macOS Gatekeeper warns on an unsigned build, right-click the app and choose Open.`,
+      ],
+    };
+  }
+
+  if (lower.endsWith('.pkg')) {
+    return {
+      assetName,
+      formatLabel: 'macOS Installer (.pkg)',
+      shellPrompt: '$',
+      installCommand: `curl -fSLO "${safeUrl}" && sudo installer -pkg "${assetName}" -target /`,
+      verifyCommand,
+      steps: [
+        `Download ${assetName} or run the terminal command to invoke macOS installer.`,
+        `Verify the SHA-256 checksum before granting administrator privileges.`,
+      ],
+    };
+  }
+
+  if (lower.endsWith('.msi') || lower.endsWith('.msix')) {
+    return {
+      assetName,
+      formatLabel: lower.endsWith('.msix') ? 'Windows MSIX Package' : 'Windows Installer (.msi)',
+      shellPrompt: 'PS>',
+      installCommand: `irm "${safeUrl}" -OutFile "${assetName}"; Start-Process msiexec -ArgumentList '/i "${assetName}"' -Wait`,
+      verifyCommand,
+      steps: [
+        `Run the PowerShell snippet or launch ${assetName} directly after downloading.`,
+        `Follow the Windows installer prompt and check the SHA-256 hash if needed.`,
+      ],
+    };
+  }
+
+  if (lower.endsWith('.exe')) {
+    return {
+      assetName,
+      formatLabel: 'Windows Executable (.exe)',
+      shellPrompt: 'PS>',
+      installCommand: `irm "${safeUrl}" -OutFile "${assetName}"; Start-Process ".\\${assetName}"`,
+      verifyCommand,
+      steps: [
+        `Download ${assetName} and verify its SHA-256 checksum in PowerShell.`,
+        `Run the installer or portable binary; click "More info" -> "Run anyway" if SmartScreen prompts.`,
+      ],
+    };
+  }
+
+  if (lower.endsWith('.appimage')) {
+    return {
+      assetName,
+      formatLabel: 'Linux AppImage',
+      shellPrompt: '$',
+      installCommand: `curl -fSLO "${safeUrl}" && chmod +x "${assetName}" && ./"${assetName}"`,
+      verifyCommand,
+      steps: [
+        `Download ${assetName} and grant executable permission with chmod +x.`,
+        `Launch directly via ./${assetName} (ensure libfuse2 is installed on Ubuntu/Debian).`,
+      ],
+    };
+  }
+
+  if (lower.endsWith('.deb')) {
+    return {
+      assetName,
+      formatLabel: 'Debian / Ubuntu Package (.deb)',
+      shellPrompt: '$',
+      installCommand: `curl -fSLO "${safeUrl}" && sudo apt install -y "./${assetName}"`,
+      verifyCommand,
+      steps: [
+        `Download ${assetName} and install with apt so required shared dependencies resolve automatically.`,
+        `Upgrade later by installing a newer .deb package or adding the project repository.`,
+      ],
+    };
+  }
+
+  if (lower.endsWith('.rpm')) {
+    return {
+      assetName,
+      formatLabel: 'Fedora / RHEL Package (.rpm)',
+      shellPrompt: '$',
+      installCommand: `curl -fSLO "${safeUrl}" && sudo dnf install -y "./${assetName}"`,
+      verifyCommand,
+      steps: [
+        `Download ${assetName} and install using dnf (or zypper on openSUSE).`,
+        `Verify the file hash before installing with root privileges.`,
+      ],
+    };
+  }
+
+  if (lower.endsWith('.flatpak')) {
+    return {
+      assetName,
+      formatLabel: 'Flatpak Bundle',
+      shellPrompt: '$',
+      installCommand: `curl -fSLO "${safeUrl}" && flatpak install --user "./${assetName}"`,
+      verifyCommand,
+      steps: [
+        `Ensure Flatpak is configured, then install the downloaded .flatpak bundle.`,
+        `Launch from your application menu or via flatpak run.`,
+      ],
+    };
+  }
+
+  if (lower.endsWith('.tar.gz') || lower.endsWith('.tgz') || lower.endsWith('.tar.xz')) {
+    const extractFlags = lower.endsWith('.tar.xz') ? '-xJf' : '-xzf';
+    return {
+      assetName,
+      formatLabel: lower.endsWith('.tar.xz') ? 'Compressed Tarball (.tar.xz)' : 'Compressed Archive (.tar.gz)',
+      shellPrompt: '$',
+      installCommand: `curl -fSLO "${safeUrl}" && tar ${extractFlags} "${assetName}"`,
+      verifyCommand,
+      steps: [
+        `Download and extract ${assetName} into a local folder.`,
+        `Move the extracted binary into /usr/local/bin or another directory on your PATH.`,
+      ],
+    };
+  }
+
+  if (lower.endsWith('.zip')) {
+    const destFolder = `${repo}${tagName ? `-${tagName}` : ''}`;
+    return {
+      assetName,
+      formatLabel: 'ZIP Archive (.zip)',
+      shellPrompt,
+      installCommand: isWindowsFile
+        ? `irm "${safeUrl}" -OutFile "${assetName}"; Expand-Archive ".\\${assetName}" -DestinationPath ".\\${destFolder}" -Force`
+        : `curl -fSLO "${safeUrl}" && unzip -q "${assetName}" -d "${destFolder}"`,
+      verifyCommand,
+      steps: [
+        `Download and extract ${assetName} into a dedicated folder.`,
+        `Run the extracted executable or move it onto your system PATH.`,
+      ],
+    };
+  }
+
+  return {
+    assetName,
+    formatLabel: 'Release Binary',
+    shellPrompt,
+    installCommand: isWindowsFile
+      ? `irm "${safeUrl}" -OutFile "${assetName}"`
+      : `curl -fSLO "${safeUrl}"`,
+    verifyCommand,
+    steps: [
+      `Download ${assetName} for your platform and verify the SHA-256 checksum.`,
+      `Follow the release notes below if extra setup flags are required.`,
+    ],
+  };
+}
+
+function pinSuggestionToTag(suggestion: InstallSuggestion, tagName: string): {
+  command: string;
+  pinned: boolean;
+} {
+  const cleanTag = tagName.trim();
+  const numericVer = cleanTag.replace(/^v/i, '');
+  const cmd = suggestion.command.trim();
+
+  if (!cleanTag) return { command: cmd, pinned: false };
+
+  if (suggestion.id === 'go' && /@latest$/i.test(cmd)) {
+    return { command: cmd.replace(/@latest$/i, `@${cleanTag}`), pinned: true };
+  }
+  if (suggestion.id === 'docker' && /:latest$/i.test(cmd)) {
+    return { command: cmd.replace(/:latest$/i, `:${cleanTag}`), pinned: true };
+  }
+  if (suggestion.id === 'cargo' && !cmd.includes('--version')) {
+    return { command: `${cmd} --version ${numericVer}`, pinned: true };
+  }
+  if (suggestion.id === 'npm' && !/@\d/.test(cmd.replace(/^npm\s+install\s+(?:-g\s+)?@[^/]+\//, ''))) {
+    return { command: `${cmd}@${numericVer}`, pinned: true };
+  }
+  if (suggestion.id === 'pip' && !cmd.includes('==')) {
+    return { command: `${cmd}==${numericVer}`, pinned: true };
+  }
+  return { command: cmd, pinned: false };
+}
+
+export interface BuildReleaseInstallGuideParams {
+  owner: string;
+  repo: string;
+  tagName: string;
+  os: DetectedOS;
+  assets?: GitHubReleaseAsset[];
+  selectedAsset?: GitHubReleaseAsset | null;
+  primaryLanguage?: string | null;
+  languages?: Record<string, number>;
+  topics?: string[];
+  category?: string;
+  platforms?: string[];
+  readme?: string;
+  installHint?: { label: string; command: string };
+}
+
+export function buildReleaseInstallGuide({
+  owner,
+  repo,
+  tagName,
+  os,
+  assets = [],
+  selectedAsset = null,
+  primaryLanguage,
+  languages,
+  topics,
+  category,
+  platforms,
+  readme,
+  installHint,
+}: BuildReleaseInstallGuideParams): ReleaseInstallGuide {
+  const matchedAsset = selectedAsset ?? pickBestReleaseAssetForOS(assets, os);
+  const artifactGuide = matchedAsset
+    ? getArtifactInstallGuide(
+        matchedAsset.name,
+        matchedAsset.browser_download_url,
+        os,
+        repo,
+        tagName
+      )
+    : null;
+
+  const options: ReleaseInstallOption[] = [];
+
+  if (artifactGuide && matchedAsset) {
+    options.push({
+      id: 'artifact-terminal',
+      label: `Terminal (${OS_LABELS[os]})`,
+      command: artifactGuide.installCommand,
+      shellPrompt: artifactGuide.shellPrompt,
+      note: `Downloads & prepares ${matchedAsset.name}`,
+      sourceKind: 'artifact',
+    });
+  }
+
+  options.push({
+    id: 'gh-release',
+    label: 'GitHub CLI',
+    command: matchedAsset
+      ? `gh release download ${tagName} -R ${owner}/${repo} -p "${matchedAsset.name}"`
+      : `gh release download ${tagName} -R ${owner}/${repo}`,
+    shellPrompt: '$',
+    note: matchedAsset
+      ? `Fetches ${matchedAsset.name} via gh (${tagName})`
+      : `Downloads assets for ${tagName} via gh`,
+    sourceKind: 'gh',
+  });
+
+  const baseSuggestions = buildInstallSuggestions({
+    owner,
+    repo,
+    os,
+    primaryLanguage,
+    languages,
+    topics,
+    category,
+    platforms,
+    readme,
+    installHint,
+    latestReleaseAssets: assets,
+  });
+
+  const topPkg = baseSuggestions.find((s) => s.source !== 'vcs');
+  if (topPkg) {
+    const pinned = pinSuggestionToTag(topPkg, tagName);
+    options.push({
+      id: `pkg-${topPkg.id}`,
+      label: topPkg.label,
+      command: pinned.command,
+      shellPrompt: '$',
+      note: pinned.pinned
+        ? `${topPkg.reason} · pinned to ${tagName}`
+        : `${topPkg.reason} · installs latest channel`,
+      sourceKind: 'package',
+    });
+  }
+
+  options.push({
+    id: 'git-tag',
+    label: 'Git Tag',
+    command: `git clone --branch ${tagName} --depth 1 https://github.com/${owner}/${repo}.git`,
+    shellPrompt: '$',
+    note: `Shallow clone at tag ${tagName}`,
+    sourceKind: 'git',
+  });
+
+  return {
+    matchedAsset,
+    artifactGuide,
+    options,
+  };
+}
+
 

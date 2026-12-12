@@ -546,6 +546,37 @@ const SPOTLIGHT_CONTENT_ITEM_VARIANTS: Variants = {
   },
 };
 
+const SEARCH_RESULTS_CARD_VARIANTS: Variants = {
+  hidden: { opacity: 0, y: 16, scale: 0.98 },
+  visible: (index: number) => ({
+    opacity: 1,
+    y: 0,
+    scale: 1,
+    transition: {
+      type: 'spring' as const,
+      stiffness: 380,
+      damping: 26,
+      mass: 0.72,
+      delay: Math.min(index * 0.04, 0.42),
+    },
+  }),
+};
+
+const SEARCH_RESULTS_ROW_VARIANTS: Variants = {
+  hidden: { opacity: 0, y: 10 },
+  visible: (index: number) => ({
+    opacity: 1,
+    y: 0,
+    transition: {
+      type: 'spring' as const,
+      stiffness: 400,
+      damping: 28,
+      mass: 0.68,
+      delay: Math.min(index * 0.035, 0.36),
+    },
+  }),
+};
+
 export default function App() {
   const prefersReducedMotion = useReducedMotion();
 
@@ -5067,40 +5098,61 @@ export default function App() {
                       </div>
                     ) : (
                       <>
-                        <div
+                        <motion.div
+                          key={`${repoViewMode}-${searchSort}-${searchPage}-${activeHub?.id ?? 'search'}-${activeSearchQuery}-${searchResults
+                            .slice(0, 3)
+                            .map((r) => r.id)
+                            .join(',')}`}
+                          initial={prefersReducedMotion ? false : 'hidden'}
+                          animate="visible"
                           className={
                             repoViewMode === 'list'
                               ? 'mt-8 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] divide-y divide-slate-200/80 dark:divide-slate-800/80 overflow-hidden'
                               : 'mt-8 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6'
                           }
                         >
-                          {searchResults.map((app) => (
-                            <AppCard
+                          {searchResults.map((app, index) => (
+                            <motion.div
                               key={app.id}
-                              app={app}
-                              layout={repoViewMode}
-                              isSaved={savedSet.has(app.id)}
-                              isCompared={comparedSet.has(app.id)}
-                              showLicenseChip
-                              activeLicenseFilter={searchFilters.license}
-                              onFilterByLicense={(licenseKey) => {
-                                const nextLicense =
-                                  searchFilters.license.toLowerCase() === licenseKey.toLowerCase()
-                                    ? ''
-                                    : licenseKey;
-                                handleApplyFilters({
-                                  ...searchFilters,
-                                  license: nextLicense,
-                                });
-                              }}
-                              onSelect={(selected) =>
-                                openRepository(selected.owner, selected.repo, selected)
+                              custom={index}
+                              variants={
+                                repoViewMode === 'list'
+                                  ? SEARCH_RESULTS_ROW_VARIANTS
+                                  : SEARCH_RESULTS_CARD_VARIANTS
                               }
-                              onToggleSave={handleToggleSave}
-                              onToggleCompare={handleToggleCompare}
-                            />
+                              className={
+                                repoViewMode === 'list'
+                                  ? 'will-change-transform'
+                                  : 'flex [&>*]:w-full will-change-transform'
+                              }
+                            >
+                              <AppCard
+                                app={app}
+                                layout={repoViewMode}
+                                isSaved={savedSet.has(app.id)}
+                                isCompared={comparedSet.has(app.id)}
+                                showLicenseChip
+                                activeLicenseFilter={searchFilters.license}
+                                onFilterByLicense={(licenseKey) => {
+                                  const nextLicense =
+                                    searchFilters.license.toLowerCase() ===
+                                    licenseKey.toLowerCase()
+                                      ? ''
+                                      : licenseKey;
+                                  handleApplyFilters({
+                                    ...searchFilters,
+                                    license: nextLicense,
+                                  });
+                                }}
+                                onSelect={(selected) =>
+                                  openRepository(selected.owner, selected.repo, selected)
+                                }
+                                onToggleSave={handleToggleSave}
+                                onToggleCompare={handleToggleCompare}
+                              />
+                            </motion.div>
                           ))}
-                        </div>
+                        </motion.div>
 
                         {/* Clean Pagination */}
                         <div className="mt-10 flex items-center justify-center gap-3">
