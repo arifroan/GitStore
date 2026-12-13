@@ -9,7 +9,6 @@ import {
   GitCompareArrows,
   MoreHorizontal,
   Package,
-  Scale,
   Terminal,
 } from 'lucide-react';
 import type { StarSparklineSeries, StoreApp } from '../types/store';
@@ -22,6 +21,7 @@ import {
 import { computeRepoHealth, type HealthTone } from '../lib/repoHealth';
 import { useStoreQuickActions } from '../context/StoreQuickActionsContext';
 import StarGrowthSparkline from './StarGrowthSparkline';
+import { LanguageBadge, LicenseBadge } from './RepoMetaBadge';
 
 export interface AppCardTrendingMeta {
   rank: number;
@@ -45,54 +45,6 @@ interface AppCardProps {
   onSelect: (app: StoreApp) => void;
   onToggleSave: (app: StoreApp) => void;
   onToggleCompare?: (app: StoreApp) => void;
-}
-
-const PERMISSIVE_LICENSE_KEYS = new Set([
-  'mit',
-  'apache-2.0',
-  'bsd-3-clause',
-  'bsd-2-clause',
-  'isc',
-  'unlicense',
-  'cc0-1.0',
-  'bsl-1.0',
-  'zlib',
-]);
-
-const WEAK_COPYLEFT_KEYS = new Set(['mpl-2.0', 'lgpl-3.0', 'lgpl-2.1', 'epl-2.0']);
-const STRONG_COPYLEFT_KEYS = new Set(['gpl-3.0', 'gpl-2.0', 'agpl-3.0']);
-
-function getLicenseChipClasses(
-  licenseKey: string | null | undefined,
-  isActive: boolean,
-  isInteractive: boolean
-): string {
-  const base =
-    'inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-mono text-[11px] font-medium leading-tight whitespace-nowrap shrink-0 max-w-[144px] transition-colors';
-
-  if (isActive) {
-    return `${base} border-[#1D4ED8]/45 bg-[#1D4ED8]/10 text-[#1D4ED8] dark:border-[#60A5FA]/55 dark:bg-[#3B82F6]/20 dark:text-[#93C5FD] ${
-      isInteractive ? 'cursor-pointer hover:bg-[#1D4ED8]/15 dark:hover:bg-[#3B82F6]/30' : ''
-    }`;
-  }
-
-  const key = (licenseKey || '').toLowerCase();
-  if (PERMISSIVE_LICENSE_KEYS.has(key)) {
-    return `${base} border-emerald-200/90 bg-emerald-50/75 text-emerald-800 dark:border-emerald-800/70 dark:bg-emerald-950/45 dark:text-emerald-300 ${
-      isInteractive ? 'cursor-pointer hover:border-emerald-300 dark:hover:border-emerald-700' : ''
-    }`;
-  }
-  if (WEAK_COPYLEFT_KEYS.has(key)) {
-    return `${base} border-sky-200/90 bg-sky-50/75 text-sky-800 dark:border-sky-800/70 dark:bg-sky-950/45 dark:text-sky-300 ${
-      isInteractive ? 'cursor-pointer hover:border-sky-300 dark:hover:border-sky-700' : ''
-    }`;
-  }
-  if (STRONG_COPYLEFT_KEYS.has(key)) {
-    return `${base} border-amber-200/90 bg-amber-50/75 text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/45 dark:text-amber-300 ${
-      isInteractive ? 'cursor-pointer hover:border-amber-300 dark:hover:border-amber-700' : ''
-    }`;
-  }
-  return `${base} border-slate-200 dark:border-slate-700/80 bg-[#F8F9FB] dark:bg-[#161C29] text-slate-600 dark:text-slate-400`;
 }
 
 const HEALTH_TONE_STYLES: Record<
@@ -128,10 +80,18 @@ const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
 const CARD_HOVER_SPRING = {
   type: 'spring' as const,
-  stiffness: 400,
-  damping: 25,
-  mass: 0.7,
+  stiffness: 340,
+  damping: 24,
+  mass: 0.72,
 };
+
+const CARD_REST_SHADOW = '0 1px 2px 0 rgba(15, 23, 42, 0.04)';
+const CARD_ELEVATED_SHADOW =
+  '0 24px 44px -14px rgba(15, 23, 42, 0.22), 0 12px 22px -10px rgba(29, 78, 216, 0.2), 0 0 0 1px rgba(59, 130, 246, 0.28)';
+const CARD_TAP_SHADOW =
+  '0 10px 22px -10px rgba(15, 23, 42, 0.16), 0 4px 10px -6px rgba(29, 78, 216, 0.14)';
+const LIST_ELEVATED_SHADOW =
+  '0 14px 28px -12px rgba(15, 23, 42, 0.16), 0 6px 14px -8px rgba(29, 78, 216, 0.14)';
 
 export default function AppCard({
   app,
@@ -273,10 +233,26 @@ export default function AppCard({
   if (layout === 'list') {
     const displayTitle = variant === 'trending' ? app.repo : app.name;
     return (
-      <article
+      <motion.article
         ref={cardRef}
         onContextMenu={handleCardContextMenu}
-        className={`group relative px-4 sm:px-5 py-3.5 bg-white dark:bg-[#121620] hover:bg-[#F8F9FB] dark:hover:bg-[#161C29] transition-colors duration-150 flex flex-col lg:flex-row lg:items-center justify-between gap-3 sm:gap-4 ${
+        initial={false}
+        animate={{ scale: 1, y: 0, boxShadow: '0 0 0 0 rgba(15, 23, 42, 0)' }}
+        whileHover={
+          prefersReducedMotion
+            ? undefined
+            : {
+                scale: 1.007,
+                y: -2,
+                boxShadow: LIST_ELEVATED_SHADOW,
+              }
+        }
+        onHoverStart={() => setIsCardHovered(true)}
+        onHoverEnd={() => setIsCardHovered(false)}
+        transition={prefersReducedMotion ? { duration: 0 } : CARD_HOVER_SPRING}
+        className={`group relative px-4 sm:px-5 py-3.5 bg-white dark:bg-[#121620] hover:bg-[#F8F9FB] dark:hover:bg-[#161C29] transition-colors duration-150 flex flex-col lg:flex-row lg:items-center justify-between gap-3 sm:gap-4 will-change-transform ${
+          isCardHovered ? 'z-10 rounded-lg' : ''
+        } ${
           isMenuOpen ? 'bg-blue-50/40 dark:bg-blue-950/20' : ''
         }`}
       >
@@ -320,27 +296,31 @@ export default function AppCard({
                 <span aria-hidden="true">·</span>
               </>
             )}
-            <span>{app.language}</span>
+            <LanguageBadge language={app.language} />
             {app.license && (
-              <>
-                <span aria-hidden="true">·</span>
-                {showLicenseChip && isLicenseFilterable && normalizedLicenseKey ? (
-                  <button
-                    type="button"
-                    onClick={() => onFilterByLicense?.(normalizedLicenseKey)}
-                    aria-pressed={isLicenseActive}
-                    className={`font-mono hover:underline cursor-pointer ${
-                      isLicenseActive
-                        ? 'text-[#1D4ED8] dark:text-[#60A5FA] font-semibold'
-                        : 'text-slate-600 dark:text-slate-300'
-                    }`}
-                  >
-                    {app.license}
-                  </button>
-                ) : (
-                  <span className="font-mono">{app.license}</span>
-                )}
-              </>
+              <LicenseBadge
+                license={app.license}
+                licenseKey={normalizedLicenseKey}
+                licenseName={app.licenseName}
+                isActive={isLicenseActive}
+                onClick={
+                  showLicenseChip && isLicenseFilterable && normalizedLicenseKey
+                    ? () => onFilterByLicense?.(normalizedLicenseKey)
+                    : undefined
+                }
+                ariaLabel={
+                  isLicenseActive
+                    ? `Clear ${app.license} license filter`
+                    : `Filter search results by ${app.license} license`
+                }
+                title={
+                  showLicenseChip && isLicenseFilterable && normalizedLicenseKey
+                    ? isLicenseActive
+                      ? `Filtered by ${app.licenseName || app.license} — click to clear`
+                      : `${app.licenseName || app.license} — click to filter by this license`
+                    : app.licenseName || app.license
+                }
+              />
             )}
             {variant !== 'trending' && (
               <>
@@ -471,7 +451,7 @@ export default function AppCard({
             </button>
           </div>
         </div>
-      </article>
+      </motion.article>
     );
   }
 
@@ -480,19 +460,32 @@ export default function AppCard({
       <motion.article
         ref={cardRef}
         onContextMenu={handleCardContextMenu}
+        initial={false}
+        animate={{ scale: 1, y: 0, boxShadow: CARD_REST_SHADOW }}
         whileHover={
           prefersReducedMotion
             ? undefined
             : {
-                y: -4,
-                boxShadow:
-                  '0 18px 34px -14px rgba(29, 78, 216, 0.2), 0 0 20px -4px rgba(59, 130, 246, 0.24)',
+                scale: 1.022,
+                y: -6,
+                boxShadow: CARD_ELEVATED_SHADOW,
+              }
+        }
+        whileTap={
+          prefersReducedMotion
+            ? undefined
+            : {
+                scale: 0.992,
+                y: -2,
+                boxShadow: CARD_TAP_SHADOW,
               }
         }
         onHoverStart={() => setIsCardHovered(true)}
         onHoverEnd={() => setIsCardHovered(false)}
         transition={prefersReducedMotion ? { duration: 0 } : CARD_HOVER_SPRING}
         className={`group relative flex flex-col justify-between rounded-xl border bg-white dark:bg-[#121620] p-5 transition-colors duration-200 will-change-transform ${
+          isCardHovered ? 'z-10' : ''
+        } ${
           isMenuOpen
             ? 'border-[#1D4ED8]/50 dark:border-[#60A5FA]/50'
             : isCardHovered && !prefersReducedMotion
@@ -519,7 +512,7 @@ export default function AppCard({
                   <span aria-hidden="true">·</span>
                 </>
               )}
-              <span className="truncate">{app.language}</span>
+              <LanguageBadge language={app.language} />
             </div>
 
             {trendingMeta &&
@@ -659,19 +652,32 @@ export default function AppCard({
     <motion.article
       ref={cardRef}
       onContextMenu={handleCardContextMenu}
+      initial={false}
+      animate={{ scale: 1, y: 0, boxShadow: CARD_REST_SHADOW }}
       whileHover={
         prefersReducedMotion
           ? undefined
           : {
-              y: -4,
-              boxShadow:
-                '0 18px 34px -14px rgba(29, 78, 216, 0.2), 0 0 20px -4px rgba(59, 130, 246, 0.24)',
+              scale: 1.022,
+              y: -6,
+              boxShadow: CARD_ELEVATED_SHADOW,
+            }
+      }
+      whileTap={
+        prefersReducedMotion
+          ? undefined
+          : {
+              scale: 0.992,
+              y: -2,
+              boxShadow: CARD_TAP_SHADOW,
             }
       }
       onHoverStart={() => setIsCardHovered(true)}
       onHoverEnd={() => setIsCardHovered(false)}
       transition={prefersReducedMotion ? { duration: 0 } : CARD_HOVER_SPRING}
       className={`group relative flex flex-col bg-white dark:bg-[#121620] border rounded-xl overflow-hidden transition-colors duration-200 will-change-transform ${
+        isCardHovered ? 'z-10' : ''
+      } ${
         isMenuOpen
           ? 'border-[#1D4ED8]/50 dark:border-[#60A5FA]/50'
           : isCardHovered && !prefersReducedMotion
@@ -719,53 +725,38 @@ export default function AppCard({
 
       {/* Card body: uniform field order & clean unboxed metadata */}
       <div className="flex flex-col flex-1 p-5">
-        {showLicenseChip ? (
-          <div className="flex items-center justify-between gap-2 mb-2 min-w-0">
-            <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 min-w-0 truncate">
-              <span className="truncate">{app.category}</span>
-              <span aria-hidden="true">·</span>
-              <span className="truncate">{app.language}</span>
-            </div>
+        <div className="flex items-center justify-between gap-2 mb-2 min-w-0">
+          <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 min-w-0">
+            <span className="truncate">{app.category}</span>
+            <LanguageBadge language={app.language} />
+          </div>
 
-            {isLicenseFilterable && normalizedLicenseKey ? (
-              <button
-                type="button"
-                onClick={() => onFilterByLicense?.(normalizedLicenseKey)}
-                aria-pressed={isLicenseActive}
-                aria-label={
-                  isLicenseActive
-                    ? `Clear ${app.license} license filter`
-                    : `Filter search results by ${app.license} license`
-                }
-                title={
-                  isLicenseActive
+          {app.license && (
+            <LicenseBadge
+              license={app.license}
+              licenseKey={normalizedLicenseKey}
+              licenseName={app.licenseName}
+              isActive={isLicenseActive}
+              onClick={
+                showLicenseChip && isLicenseFilterable && normalizedLicenseKey
+                  ? () => onFilterByLicense?.(normalizedLicenseKey)
+                  : undefined
+              }
+              ariaLabel={
+                isLicenseActive
+                  ? `Clear ${app.license} license filter`
+                  : `Filter search results by ${app.license} license`
+              }
+              title={
+                showLicenseChip && isLicenseFilterable && normalizedLicenseKey
+                  ? isLicenseActive
                     ? `Filtered by ${app.licenseName || app.license} — click to clear`
                     : `${app.licenseName || app.license} — click to filter by this license`
-                }
-                className={getLicenseChipClasses(normalizedLicenseKey, isLicenseActive, true)}
-              >
-                <Scale className="w-3 h-3 shrink-0" aria-hidden="true" />
-                <span className="truncate">{app.license}</span>
-              </button>
-            ) : (
-              <span
-                title={app.licenseName || app.license}
-                className={getLicenseChipClasses(normalizedLicenseKey, false, false)}
-              >
-                <Scale className="w-3 h-3 shrink-0" aria-hidden="true" />
-                <span className="truncate">{app.license}</span>
-              </span>
-            )}
-          </div>
-        ) : (
-          <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 mb-1.5 truncate">
-            <span>{app.category}</span>
-            <span aria-hidden="true">·</span>
-            <span>{app.language}</span>
-            <span aria-hidden="true">·</span>
-            <span>{app.license}</span>
-          </div>
-        )}
+                  : app.licenseName || app.license
+              }
+            />
+          )}
+        </div>
 
         <button
           type="button"

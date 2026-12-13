@@ -334,7 +334,7 @@ export function buildRouteSeo(route: AppRouteView, canonicalUrl: string): SeoDes
       return {
         title,
         description:
-          'Read the GitiHub Privacy Policy covering user-controlled profile visibility, Firebase data storage, data export, and account deletion.',
+          'Read the GitiHub Privacy Policy covering Google AdSense advertising cookies, opt-out controls, EEA/US privacy rights, Firebase storage, and account deletion.',
         ogType: 'website',
         noIndex,
         jsonLd: {
@@ -348,7 +348,7 @@ export function buildRouteSeo(route: AppRouteView, canonicalUrl: string): SeoDes
       return {
         title,
         description:
-          'Review the GitiHub Terms of Service governing open-source directory listings, community reviews, and platform usage.',
+          'Review the GitiHub Terms of Service covering independent non-affiliation with GitHub, Inc., open-source attribution, advertising policies, and maintainer removal requests.',
         ogType: 'website',
         noIndex,
         jsonLd: {

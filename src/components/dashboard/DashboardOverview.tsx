@@ -32,6 +32,7 @@ import type {
 import { formatCompactNumber, formatRelativeDate } from '../../lib/githubApi';
 import { isPlainLeftClick } from '../../lib/profileRoutes';
 import { FollowRequestsPanel } from '../FollowRequestsPanel';
+import SpringCounterBadge from '../SpringCounterBadge';
 import { WhoToFollowCard } from '../WhoToFollowCard';
 import AccountSummary from './AccountSummary';
 import DashboardStatistics from './DashboardStatistics';
@@ -294,7 +295,15 @@ export default function DashboardOverview({
               onClick={(e) => handleLink(e, '/dashboard/apps')}
               className="inline-flex items-center gap-1 text-xs font-semibold text-blue-700 dark:text-blue-400 hover:underline shrink-0"
             >
-              <span>All saved ({items.length})</span>
+              <span className="inline-flex items-center gap-1">
+                <span>All saved</span>
+                <SpringCounterBadge
+                  count={items.length}
+                  hideWhenZero={false}
+                  format={(n) => `(${n})`}
+                  className="font-mono tabular-nums"
+                />
+              </span>
               <ArrowUpRight className="h-3.5 w-3.5" />
             </a>
           </div>

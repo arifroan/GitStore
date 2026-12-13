@@ -5758,7 +5758,15 @@ apiRouter.post('/contact', (req: Request, res: Response) => {
   const topic = typeof body.topic === 'string' ? body.topic.trim() : 'general';
   const message = typeof body.message === 'string' ? body.message.trim() : '';
 
-  const allowedTopics = new Set(['general', 'submission', 'bug', 'security', 'privacy']);
+  const allowedTopics = new Set([
+    'general',
+    'submission',
+    'listing',
+    'bug',
+    'security',
+    'privacy',
+    'policy',
+  ]);
   if (name.length < 2 || name.length > 80) {
     res.status(400).json({ error: 'Please provide your name (2 to 80 characters).' });
     return;

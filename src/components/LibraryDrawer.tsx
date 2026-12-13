@@ -418,9 +418,16 @@ export default function LibraryDrawer({
             >
               {githubUsername ? `@${githubUsername}'s Library` : 'Quick Library'}
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-              {items.length} {items.length === 1 ? 'repository' : 'repositories'} ·{' '}
-              {collections.length} {collections.length === 1 ? 'collection' : 'collections'}
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums flex flex-wrap items-center gap-x-1.5">
+              <span className="inline-flex items-center gap-1">
+                <SpringCounterBadge count={items.length} hideWhenZero={false} className="font-mono" />
+                <span>{items.length === 1 ? 'repository' : 'repositories'}</span>
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="inline-flex items-center gap-1">
+                <SpringCounterBadge count={collections.length} hideWhenZero={false} className="font-mono" />
+                <span>{collections.length === 1 ? 'collection' : 'collections'}</span>
+              </span>
             </p>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">

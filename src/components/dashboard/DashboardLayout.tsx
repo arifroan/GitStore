@@ -65,6 +65,7 @@ export default function DashboardLayout({
           <DashboardHeader
             activeSection={activeSection}
             unreadNotifications={counts.unreadNotifications}
+            libraryCount={counts.apps}
             onOpenMobileNav={() => setMobileNavOpen(true)}
             onNavigate={onNavigate}
             actions={headerActions}

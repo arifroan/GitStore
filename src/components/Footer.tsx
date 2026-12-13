@@ -1,5 +1,6 @@
 import type { MouseEvent } from 'react';
 import { isPlainLeftClick } from '../lib/profileRoutes';
+import SpringCounterBadge from './SpringCounterBadge';
 
 interface FooterProps {
   libraryCount: number;
@@ -195,9 +196,15 @@ export default function Footer({
                 <a
                   href="/my-apps"
                   onClick={handleLink('/my-apps')}
-                  className="inline-block py-0.5 hover:text-[#111318] dark:hover:text-slate-100 transition-colors tabular-nums"
+                  className="inline-flex items-center gap-1 py-0.5 hover:text-[#111318] dark:hover:text-slate-100 transition-colors tabular-nums"
                 >
-                  My Saved Apps ({libraryCount})
+                  <span>My Saved Apps</span>
+                  <SpringCounterBadge
+                    count={libraryCount}
+                    hideWhenZero={false}
+                    format={(n) => `(${n})`}
+                    className="font-mono tabular-nums"
+                  />
                 </a>
               </li>
               <li>
@@ -281,13 +288,26 @@ export default function Footer({
                   Terms of Service
                 </a>
               </li>
+              <li>
+                <a
+                  href="https://adssettings.google.com/"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(e) => onExternalClick(e, 'Google Ads Settings')}
+                  className="inline-block py-0.5 hover:text-[#111318] dark:hover:text-slate-100 transition-colors"
+                >
+                  Ad Preferences
+                </a>
+              </li>
             </ul>
           </div>
         </div>
 
         <div className="mt-8 pt-6 border-t border-slate-200/70 dark:border-slate-800/70 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-          <span>GitiHub · Open-source software discovery platform.</span>
-          <span className="font-mono text-[11px] tabular-nums">
+          <span>
+            GitiHub is an independent open-source directory and is not affiliated with GitHub, Inc.
+          </span>
+          <span className="font-mono text-[11px] tabular-nums shrink-0">
             {libraryCount} {libraryCount === 1 ? 'saved repository' : 'saved repositories'} in
             library
           </span>

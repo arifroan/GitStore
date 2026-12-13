@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   Check,
   ExternalLink,
@@ -10,6 +11,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { resolveLicenseProfile, type LicenseCategory } from '../lib/licenseInfo';
+import { BADGE_HOVER_SPRING } from './RepoMetaBadge';
 
 interface LicenseBadgeTooltipProps {
   license: string;
@@ -27,49 +29,70 @@ const CATEGORY_STYLE: Record<
     triggerBorder: string;
     triggerBg: string;
     categoryText: string;
+    glowOuter: string;
+    glowInner: string;
+    ringColor: string;
   }
 > = {
   Permissive: {
     triggerText: 'text-emerald-800 dark:text-emerald-300',
     triggerBorder:
-      'border-emerald-200/90 dark:border-emerald-800/70 hover:border-emerald-300 dark:hover:border-emerald-700',
+      'border-emerald-200/90 dark:border-emerald-800/70 hover:border-emerald-400 dark:hover:border-emerald-500/80',
     triggerBg: 'bg-emerald-50/70 dark:bg-emerald-950/35 hover:bg-emerald-50 dark:hover:bg-emerald-950/55',
     categoryText: 'text-emerald-700 dark:text-emerald-400',
+    glowOuter: 'rgba(16, 185, 129, 0.36)',
+    glowInner: 'rgba(52, 211, 153, 0.2)',
+    ringColor: 'rgba(16, 185, 129, 0.6)',
   },
   'Weak Copyleft': {
     triggerText: 'text-blue-800 dark:text-blue-300',
     triggerBorder:
-      'border-blue-200/90 dark:border-blue-800/70 hover:border-blue-300 dark:hover:border-blue-700',
+      'border-blue-200/90 dark:border-blue-800/70 hover:border-blue-400 dark:hover:border-blue-500/80',
     triggerBg: 'bg-blue-50/70 dark:bg-blue-950/35 hover:bg-blue-50 dark:hover:bg-blue-950/55',
     categoryText: 'text-[#1D4ED8] dark:text-[#60A5FA]',
+    glowOuter: 'rgba(59, 130, 246, 0.36)',
+    glowInner: 'rgba(96, 165, 250, 0.2)',
+    ringColor: 'rgba(59, 130, 246, 0.6)',
   },
   'Strong Copyleft': {
     triggerText: 'text-amber-900 dark:text-amber-300',
     triggerBorder:
-      'border-amber-200/90 dark:border-amber-800/70 hover:border-amber-300 dark:hover:border-amber-700',
+      'border-amber-200/90 dark:border-amber-800/70 hover:border-amber-400 dark:hover:border-amber-500/80',
     triggerBg: 'bg-amber-50/70 dark:bg-amber-950/35 hover:bg-amber-50 dark:hover:bg-amber-950/55',
     categoryText: 'text-amber-700 dark:text-amber-400',
+    glowOuter: 'rgba(245, 158, 11, 0.36)',
+    glowInner: 'rgba(251, 191, 36, 0.2)',
+    ringColor: 'rgba(245, 158, 11, 0.6)',
   },
   'Source-Available': {
     triggerText: 'text-amber-900 dark:text-amber-300',
     triggerBorder:
-      'border-amber-200/90 dark:border-amber-800/70 hover:border-amber-300 dark:hover:border-amber-700',
+      'border-amber-200/90 dark:border-amber-800/70 hover:border-amber-400 dark:hover:border-amber-500/80',
     triggerBg: 'bg-amber-50/70 dark:bg-amber-950/35 hover:bg-amber-50 dark:hover:bg-amber-950/55',
     categoryText: 'text-amber-700 dark:text-amber-400',
+    glowOuter: 'rgba(245, 158, 11, 0.36)',
+    glowInner: 'rgba(251, 191, 36, 0.2)',
+    ringColor: 'rgba(245, 158, 11, 0.6)',
   },
   'Custom / Other': {
     triggerText: 'text-slate-700 dark:text-slate-200',
     triggerBorder:
-      'border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600',
+      'border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-500',
     triggerBg: 'bg-slate-50 dark:bg-slate-800/60 hover:bg-slate-100/80 dark:hover:bg-slate-800',
     categoryText: 'text-slate-600 dark:text-slate-300',
+    glowOuter: 'rgba(99, 102, 241, 0.3)',
+    glowInner: 'rgba(129, 140, 248, 0.16)',
+    ringColor: 'rgba(100, 116, 139, 0.55)',
   },
   Unspecified: {
     triggerText: 'text-slate-600 dark:text-slate-400',
     triggerBorder:
-      'border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600',
+      'border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-500',
     triggerBg: 'bg-slate-50/80 dark:bg-slate-800/40 hover:bg-slate-100/80 dark:hover:bg-slate-800/70',
     categoryText: 'text-slate-600 dark:text-slate-400',
+    glowOuter: 'rgba(100, 116, 139, 0.28)',
+    glowInner: 'rgba(148, 163, 184, 0.14)',
+    ringColor: 'rgba(100, 116, 139, 0.5)',
   },
 };
 
@@ -94,10 +117,14 @@ export default function LicenseBadgeTooltip({
   licenseFilePath,
   onInspectLicense,
 }: LicenseBadgeTooltipProps) {
+  const prefersReducedMotion = useReducedMotion();
   const [open, setOpen] = useState(false);
+  const [hovered, setHovered] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const closeTimerRef = useRef<number | null>(null);
   const tooltipId = useId();
+  const isGlowing = hovered || open;
+  const shouldPulse = isGlowing && !prefersReducedMotion;
 
   const profile = resolveLicenseProfile(license, licenseSpdx, licenseFullName);
   const tone = CATEGORY_STYLE[profile.category];
@@ -158,32 +185,80 @@ export default function LicenseBadgeTooltip({
       onMouseEnter={handleOpen}
       onMouseLeave={handleScheduleClose}
     >
-      <button
+      <motion.button
         type="button"
         onClick={() => setOpen((prev) => !prev)}
-        onFocus={handleOpen}
+        onHoverStart={() => setHovered(true)}
+        onHoverEnd={() => setHovered(false)}
+        onFocus={() => {
+          setHovered(true);
+          handleOpen();
+        }}
         onBlur={(e) => {
+          setHovered(false);
           if (!containerRef.current?.contains(e.relatedTarget as Node | null)) {
             setOpen(false);
           }
         }}
+        animate={shouldPulse ? { scale: 1.045, y: -1 } : { scale: 1, y: 0 }}
+        whileTap={prefersReducedMotion ? undefined : { scale: 0.96 }}
+        transition={prefersReducedMotion ? { duration: 0 } : BADGE_HOVER_SPRING}
         aria-expanded={open}
         aria-describedby={open ? tooltipId : undefined}
         aria-label={`License: ${profile.fullName} (${profile.category}). Hover or activate for license permissions.`}
-        className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-xs font-mono font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8] dark:focus-visible:ring-[#60A5FA] ${tone.triggerBg} ${tone.triggerBorder} ${tone.triggerText}`}
+        className={`relative inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-xs font-mono font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer will-change-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8] dark:focus-visible:ring-[#60A5FA] ${tone.triggerBg} ${tone.triggerBorder} ${tone.triggerText}`}
       >
-        <Scale className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-        <span>{displayLabel}</span>
-      </button>
-
-      {open && (
-        <div
-          id={tooltipId}
-          role="tooltip"
-          onMouseEnter={handleOpen}
-          onMouseLeave={handleScheduleClose}
-          className="absolute left-0 top-full mt-2 z-40 w-[300px] sm:w-[350px] max-w-[calc(100vw-3rem)] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161C29] shadow-lg text-left font-sans"
+        <motion.span
+          aria-hidden="true"
+          initial={false}
+          animate={
+            shouldPulse
+              ? { opacity: [0.55, 1, 0.55], scale: [1, 1.035, 1] }
+              : { opacity: isGlowing ? 0.85 : 0, scale: 1 }
+          }
+          transition={
+            shouldPulse
+              ? {
+                  opacity: { duration: 1.7, repeat: Infinity, ease: 'easeInOut' },
+                  scale: { duration: 1.7, repeat: Infinity, ease: 'easeInOut' },
+                }
+              : { duration: 0.18 }
+          }
+          className="pointer-events-none absolute -inset-[1px] rounded-md"
+          style={{
+            boxShadow: `0 0 12px ${tone.glowOuter}, inset 0 0 8px ${tone.glowInner}`,
+            border: `1px solid ${tone.ringColor}`,
+          }}
+        />
+        <motion.span
+          aria-hidden="true"
+          initial={false}
+          animate={shouldPulse ? { scale: [1, 1.15, 1] } : { scale: 1 }}
+          transition={
+            shouldPulse
+              ? { duration: 1.5, repeat: Infinity, ease: 'easeInOut' }
+              : BADGE_HOVER_SPRING
+          }
+          className="relative z-10 inline-flex shrink-0"
         >
+          <Scale className="w-3.5 h-3.5 shrink-0" />
+        </motion.span>
+        <span className="relative z-10">{displayLabel}</span>
+      </motion.button>
+
+      <AnimatePresence>
+        {open && (
+          <motion.div
+            id={tooltipId}
+            role="tooltip"
+            initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: -4, scale: 0.97 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -3, scale: 0.97 }}
+            transition={prefersReducedMotion ? { duration: 0.01 } : BADGE_HOVER_SPRING}
+            onMouseEnter={handleOpen}
+            onMouseLeave={handleScheduleClose}
+            className="absolute left-0 top-full mt-2 z-40 w-[300px] sm:w-[350px] max-w-[calc(100vw-3rem)] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161C29] shadow-lg text-left font-sans origin-top-left"
+          >
           {/* Tooltip Header */}
           <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800">
             <div className="flex items-start justify-between gap-2">
@@ -306,8 +381,9 @@ export default function LicenseBadgeTooltip({
               )}
             </div>
           </div>
-        </div>
-      )}
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

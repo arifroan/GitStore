@@ -90,6 +90,7 @@ import StarGrowthSparkline from './StarGrowthSparkline';
 import ReleaseFrequencySparkline from './ReleaseFrequencySparkline';
 import SimilarReposSection from './SimilarReposSection';
 import LicenseBadgeTooltip from './LicenseBadgeTooltip';
+import { LanguageBadge } from './RepoMetaBadge';
 import ReadmeTab from './ReadmeTab';
 import ReleasesTab from './ReleasesTab';
 import SpringVersionBadge from './SpringVersionBadge';
@@ -2055,7 +2056,7 @@ export default function RepoDetailView({
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs text-slate-500 dark:text-slate-400 font-mono">
                   <span>{owner}</span>
                   <span aria-hidden="true">·</span>
-                  <span>{primaryLanguage}</span>
+                  <LanguageBadge language={primaryLanguage} size="md" />
                   <span aria-hidden="true">·</span>
                   <LicenseBadgeTooltip
                     license={license}

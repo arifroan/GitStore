@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { motion, useReducedMotion } from 'motion/react';
 import {
   ArrowUpRight,
   Check,
@@ -25,6 +26,13 @@ interface SimilarReposSectionProps {
   onToggleCompare?: (app: StoreApp) => void;
 }
 
+const SIMILAR_CARD_SPRING = {
+  type: 'spring' as const,
+  stiffness: 340,
+  damping: 24,
+  mass: 0.72,
+};
+
 export default function SimilarReposSection({
   owner,
   repo,
@@ -33,6 +41,7 @@ export default function SimilarReposSection({
   onSelectRepo,
   onToggleCompare,
 }: SimilarReposSectionProps) {
+  const prefersReducedMotion = useReducedMotion();
   const [selectedTopic, setSelectedTopic] = useState<string | null>(null);
   const [data, setData] = useState<GitHubSimilarReposResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -246,9 +255,30 @@ export default function SimilarReposSection({
                 item.sharedTopics.length > 0 ? item.sharedTopics : item.topics.slice(0, 3);
 
               return (
-                <article
+                <motion.article
                   key={item.fullName}
-                  className="group flex flex-col justify-between rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] hover:border-slate-300 dark:hover:border-slate-700 transition-colors p-5"
+                  initial={false}
+                  animate={{ scale: 1, y: 0, boxShadow: '0 1px 2px 0 rgba(15, 23, 42, 0.04)' }}
+                  whileHover={
+                    prefersReducedMotion
+                      ? undefined
+                      : {
+                          scale: 1.02,
+                          y: -5,
+                          boxShadow:
+                            '0 22px 40px -14px rgba(15, 23, 42, 0.2), 0 10px 20px -10px rgba(29, 78, 216, 0.18), 0 0 0 1px rgba(59, 130, 246, 0.24)',
+                        }
+                  }
+                  whileTap={
+                    prefersReducedMotion
+                      ? undefined
+                      : {
+                          scale: 0.992,
+                          y: -2,
+                        }
+                  }
+                  transition={prefersReducedMotion ? { duration: 0 } : SIMILAR_CARD_SPRING}
+                  className="group relative hover:z-10 flex flex-col justify-between rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] hover:border-[#3B82F6]/45 dark:hover:border-[#60A5FA]/50 transition-colors p-5 will-change-transform"
                 >
                   <div>
                     {/* Repo Identity Row */}
@@ -361,7 +391,7 @@ export default function SimilarReposSection({
                       {formatRelativeDate(item.updatedAt)}
                     </span>
                   </div>
-                </article>
+                </motion.article>
               );
             })}
           </div>

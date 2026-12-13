@@ -668,9 +668,26 @@ export default function LibraryWorkspaceView({
           <h1 className="mt-1.5 font-display text-2xl font-bold tracking-tight text-[#111318] dark:text-slate-100">
             {githubUsername ? `@${githubUsername}'s Library` : 'Repository Library'}
           </h1>
-          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-            {items.length} saved · {counts.pinned} pinned · {counts.wishlisted} wishlist · {collections.length}{' '}
-            {collections.length === 1 ? 'collection' : 'collections'}
+          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+            <span className="inline-flex items-center gap-1">
+              <SpringCounterBadge count={items.length} hideWhenZero={false} />
+              <span>saved</span>
+            </span>
+            <span aria-hidden="true">·</span>
+            <span className="inline-flex items-center gap-1">
+              <SpringCounterBadge count={counts.pinned} hideWhenZero={false} />
+              <span>pinned</span>
+            </span>
+            <span aria-hidden="true">·</span>
+            <span className="inline-flex items-center gap-1">
+              <SpringCounterBadge count={counts.wishlisted} hideWhenZero={false} />
+              <span>wishlist</span>
+            </span>
+            <span aria-hidden="true">·</span>
+            <span className="inline-flex items-center gap-1">
+              <SpringCounterBadge count={collections.length} hideWhenZero={false} />
+              <span>{collections.length === 1 ? 'collection' : 'collections'}</span>
+            </span>
           </p>
         </div>
 

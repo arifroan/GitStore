@@ -20,6 +20,7 @@ import {
   type RepoAlternativeRecommendation,
 } from '../lib/repoAlternatives';
 import { formatCompactNumber, formatRelativeDate } from '../lib/githubApi';
+import { LanguageBadge } from './RepoMetaBadge';
 
 interface RepoAlternativesSectionProps {
   app: StoreApp;
@@ -444,13 +445,7 @@ export default function RepoAlternativesSection({
                       <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
                         ·
                       </span>
-                      <span className="inline-flex items-center gap-1.5">
-                        <span
-                          className="w-2 h-2 rounded-full shrink-0"
-                          style={{ backgroundColor: langColor }}
-                        />
-                        <span>{alt.language}</span>
-                      </span>
+                      <LanguageBadge language={alt.language} accentColor={langColor} />
                       <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
                         ·
                       </span>

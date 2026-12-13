@@ -153,7 +153,7 @@ export const STARTER_STACKS: StarterStack[] = [
       'coollabsio/coolify',
       'louislam/uptime-kuma',
       'juanfont/headscale',
-      'AdguardTeam/AdGuardHome',
+      'NginxProxyManager/nginx-proxy-manager',
     ],
     installNote: 'Docker Compose ready services with full local data ownership.',
   },

@@ -475,6 +475,19 @@ const SPOTLIGHT_HOVER_SPRING = {
   mass: 0.72,
 };
 
+const SPOTLIGHT_TAG_SPRING = {
+  type: 'spring' as const,
+  stiffness: 420,
+  damping: 30,
+  mass: 0.72,
+};
+
+const SPOTLIGHT_TAG_GLOW_TRANSITION = {
+  duration: 2.4,
+  repeat: Infinity,
+  ease: 'easeInOut' as const,
+};
+
 const HERO_BADGE_LIST_VARIANTS: Variants = {
   hidden: { opacity: 0 },
   visible: {
@@ -5485,40 +5498,109 @@ export default function App() {
                           initial={prefersReducedMotion ? false : { opacity: 0, y: -8 }}
                           animate={{ opacity: 1, y: 0 }}
                           transition={{ ...HERO_SPRING, delay: 0.18 }}
-                          className="absolute top-3.5 right-3.5 z-10 flex items-center gap-1.5"
+                          className="absolute top-3.5 inset-x-3.5 z-10 flex items-center justify-between gap-2"
                         >
-                          <span className="font-mono text-[11px] text-white/85 tabular-nums px-2 py-1 rounded-md bg-black/45 backdrop-blur-xs">
-                            0{safeSpotlightIndex + 1} / 0{spotlightApps.length}
-                          </span>
-                          <motion.button
-                            type="button"
-                            whileHover={prefersReducedMotion ? undefined : { scale: 1.06 }}
-                            whileTap={prefersReducedMotion ? undefined : { scale: 0.92 }}
-                            transition={HERO_SPRING}
-                            onClick={() =>
-                              setSpotlightIndex(
-                                (prev) =>
-                                  (prev - 1 + spotlightApps.length) % spotlightApps.length
-                              )
-                            }
-                            aria-label="Previous spotlight app"
-                            className="w-7 h-7 rounded-md bg-black/45 hover:bg-black/65 text-white flex items-center justify-center transition-colors cursor-pointer"
+                          {/* Interactive Spotlight Tags with active pulsing neon border glow */}
+                          <div
+                            role="tablist"
+                            aria-label="Featured spotlight apps"
+                            className="flex items-center gap-1.5 min-w-0 flex-wrap"
                           >
-                            <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
-                          </motion.button>
-                          <motion.button
-                            type="button"
-                            whileHover={prefersReducedMotion ? undefined : { scale: 1.06 }}
-                            whileTap={prefersReducedMotion ? undefined : { scale: 0.92 }}
-                            transition={HERO_SPRING}
-                            onClick={() =>
-                              setSpotlightIndex((prev) => (prev + 1) % spotlightApps.length)
-                            }
-                            aria-label="Next spotlight app"
-                            className="w-7 h-7 rounded-md bg-black/45 hover:bg-black/65 text-white flex items-center justify-center transition-colors cursor-pointer"
-                          >
-                            <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
-                          </motion.button>
+                            {spotlightApps.map((app, idx) => {
+                              const isActive = idx === safeSpotlightIndex;
+                              return (
+                                <motion.button
+                                  key={app.id}
+                                  type="button"
+                                  role="tab"
+                                  aria-selected={isActive}
+                                  aria-label={`Show ${app.name} in spotlight`}
+                                  whileHover={prefersReducedMotion ? undefined : { y: -1 }}
+                                  whileTap={prefersReducedMotion ? undefined : { scale: 0.96 }}
+                                  transition={SPOTLIGHT_TAG_SPRING}
+                                  onClick={() => setSpotlightIndex(idx)}
+                                  className={`relative px-2.5 py-1 rounded-md text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] focus-visible:ring-offset-1 focus-visible:ring-offset-[#0D1017] ${
+                                    isActive
+                                      ? 'bg-[#0B1220]/80 text-white backdrop-blur-sm border border-[#38BDF8]/80'
+                                      : 'bg-black/45 hover:bg-black/65 text-white/75 hover:text-white backdrop-blur-xs border border-white/15'
+                                  }`}
+                                >
+                                  {isActive && (
+                                    <>
+                                      <motion.span
+                                        aria-hidden="true"
+                                        layoutId="hero-spotlight-active-tag-ring"
+                                        transition={
+                                          prefersReducedMotion
+                                            ? { duration: 0 }
+                                            : SPOTLIGHT_TAG_SPRING
+                                        }
+                                        className="pointer-events-none absolute -inset-[1px] rounded-[7px] border border-[#38BDF8]/85 shadow-[0_0_8px_rgba(56,189,248,0.45)]"
+                                      />
+                                      <motion.span
+                                        aria-hidden="true"
+                                        initial={
+                                          prefersReducedMotion
+                                            ? { opacity: 0.78 }
+                                            : { opacity: 0.35, scale: 0.99 }
+                                        }
+                                        animate={
+                                          prefersReducedMotion
+                                            ? { opacity: 0.78 }
+                                            : {
+                                                opacity: [0.35, 0.95, 0.35],
+                                                scale: [0.99, 1.02, 0.99],
+                                              }
+                                        }
+                                        transition={
+                                          prefersReducedMotion
+                                            ? { duration: 0 }
+                                            : SPOTLIGHT_TAG_GLOW_TRANSITION
+                                        }
+                                        className="pointer-events-none absolute -inset-[1.5px] rounded-[8px] border border-[#67E8F9]/90 shadow-[0_0_12px_rgba(56,189,248,0.75),0_0_22px_rgba(59,130,246,0.42),inset_0_0_8px_rgba(103,232,249,0.28)] will-change-transform"
+                                      />
+                                    </>
+                                  )}
+                                  <span className="relative z-10">{app.name}</span>
+                                </motion.button>
+                              );
+                            })}
+                          </div>
+
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="hidden sm:inline-flex font-mono text-[11px] text-white/85 tabular-nums px-2 py-1 rounded-md bg-black/45 backdrop-blur-xs whitespace-nowrap">
+                              0{safeSpotlightIndex + 1} / 0{spotlightApps.length}
+                            </span>
+                            <motion.button
+                              type="button"
+                              whileHover={prefersReducedMotion ? undefined : { scale: 1.06 }}
+                              whileTap={prefersReducedMotion ? undefined : { scale: 0.92 }}
+                              transition={HERO_SPRING}
+                              onClick={() =>
+                                setSpotlightIndex(
+                                  (prev) =>
+                                    (prev - 1 + spotlightApps.length) % spotlightApps.length
+                                )
+                              }
+                              aria-label="Previous spotlight app"
+                              className="w-7 h-7 rounded-md bg-black/45 hover:bg-black/65 text-white flex items-center justify-center transition-colors cursor-pointer"
+                            >
+                              <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                            </motion.button>
+                            <motion.button
+                              type="button"
+                              whileHover={prefersReducedMotion ? undefined : { scale: 1.06 }}
+                              whileTap={prefersReducedMotion ? undefined : { scale: 0.92 }}
+                              transition={HERO_SPRING}
+                              onClick={() =>
+                                setSpotlightIndex((prev) => (prev + 1) % spotlightApps.length)
+                              }
+                              aria-label="Next spotlight app"
+                              className="w-7 h-7 rounded-md bg-black/45 hover:bg-black/65 text-white flex items-center justify-center transition-colors cursor-pointer"
+                            >
+                              <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                            </motion.button>
+                          </div>
                         </motion.div>
                       )}
 

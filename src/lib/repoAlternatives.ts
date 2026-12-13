@@ -130,10 +130,6 @@ const CURATED_SUCCESSOR_MAP: Record<string, CuratedSuccessorEntry> = {
     note: 'Create React App is deprecated for new apps; modern ESM bundlers and frameworks provide instant HMR and active maintenance.',
     alternatives: ['vitejs/vite', 'vercel/next.js', 'withastro/astro', 'remix-run/react-router'],
   },
-  'ytdl-org/youtube-dl': {
-    note: 'youtube-dl releases infrequently; yt-dlp is the actively maintained community fork with modern extractors.',
-    alternatives: ['yt-dlp/yt-dlp', 'mpv-player/mpv'],
-  },
   'palantir/tslint': {
     note: 'TSLint is deprecated; Biome and Oxc deliver unified high-speed TypeScript linting and formatting.',
     alternatives: ['biomejs/biome', 'oxc-project/oxc'],

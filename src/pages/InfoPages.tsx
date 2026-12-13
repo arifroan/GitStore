@@ -124,7 +124,25 @@ export function AboutPage({ onNavigate }: { onNavigate: (path: string) => void }
         </article>
       </div>
 
-      <div className="mt-10 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11151F] p-6 sm:p-7 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="mt-8 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11151F] p-6 sm:p-7 space-y-4">
+        <h2 className="font-display text-lg font-semibold text-[#111318] dark:text-slate-100">
+          Editorial Independence &amp; How GitiHub Is Funded
+        </h2>
+        <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+          GitiHub is an independent software discovery platform created for developers and open-source
+          enthusiasts. Every curated listing, category guide, and open-source alternative comparison
+          is evaluated on active maintenance, licensing clarity, release availability, and practical
+          developer utility—never on paid placement.
+        </p>
+        <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+          To keep the directory free and accessible without bundling adware or altering downloads,
+          GitiHub is supported by non-intrusive web advertising served through Google AdSense.
+          GitiHub is independent and is not affiliated with, endorsed by, or sponsored by GitHub,
+          Inc. or Microsoft Corporation.
+        </p>
+      </div>
+
+      <div className="mt-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11151F] p-6 sm:p-7 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h2 className="font-display text-lg font-semibold text-[#111318] dark:text-slate-100">
             Ready to explore or share feedback?
@@ -323,6 +341,7 @@ export function ContactPage({ onNavigate }: { onNavigate: (path: string) => void
                     <option value="bug">Report a Bug</option>
                     <option value="security">Security Disclosure</option>
                     <option value="privacy">Privacy & Account Request</option>
+                    <option value="policy">Advertising, Licensing & Takedown Request</option>
                   </select>
                 </div>
 
@@ -405,6 +424,41 @@ export function ContactPage({ onNavigate }: { onNavigate: (path: string) => void
               <ArrowRight className="w-3.5 h-3.5" />
             </a>
           </div>
+
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11151F] p-6">
+            <h2 className="font-display text-base font-semibold text-[#111318] dark:text-slate-100 flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-[#1D4ED8] dark:text-[#60A5FA]" />
+              Maintainer, Privacy &amp; Policy Requests
+            </h2>
+            <p className="mt-2 text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+              Repository maintainers, copyright holders, and visitors with privacy or advertising
+              inquiries can use the form on this page (select{' '}
+              <span className="font-medium text-[#111318] dark:text-slate-200">
+                Privacy &amp; Account Request
+              </span>{' '}
+              or{' '}
+              <span className="font-medium text-[#111318] dark:text-slate-200">
+                Advertising, Licensing &amp; Takedown Request
+              </span>
+              ). Include the repository URL or page path for fastest handling.
+            </p>
+            <div className="mt-4 flex flex-wrap items-center gap-4 text-xs font-semibold">
+              <a
+                href="/privacy"
+                onClick={handleLink('/privacy')}
+                className="text-[#1D4ED8] dark:text-[#60A5FA] hover:underline"
+              >
+                Privacy &amp; Cookie Policy
+              </a>
+              <a
+                href="/terms"
+                onClick={handleLink('/terms')}
+                className="text-[#1D4ED8] dark:text-[#60A5FA] hover:underline"
+              >
+                Terms of Service
+              </a>
+            </div>
+          </div>
         </aside>
       </div>
     </section>
@@ -458,6 +512,20 @@ const FAQ_ITEMS: Array<{
     question: 'How can I delete my GitiHub account data?',
     answer:
       'Visit Settings -> Security & Data (/settings/security), type DELETE in the confirmation field, and confirm. All associated profile documents, saved library items, and collections will be permanently removed.',
+  },
+  {
+    id: 'github-affiliation',
+    category: 'Platform & Transparency',
+    question: 'Is GitiHub affiliated with GitHub, Inc.?',
+    answer:
+      'No. GitiHub is an independent open-source software discovery platform that uses the public GitHub REST API to present repository metadata and link directly to official GitHub Releases. GitiHub is not affiliated with, endorsed by, or sponsored by GitHub, Inc.',
+  },
+  {
+    id: 'ads-and-funding',
+    category: 'Platform & Transparency',
+    question: 'How is GitiHub funded, and how can I manage advertising preferences?',
+    answer:
+      'GitiHub is free to browse and is supported by web advertising via Google AdSense—never by bundling adware or modifying software downloads. You can review our cookie and advertising disclosures in our Privacy Policy (/privacy) and manage personalized ad settings directly through Google Ads Settings (adssettings.google.com).',
   },
 ];
 
@@ -606,7 +674,7 @@ export function PrivacyPolicyPage({ onNavigate }: { onNavigate: (path: string) =
       <article className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11151F] p-6 sm:p-8 space-y-6 text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
         <div className="flex items-center gap-2 text-xs font-mono text-slate-500 dark:text-slate-400">
           <Lock className="w-3.5 h-3.5" />
-          Effective Date: December 2026
+          Last Updated: December 2026
         </div>
 
         <section className="space-y-2">
@@ -622,9 +690,81 @@ export function PrivacyPolicyPage({ onNavigate }: { onNavigate: (path: string) =
           </p>
         </section>
 
+        <section id="advertising-cookies" className="space-y-2.5 scroll-mt-24">
+          <h2 className="font-display text-lg font-semibold text-[#111318] dark:text-slate-100">
+            2. Advertising, Cookies &amp; Google AdSense
+          </h2>
+          <p>
+            GitiHub displays third-party advertisements through <strong>Google AdSense</strong> to
+            support free access to the open-source directory. Third-party vendors, including Google,
+            use cookies and similar technologies to serve ads based on a user&apos;s prior visits to
+            GitiHub or other websites.
+          </p>
+          <p>
+            Google&apos;s use of advertising cookies enables Google and its partners to serve
+            personalized ads to you based on your visits to GitiHub and/or other sites across the
+            Internet. To learn how Google collects and processes data when you visit partner sites,
+            review{' '}
+            <a
+              href="https://policies.google.com/technologies/partner-sites"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[#1D4ED8] dark:text-[#60A5FA] hover:underline font-medium"
+            >
+              How Google uses information from sites or apps that use our services
+            </a>
+            .
+          </p>
+          <p>
+            You may opt out of personalized advertising at any time by visiting{' '}
+            <a
+              href="https://adssettings.google.com/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[#1D4ED8] dark:text-[#60A5FA] hover:underline font-medium"
+            >
+              Google Ads Settings
+            </a>
+            . You can also opt out of a third-party vendor&apos;s use of cookies for personalized
+            advertising by visiting{' '}
+            <a
+              href="https://www.aboutads.info/choices/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[#1D4ED8] dark:text-[#60A5FA] hover:underline font-medium"
+            >
+              www.aboutads.info
+            </a>{' '}
+            (US) or{' '}
+            <a
+              href="https://www.youronlinechoices.eu/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[#1D4ED8] dark:text-[#60A5FA] hover:underline font-medium"
+            >
+              Your Online Choices
+            </a>{' '}
+            (EU), or by clearing and blocking cookies in your browser settings.
+          </p>
+        </section>
+
         <section className="space-y-2">
           <h2 className="font-display text-lg font-semibold text-[#111318] dark:text-slate-100">
-            2. User-Controlled Visibility
+            3. EEA, UK, Switzerland &amp; US State Privacy Rights
+          </h2>
+          <p>
+            Where required by applicable privacy regulations—including the EU/UK GDPR, Swiss FADP,
+            and US state privacy laws (such as CCPA/CPRA)—visitors are presented with a consent
+            choice through Google&apos;s certified consent management platform before non-essential
+            advertising cookies are stored. You may choose non-personalized ads, withdraw or update
+            your consent preferences at any time, and exercise rights to access, export, or delete
+            your personal account data.
+          </p>
+        </section>
+
+        <section className="space-y-2">
+          <h2 className="font-display text-lg font-semibold text-[#111318] dark:text-slate-100">
+            4. User-Controlled Visibility
           </h2>
           <p>
             Public profiles are disabled by default. In the{' '}
@@ -644,18 +784,29 @@ export function PrivacyPolicyPage({ onNavigate }: { onNavigate: (path: string) =
 
         <section className="space-y-2">
           <h2 className="font-display text-lg font-semibold text-[#111318] dark:text-slate-100">
-            3. Third-Party APIs
+            5. Third-Party APIs &amp; Direct Downloads
           </h2>
           <p>
             Repository metadata, READMEs, releases, and search results are retrieved from the public
             GitHub REST API. When you click a download link, your browser downloads the file directly
-            from GitHub.
+            from GitHub under GitHub&apos;s privacy terms.
           </p>
         </section>
 
         <section className="space-y-2">
           <h2 className="font-display text-lg font-semibold text-[#111318] dark:text-slate-100">
-            4. Data Portability & Deletion
+            6. Children&apos;s Privacy
+          </h2>
+          <p>
+            GitiHub is a general-audience developer software directory and is not directed to
+            children under the age of 13. We do not knowingly collect personal information from
+            children under 13.
+          </p>
+        </section>
+
+        <section className="space-y-2">
+          <h2 className="font-display text-lg font-semibold text-[#111318] dark:text-slate-100">
+            7. Data Portability, Deletion &amp; Privacy Contact
           </h2>
           <p>
             You can export all saved library items and account metadata as JSON at any time from{' '}
@@ -666,7 +817,16 @@ export function PrivacyPolicyPage({ onNavigate }: { onNavigate: (path: string) =
             >
               Settings &rarr; Security &amp; Data
             </a>
-            , or permanently delete your cloud account records with immediate effect.
+            , or permanently delete your cloud account records with immediate effect. For any
+            privacy, cookie, or data-removal questions, please reach us via our{' '}
+            <a
+              href="/contact"
+              onClick={handleLink('/contact')}
+              className="text-[#1D4ED8] dark:text-[#60A5FA] hover:underline font-medium"
+            >
+              Contact page
+            </a>
+            .
           </p>
         </section>
       </article>
@@ -675,12 +835,18 @@ export function PrivacyPolicyPage({ onNavigate }: { onNavigate: (path: string) =
 }
 
 export function TermsPage({ onNavigate }: { onNavigate: (path: string) => void }) {
+  const handleLink = (path: string) => (e: MouseEvent<HTMLAnchorElement>) => {
+    if (!isPlainLeftClick(e)) return;
+    e.preventDefault();
+    onNavigate(path);
+  };
+
   return (
     <section className="max-w-[920px] mx-auto px-4 sm:px-6 py-8 sm:py-12">
       <PageHeader
         eyebrow="Legal · Terms"
         title="Terms of Service"
-        description="Guidelines governing software discovery, third-party open-source licenses, and community contributions on GitiHub."
+        description="Guidelines governing software discovery, independent attribution, advertising transparency, and community contributions on GitiHub."
         breadcrumbs={[{ label: 'Terms of Service' }]}
         onNavigate={onNavigate}
       />
@@ -688,31 +854,83 @@ export function TermsPage({ onNavigate }: { onNavigate: (path: string) => void }
       <article className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11151F] p-6 sm:p-8 space-y-6 text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
         <section className="space-y-2">
           <h2 className="font-display text-lg font-semibold text-[#111318] dark:text-slate-100">
-            1. Open-Source Software Attribution
+            1. Independent Directory &amp; Non-Affiliation
           </h2>
           <p>
-            GitiHub is an independent software discovery directory and repository browser. Each
-            listed project belongs to its respective authors and remains governed by its own
-            open-source license on GitHub. Always review a project&apos;s license and release
-            checksums before installing or deploying software in production.
+            GitiHub is an independent open-source software discovery directory and repository
+            browser. GitiHub is <strong>not</strong> affiliated with, endorsed by, sponsored by, or
+            officially connected to GitHub, Inc. or Microsoft Corporation. All project names, logos,
+            source code, and trademarks belong to their respective owners.
           </p>
         </section>
 
         <section className="space-y-2">
           <h2 className="font-display text-lg font-semibold text-[#111318] dark:text-slate-100">
-            2. Community Conduct
+            2. Open-Source Software Attribution
+          </h2>
+          <p>
+            Each listed project remains governed by its own open-source license on GitHub. GitiHub
+            links directly to official GitHub Releases and never repackages or alters third-party
+            installers. Always review a project&apos;s license and release checksums before
+            installing or deploying software in production.
+          </p>
+        </section>
+
+        <section className="space-y-2">
+          <h2 className="font-display text-lg font-semibold text-[#111318] dark:text-slate-100">
+            3. Advertising &amp; Third-Party Links
+          </h2>
+          <p>
+            GitiHub displays advertisements through third-party networks, including Google AdSense,
+            to keep the service free. Ads are clearly separated from software download actions. You
+            agree not to use automated scripts, bots, or deceptive practices to generate artificial
+            ad impressions or clicks. External links and advertisements lead to third-party sites
+            governed by their own terms and privacy policies. See our{' '}
+            <a
+              href="/privacy"
+              onClick={handleLink('/privacy')}
+              className="text-[#1D4ED8] dark:text-[#60A5FA] hover:underline font-medium"
+            >
+              Privacy Policy
+            </a>{' '}
+            for cookie and ad-personalization controls.
+          </p>
+        </section>
+
+        <section className="space-y-2">
+          <h2 className="font-display text-lg font-semibold text-[#111318] dark:text-slate-100">
+            4. Community Conduct
           </h2>
           <p>
             When publishing reviews, public collections, or profile information, you agree not to
-            post spam, impersonate maintainers, share malicious links, or manipulate reputation
-            scores. We reserve the right to remove abusive content or suspend accounts that violate
-            community safety guidelines.
+            post spam, infringing material, impersonate maintainers, share malicious links, or
+            manipulate reputation scores. We reserve the right to remove abusive content or suspend
+            accounts that violate community safety guidelines.
           </p>
         </section>
 
         <section className="space-y-2">
           <h2 className="font-display text-lg font-semibold text-[#111318] dark:text-slate-100">
-            3. Service Availability
+            5. Maintainer Updates &amp; Removal Requests
+          </h2>
+          <p>
+            If you are a repository maintainer or copyright holder and wish to update metadata,
+            correct attribution, or request removal of a listing, please submit a request through
+            our{' '}
+            <a
+              href="/contact"
+              onClick={handleLink('/contact')}
+              className="text-[#1D4ED8] dark:text-[#60A5FA] hover:underline font-medium"
+            >
+              Contact page
+            </a>
+            . Valid requests are reviewed and actioned promptly.
+          </p>
+        </section>
+
+        <section className="space-y-2">
+          <h2 className="font-display text-lg font-semibold text-[#111318] dark:text-slate-100">
+            6. Service Availability
           </h2>
           <p>
             GitiHub is provided on an &ldquo;as-is&rdquo; basis. Live repository statistics and

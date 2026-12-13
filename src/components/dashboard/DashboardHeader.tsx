@@ -8,6 +8,7 @@ import SpringCounterBadge from '../SpringCounterBadge';
 interface DashboardHeaderProps {
   activeSection: DashboardSectionId;
   unreadNotifications: number;
+  libraryCount?: number;
   onOpenMobileNav: () => void;
   onNavigate: (path: string) => void;
   actions?: ReactNode;
@@ -16,6 +17,7 @@ interface DashboardHeaderProps {
 export default function DashboardHeader({
   activeSection,
   unreadNotifications,
+  libraryCount = 0,
   onOpenMobileNav,
   onNavigate,
   actions,
@@ -109,6 +111,13 @@ export default function DashboardHeader({
               }`}
             >
               <span>{section.shortLabel}</span>
+              {section.id === 'apps' && (
+                <SpringCounterBadge
+                  count={libraryCount}
+                  format={(n) => (n > 99 ? '99+' : String(n))}
+                  className="font-mono tabular-nums text-[10px] opacity-80"
+                />
+              )}
               {section.id === 'notifications' && (
                 <SpringCounterBadge
                   count={unreadNotifications}

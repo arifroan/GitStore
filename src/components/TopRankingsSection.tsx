@@ -19,6 +19,7 @@ import {
 } from '../lib/githubApi';
 import type { StoreApp } from '../types/store';
 import AppCard from './AppCard';
+import { LanguageBadge } from './RepoMetaBadge';
 
 interface TopRankingsSectionProps {
   savedSet: Set<string>;
@@ -411,7 +412,7 @@ export default function TopRankingsSection({
                           </button>
                         </td>
                         <td className="py-3.5 px-4 text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                          {app.language}
+                          <LanguageBadge language={app.language} />
                         </td>
                         <td className="py-3.5 px-4 font-mono text-xs text-[#111318] dark:text-slate-100 text-right tabular-nums whitespace-nowrap">
                           {formatCompactNumber(app.stars)}
